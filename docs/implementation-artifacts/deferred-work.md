@@ -18,9 +18,11 @@
 - source_spec: `docs/implementation-artifacts/spec-1-2-coordinator-core.md`
   summary: The `start_stage`/`run_test_step` handlers must apply `stage_failed` themselves when a launch throws.
   evidence: `failed` effects are terminal (Owner decision on #6), so a throwing launch leaves its Stage `starting` and the Task idle until the next boot's recovery. Settle in the story that registers the launch handlers (1-6/1-7).
+  resolved: implemented in story 1-7: `Stages.#fail` (`src/app/stages.ts`) and `src/app/test-step.ts` apply `stage_failed` when a launch throws.
 - source_spec: `docs/implementation-artifacts/spec-1-3-scheduler-gates.md`
   summary: Reject dependency cycles and dependencies on a bootstrap Task when dependencies are recorded, or emit `deps_unsatisfiable` for them.
   evidence: medium. `isMergedToMain` never counts a bootstrap Task and the scheduler only treats `cancelled` as unsatisfiable, so such a Task waits in `waiting_on_dependencies` forever. Settle in story 1-8, which records dependencies on approval (review pass 1, #7).
+  resolved: implemented in story 1-8: `src/core/coordinator/drafts.ts` refuses a bootstrap dependency and a cycle when dependencies are recorded.
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-adapter.md`
   summary: Route through `bmad-correct-course` adding `delivery_failed` to AD-10's list of kinds sent with sound.
   evidence: AD-10 says "a loud delivery-failure notice is queued" and EXPERIENCE.md calls it loud, but the `disable_notification` exception list in the same bullet leaves it out. Owner decision 2026-11-11: loud for now.
@@ -36,6 +38,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-adapter.md`
   summary: A command or text handler that throws must still give the Owner a reply: catch in the handler and queue an `outbox` notice (and `failAck`), or add one central catch in `Poller.#onMessage` that does it for every handler.
   evidence: medium. `Poller.handleUpdate` (`src/adapters/telegram/poller.ts:228`) logs `telegram_update_failed` and advances `telegram.last_update_id`, so the Owner's message is consumed with only `👀` and no reply, against AGENTS.md's rule that a failure the Owner must see becomes an `outbox` notice. Settle in the first story that registers a handler (1-5 `/register`, then 1-8 Intake, 1-15 commands). Raised in the story 1-4 walkthrough detail pass; Owner chose to carry it forward.
+  resolved: Owner decision 2026-11-12, implemented as one central catch in `src/adapters/telegram/poller.ts` that answers the failed message through `failAck` with the reason.
 - source_spec: `docs/implementation-artifacts/spec-1-6-pid-reuse-guard.md`
   summary: Check that a host step's recorded start time survives a wall-clock step on the Linux VM host, or widen `START_TOLERANCE_S`.
   evidence: unverified, medium if true. Linux `ps` derives start from boot time plus ticks, so an NTP step between spawn and boot recovery could push a live step outside the 2 s tolerance and spare it while its lease is cleared. Settle by stepping the clock on the VM host with a live step (review pass 1, #5).
