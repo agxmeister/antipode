@@ -32,7 +32,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 - **Deterministic Coordinator.** The Coordinator has no LLM and is the only component that changes Task state. LLM judgment arrives only as typed Stage output. Free text that changes criteria, budget or cancellation takes effect only after `Confirm` on an Interpretation card. Button taps never pass through Intake.
 - **Durability.** Task state, Stage history, Evidence and the Parking Lot survive a daemon kill or a reboot. A Stage interrupted by a restart is retried and never counted as a failure. Mac sleep pauses work without failing it.
 - **Stage failure.** A Stage fails on timeout, crash, invalid output or `max_turns`. It is retried up to the Role's limit without using Iteration Budget, and then the Task goes Stuck. No agent session runs while a Task waits for the Owner.
-- **Iteration Budget.** Each Task has one budget, default 5, that counts Implementer runs. These causes count one unit each: first start, blocking findings, Triage rerun, test failed, Evidence missing or rejected, and Integration rework. Corrections, retries, restarts, resumes and amendments never count. A confirmed amendment restarts the Task with a fresh budget. `Raise budget +2` adds 2 runs.
+- **Iteration Budget.** Each Task has one budget, default 5, that counts Implementer runs. These causes count one unit each: first start (`scheduler_start`), `blocking_findings`, Triage `rerun`, `test_failed`, `evidence_missing`, `evidence_rejected` and Integration rework (`rebase_or_revalidation_failed`). Corrections, retries, restarts, resumes and amendments never count. A confirmed amendment restarts the Task with a fresh budget. `Raise budget +2` adds 2 runs.
 - **Starting Tasks.**
   - Concurrency is 1–3 Tasks, default 2.
   - Starts are held while 3 Reviews are open across all Projects.
@@ -71,7 +71,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - Internal ids are ULIDs.
   - The per-Project Task number (`#12`) is assigned at approval or at bootstrap creation.
   - `AC<n>` is fixed per criterion and never reused. A dropped criterion keeps its id and gets `status = dropped`.
-  - `tasks.review_round` increments once per Review delivered, and Evidence is stored under `review_round + 1`.
+  - `tasks.review_round` is the only round number. It increments once per Review delivered, on entry to `in_review` from `verifying`; a return to `in_review` through `undone` or `resume` keeps it. Evidence produced before that entry is stored under `review_round + 1`.
 - **Scheduler gates**, checked in this order:
   1. Owner pause
   2. Usage window
@@ -110,8 +110,14 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 - **Telegram.**
   - The last `update_id` is persisted.
   - Every send or edit is an `outbox` row, drained per chat in order, with one Review sequence at a time.
-  - `callback_data` is `cb:<ulid>`, bound to the Task state and `review_round`.
+  - `callback_data` is `cb:<ulid>` resolving to a `callbacks` row `{command, task_id, round, expires_at?}`, valid only while the Task is in the expected state and `round = tasks.review_round`; `expires_at` is for undo commands only. A new round strips the previous card's keyboard (`retire_card` effect); a return through `undone` or `resume` edits the current card back to its Review keyboard.
+  - `disable_notification` is set on every outbox kind except `review_card`, `stuck_card`, `release_failed`, `onboarding_blocked` and `registration_failed`.
   - Messages use HTML parse mode, with one template module per card kind; truncation happens in the template.
+- **Review lifecycle (FSM).**
+  - `verifying --evidence_verified--> in_review`, `in_review --correction--> implementing` (cause `correction`, no budget unit), `in_review --accepted--> accept_pending`, `accept_pending --undone--> in_review`, `accept_pending --undo_expired--> integrating` (a bootstrap goes straight to `released`).
+  - `accepted` stores `tasks.undo_expires_at = now + limits.undo_accept_ms`; the scheduler tick emits `undo_expired`, and `undone` is accepted only before it. No Integration effect hangs off `accepted` itself.
+  - Review backpressure counts `in_review` and `accept_pending` across all Projects.
+  - A Correction brief carries the Correction note and the previous round's Evidence (`ANTIPOD_PRIOR`, `prior/index.json`), on the same Branch with no new contract.
 - **Integration.** After the 10 s Undo, Integration rebases on `origin/main`, runs the test step again, revalidates, fast-forwards, pushes, and then runs `release` if the Recipe declares it. A rebase or revalidation failure costs one budget unit. `main` is never rolled back.
 - **Usage and cost** go only through `core/coordinator/usage.ts`. When `WindowReader` returns `null`, the estimator takes over.
 - **Crash-only recovery.** At boot the Coordinator:
@@ -139,9 +145,10 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - A reply revises the draft, and the card is edited in place.
   - After Discard the card reads `Discarded · undo within 1 min` with an `Undo` button; when the minute is up it reads `Discarded`.
 - **Review.** The Review is sent in this order, and only the card makes a sound:
-  1. One silent Evidence message per criterion. Visuals come first, a before/after pair follows a Correction, and Degraded Evidence is marked with `⚠️` and its reason.
-  2. The silent Demo.
-  3. The Review card, with a summary, a criteria strip, the Parking Lot, a cost line, and `Accept` / `Request changes`.
+  1. One silent Evidence message per criterion, never an album. Caption `<b>#id · ACn</b> glyph label`; Degraded adds ` · degraded: reason` and `⚠️`, never hidden. After a Correction the Review opens with before/after composites against the previous Review; if compositing fails, two separately labelled photos.
+  2. The silent Demo file, captioned `Demo · what to try` (over 50 MB: `Demo · what to try · file too large, not sent`).
+  3. The Review card: title `<b>#id · title</b>` (re-review adds `Changed: …`; after Integration rework the line `Re-review: rebase needed changes after your Accept.`), one-line summary, criteria strip `AC1 ✅ AC2 ⚠️`, Parking Lot lines `🅿️ Pn …`, cost line `~tok · min · share% window`, then row 1 `Accept` · `Request changes`, row 2 Parking Lot buttons. At most 5 prose lines; blocks that don't apply are omitted.
+- **Accept and Correction.** `Accept` toasts `Accepted. Integrating.` within 5 s; the card shows `✅ Accepted · integrating` with `[Undo]` for 10 s, then the keyboard goes. Undo restores `Accept` · `Request changes` in the same round. `Request changes` removes the keyboard at once and sends a force-reply `What should change on #12?`; an unanswered prompt leaves the Task in review.
 - **After a tap.**
   - Cards are edited in place.
   - `Accept` shows `Undo` for 10 s.
@@ -154,10 +161,8 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 
 ## Cross-Story Dependencies
 
-- **Done.** Stories 1.1–1.8 are done. They provide the scaffold, the Coordinator, the gates, the Telegram, git and claude-cli adapters, the step runners, and Intake drafting. The remaining stories build on these and do not redo them.
-- **Story 1.9** needs 1.6 and 1.7.
-- **Story 1.10** needs 1.6 and 1.9.
-- **Story 1.11** needs 1.4 and 1.10.
+- **Done.** Stories 1.1–1.10 are done. They provide the scaffold, the Coordinator, the gates, the Telegram, git and claude-cli adapters, the step runners, Intake drafting, the implement/validate/triage loop with the Stuck card and state-word stale taps, and Evidence production, ingest (with `evidence_rejected` counting against the budget) and the before/after renderer. The remaining stories build on these and do not redo them.
+- **Story 1.11** needs 1.4 (outbox, callbacks, templates) and 1.10 (Evidence rows, renderer). It also takes over sending the last Evidence as media before the Stuck card, moved from 1.10 by Owner decision. Its Correction path applies Intake's `correction` instruction; criteria-changing Corrections need the Interpretation card from 1.14.
 - **Story 1.12** needs 1.11, 1.5 and 1.6.
 - **Story 1.13** needs the full loop.
 - **Stories 1.9, 1.10 and 1.12** read step outcomes from `step_runs`.

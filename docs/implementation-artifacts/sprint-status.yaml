@@ -46,7 +46,7 @@ development_status:
   1-8-intake-drafts-from-text-and-the-inbox: done
   1-9-implement-validate-and-triage-loop: done
   1-10-evidence-production-ingest-and-rendering: done
-  1-11-review-sequence-accept-and-correction: backlog
+  1-11-review-sequence-accept-and-correction: ready-for-dev
   1-12-integration-and-release: backlog
   1-13-bootstrap-gate-and-end-to-end-smoke-test: backlog
   1-14-owner-messages-and-controls: backlog
