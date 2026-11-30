@@ -2,7 +2,7 @@
 title: 'Review sequence, Accept and Correction'
 type: 'feature'
 created: '2026-11-30'
-status: 'in-progress'
+status: 'done'
 baseline_commit: '9967b8cdf88418ab2b62be354a6110bad6f09e18'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -129,6 +129,31 @@ context:
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Evidence | Route |
+|---|--------|---------|---------|----------|-------|
+| 1 | verification-gap | A repeat ingest that drops the Demo is untested at the app level | medium | Removing `supersedeDemos` in `src/app/evidence.ts` breaks no test; a rerun with `demo: null` would resend a stale Demo | patch |
+| 2 | verification-gap | The Intake `correction` refusal branches are untested (unknown `#n`, combined instruction, `amendment`) | medium | `test/app/intake.test.ts` has no Correction case; the loop tests send only one valid `correction` | patch |
+| 3 | blind, edge, verification-gap | The `intake-reply.ts` comment says a reply to it targets the Task | low | `Intake.onText` routes only `draft_card` and `correction_prompt` replies; the comment describes routing that does not exist | patch |
+| 4 | blind | `#demoStep` compares against the literal `'evidence-producer'` | low | `stages.ts:392`; `EVIDENCE_PRODUCER_ROLE` exists; a rename would silently drop the Demo line | patch |
+| 5 | blind, edge | `cancel` or `pause` from `in_review`/`accept_pending` leaves live-looking Review buttons | medium | `transitions.ts` emits no `review_card` edit for those causes, but no Owner control reaches them before 1-14 | defer |
+| 6 | blind | No test for the old-round tap | false | `test/app/loop.test.ts:660-665` taps the round-1 `Accept` and asserts `STALE_TAP_TOAST` | reject |
+| 7 | blind, edge | A Correction is not checked against the recorded prompt target | false | The spec applies a `correction` for any Task of this Project in `in_review`; EXPERIENCE requires no Interpretation card for a Correction | reject |
+| 8 | blind, edge | After `Request changes`, `Accept` is unreachable until the Owner replies | false | The spec says `Request changes` removes the keyboard and the Task stays `in_review`; the force-reply stays answerable | reject |
+| 9 | blind, edge | `correction` combined with another instruction, or an unknown `#n`, fails `unhandled_output` | false | Matches the 1-14 boundary; the Owner sees `❌` through the existing notice | reject |
+| 10 | blind | A crash between `correct` and `notifyOnce` sends `#n is … now.` instead of `Sent back` | low | Needs a crash in a narrow window; the fix needs Stage-linked correction lookup | reject |
+| 11 | blind, edge | The Accepted edit is not re-clipped to 4096 | false | A card with at most 5 prose lines of 200 chars plus the strip cannot get near 4096 | reject |
+| 12 | blind, edge | The overflow fallback double-escapes entities | low | Same unreachable branch, copied from `stuck-card.ts` | reject |
+| 13 | blind | A failed Review card send leaves the edits empty with no notice | low | A send failure already raises its own outbox failure handling; edits returning `[]` follow the `stuck-card` pattern | reject |
+| 14 | blind | Stuck resends the same Evidence on every entry | false | The spec requires the newest round's Evidence on every entry to `stuck` | reject |
+| 15 | blind, edge | A Demo is accepted when the Recipe declares none | low | Requires the Producer to ignore its brief; enforcing it needs a Recipe read in ingest | reject |
+| 16 | edge | An invalid Demo fails the whole round | false | The spec says ingest resolves the Demo the same way as Evidence | reject |
+| 17 | edge | Two quick `Request changes` taps send two prompts | low | Needs two taps before the first edit lands; the fix needs keyed dedupe | reject |
+| 18 | edge | An unreadable Recipe tells the Producer there is no Demo | low | An unreadable Recipe already fails earlier Stages at that `config_sha` | reject |
+| 19 | blind | `correctionTarget`/`correctionOf` parse payloads unguarded | false | Payloads are written only by the Coordinator from zod-validated events | reject |
+| 20 | blind | Spec status disagrees with sprint-status; deviations unrecorded | false | `in-review` vs `in-progress` is the workflow's normal split; the additions serve spec'd behavior | reject |
+| 21 | blind | The template-coverage test lists kinds by hand | low | Real gap, but deriving kinds needs new exports; the unregistered-kind test closes the 1-4 item | reject |
+| 22 | blind | The Demo is not resent on `stuck` | false | The spec sends only Evidence before the Stuck card | reject |
 
 ## Design Notes
 

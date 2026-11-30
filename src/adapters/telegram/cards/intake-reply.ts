@@ -4,8 +4,8 @@ import type { NoticeInput } from './index.ts';
 
 /**
  * Intake's one-line answer to the Owner message a draft came from, payload `{text, target_task_id?}`: a
- * Correction reads `Sent back to #n.`, or where the Task is now (spec 1-11). The reply is about the target
- * Task, so a reply to it targets that Task.
+ * Correction reads `Sent back to #n.`, or where the Task is now (spec 1-11). The row is recorded under the
+ * target Task; a reply to it is not routed to that Task and reaches Intake as new Owner text.
  */
 export const INTAKE_REPLY = 'intake_reply';
 

@@ -16,6 +16,7 @@ import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate, type FakeTelegram } from 
 import { ACCEPTED_LINE } from '../../src/adapters/telegram/cards/review.ts';
 import { STALE_TAP_TOAST } from '../../src/adapters/telegram/poller.ts';
 import { REVIEW_TOAST } from '../../src/app/review.ts';
+import { correctionTarget } from '../../src/app/intake.ts';
 import type { OutboxRow } from '../../src/core/domain/telegram.ts';
 
 const running: Daemon[] = [];
@@ -734,6 +735,51 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
       ['sendPhoto', true],
       ['sendMessage', false],
     ]);
+  });
+
+  it('a repeat ingest in the same round supersedes the earlier Demo: a rerun with demo null sends no Demo', async () => {
+    const withDemo = { steps: ['evidence'], structured_output: { artifacts: artifacts(), demo: { name: 'app.apk', what_to_try: 'install it' } } };
+    const h = await harness(
+      [done('added the timer'), verdict('pass'), withDemo, verify({ shows: [true, false], note: 'cut off' }), done('fixed the label'), verdict('pass'), { steps: ['evidence'], structured_output: { artifacts: artifacts(), demo: null } }, verify(), HOLD],
+      { recipe: DEMO_RECIPE, evidence: { ...EVIDENCE_FILES, 'app.apk': 'apk bytes' } },
+    );
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 30_000 });
+    expect(appliedTypes(h)).toContain('evidence_rejected');
+    expect(h.daemon.store.getTask(h.task.id)?.review_round).toBe(1);
+    expect(h.daemon.evidenceStore.demoOf(h.task.id, 1)).toBeUndefined();
+    expect(h.daemon.db.prepare('SELECT superseded FROM demos WHERE task_id = ?').all(h.task.id)).toEqual([{ superseded: 1 }]);
+    const calls = h.tg.effective().filter((call) => MEDIA.includes(call.method));
+    const review = calls.slice(calls.findIndex((call) => call.method === 'sendVideo'));
+    expect(review.map((call) => call.method)).toEqual(['sendVideo', 'sendPhoto', 'sendMessage']);
+  });
+
+  it('a Correction reply Intake reads as a missing Task, correction with not_actionable, or amendment is unhandled: the Task stays in review', async () => {
+    const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    const n = h.task.task_no!;
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    tapCard(h, 1, callbackOf(h, 1, 'Request changes'));
+    await vi.waitFor(() => expect(prompts(h)).toHaveLength(1));
+    const outputs = [
+      { instructions: [{ kind: 'correction', task: 99, note: 'bigger' }] },
+      { instructions: [{ kind: 'correction', task: n, note: 'bigger' }, { kind: 'not_actionable', reason: 'just thanks' }] },
+      { instructions: [{ kind: 'amendment', task: n, changes: 'drop AC2' }] },
+    ];
+    const scratches = () =>
+      h.daemon.store.tasksInStates(['draft', 'awaiting_approval', 'cancelled']).filter((task) => correctionTarget(h.daemon.store, task.id) === h.task.id);
+    for (const [i, output] of outputs.entries()) {
+      const played = fakeCalls(h.fake).length;
+      setFakeRuns(h.fake, [...Array.from({ length: played }, (): FakeRun => ({})), { structured_output: output }]);
+      reply(h, `change ${i}`, prompts(h)[0]!.sent_message_id!, 720 + i);
+      await vi.waitFor(() => expect(scratches().filter((task) => task.state === 'cancelled')).toHaveLength(i + 1), { timeout: 20_000 });
+      const scratch = scratches().find((task) => h.daemon.store.intakeMessagesOf(task.id)[0]?.text === `change ${i}`)!;
+      const intakeStages = h.daemon.store.stagesOfTask(scratch.id, 'intake');
+      expect(intakeStages.length).toBeGreaterThan(0);
+      expect(intakeStages.every((stage) => stage.status === 'failed' && stage.reason === 'unhandled_output')).toBe(true);
+      expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'in_review', review_round: 1 });
+      expect(appliedTypes(h)).not.toContain('correction');
+    }
   });
 
   it('a Demo from the Recipe demo step goes after the media and before the card', async () => {

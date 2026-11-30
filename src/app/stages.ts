@@ -20,7 +20,7 @@ import type { Clock } from '../core/ports/clock.ts';
 import type { EvidenceStore } from '../core/ports/evidence-store.ts';
 import { currentRows, evidenceTaskDir, type EvidenceRow } from '../core/domain/evidence.ts';
 import { systemClock } from './clock.ts';
-import { buildPrior, priorDir, priorRows } from './evidence.ts';
+import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evidence.ts';
 import { correctionTarget } from './intake.ts';
 import { validateRecipeText } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
@@ -389,7 +389,7 @@ export class Stages {
 
   /** For the Evidence Producer, the step of the Recipe's `demo`, or null when it declares none (Owner decision 2026-11-30). */
   async #demoStep(project: Project, task: Task, role: string): Promise<string | null | undefined> {
-    if (role !== 'evidence-producer') return undefined;
+    if (role !== EVIDENCE_PRODUCER_ROLE) return undefined;
     return (await this.#recipe(project, task))?.demo?.step ?? null;
   }
 

@@ -92,3 +92,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-10-evidence-production-ingest-and-rendering.md`
   summary: Send the last Evidence as media before the Stuck card (EXPERIENCE.md Stuck card), together with the Evidence messages.
   evidence: Deferred by 1-9 to 1-10; Owner decision 2026-11-27 moves it to 1-11, which builds media sending.
+  resolved: 1-11 sends the newest round's Evidence as silent media before the Stuck card.
+- source_spec: `docs/implementation-artifacts/spec-1-11-review-sequence-accept-and-correction.md`
+  summary: Leaving `in_review` or `accept_pending` by `cancel` or `pause` emits no `review_card` edit, so the card keeps `Accept` · `Request changes` or `[Undo]` that only answer stale; add a closed state line like `STUCK_CLOSES` when Owner controls (1-14) can reach those transitions.
+  evidence: `src/core/coordinator/transitions.ts` edits the Review card only for `accepted`, `undone`/`resume` and `undo_expired`; the Stuck card already handles `cancel`/`pause` through `STUCK_CLOSES`.
