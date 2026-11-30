@@ -1,6 +1,8 @@
 import { parse as parseYaml } from 'yaml';
+import { CORRECTION_PROMPT } from '../adapters/telegram/cards/correction-prompt.ts';
 import { ANSWER, APPROVE, DISCARD, DRAFT_CARD, DROP, UNDO, USE_PROPOSAL } from '../adapters/telegram/cards/draft-card.ts';
-import type { CallbackCommand, InboundMessage } from '../adapters/telegram/poller.ts';
+import { INTAKE_REPLY } from '../adapters/telegram/cards/intake-reply.ts';
+import { stateToast, type CallbackCommand, type InboundMessage } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { MAX_OPEN_QUESTIONS, recordAnswers, writeDraft, type DraftInput } from '../core/coordinator/drafts.ts';
 import {
@@ -20,7 +22,8 @@ import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import { ulid } from '../core/domain/ids.ts';
 import { EVIDENCE_KINDS, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
-import { ownerInstructionSchema, type DraftQuestion } from '../core/domain/stage-output/index.ts';
+import { ownerInstructionSchema, type DraftQuestion, type Instruction } from '../core/domain/stage-output/index.ts';
+import type { Stage, StageUsage } from '../core/domain/stage.ts';
 import { TERMINAL_STATES, type Project, type Task } from '../core/domain/task.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
@@ -42,7 +45,10 @@ export const TOAST = {
 
 export interface IntakeOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent' | 'createTask' | 'approveDraft' | 'answerQuestion' | 'useProposal' | 'dropCriterion' | 'requestInboxScan' | 'refreshCard'>;
+  coordinator: Pick<
+    Coordinator,
+    'applyEvent' | 'createTask' | 'approveDraft' | 'answerQuestion' | 'useProposal' | 'dropCriterion' | 'requestInboxScan' | 'refreshCard' | 'correct' | 'notifyOnce'
+  >;
   repo: Pick<Repo, 'fetch' | 'mainSha' | 'syncMain' | 'readFile' | 'listTree' | 'addTaskWorktree' | 'commitInWorktree'>;
   clock: Clock;
   /** Read on every use so a SIGHUP reload applies. */
@@ -52,6 +58,26 @@ export interface IntakeOptions {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The key of a scratch draft's source naming the Task a Correction reply is about (spec 1-11). */
+export const CORRECTION_TARGET = 'correction_of';
+
+/** The reply when a Correction went back to its Task (EXPERIENCE Flow 3). */
+export function sentBack(taskNo: number): string {
+  return `Sent back to #${taskNo}.`;
+}
+
+/**
+ * The Task a scratch draft's Owner message is a Correction of: the target its creation recorded when the
+ * message replied to a Correction prompt. Undefined for any other draft.
+ */
+export function correctionTarget(store: Pick<Store, 'stageEventsOfTask'>, taskId: string): string | undefined {
+  const created = store.stageEventsOfTask(taskId).find((row) => row.event_type === 'new_draft');
+  if (created === undefined) return undefined;
+  const source = (JSON.parse(created.payload) as { source?: Record<string, unknown> }).source;
+  const target = source?.[CORRECTION_TARGET];
+  return typeof target === 'string' ? target : undefined;
 }
 
 function question(value: DraftQuestion): { text: string; quick_answers: string[] } {
@@ -113,7 +139,8 @@ export class Intake {
    * Owner text that is not a command (CAP-7): a reply to a Draft card revises that draft, anything else
    * is a `new_draft` with its own scratch draft and Intake Stage. A reply while the discard is pending
    * undoes it first; a reply while Intake is revising the draft is recorded, and that run's `draft_ready`
-   * carries it so Intake reruns with it.
+   * carries it so Intake reruns with it. A reply to a Correction prompt starts Intake like any other text,
+   * its source naming the Task it corrects (CAP-28).
    */
   async onText(input: InboundMessage): Promise<void> {
     const { project } = input;
@@ -139,13 +166,15 @@ export class Intake {
         }
       }
     }
+    let target: string | undefined;
+    if (reply?.kind === CORRECTION_PROMPT && reply.task_id !== null && this.#store.getTask(reply.task_id)?.project_id === project.id) target = reply.task_id;
     const configSha = await this.#mainSha(project);
     await this.#coordinator.createTask({
       project_id: project.id,
       kind: 'feature',
       config_sha: configSha,
       intake: true,
-      source: { text },
+      source: { text, ...(target === undefined ? {} : { [CORRECTION_TARGET]: target }) },
       rows: (task) => this.#store.insertIntakeMessage(this.#message(task.id, 'owner', text, input.messageId)),
     });
   }
@@ -153,8 +182,9 @@ export class Intake {
   /**
    * The Intake output hook (AD-9): `new_draft` writes the next contract version and its questions,
    * `draft_reply` naming this draft records answers, both ending in `draft_ready`; `not_actionable`
-   * cancels a scratch draft silently (a revised draft goes back to its card). Any other instruction,
-   * or a `draft_reply` naming another draft, is unhandled until targeting exists (1-14).
+   * cancels a scratch draft silently (a revised draft goes back to its card). A `correction` alone on a
+   * scratch draft applies to its Task (`#correct`). Any other instruction, or a `draft_reply` naming
+   * another draft, is unhandled until targeting exists (1-14).
    */
   readonly outputHook: OutputHook = async ({ task, stage, output, usage }): Promise<Event | HookResult | undefined> => {
     const parsed = ownerInstructionSchema.safeParse(output);
@@ -163,13 +193,19 @@ export class Intake {
     let newDraft: Extract<(typeof instructions)[number], { kind: 'new_draft' }> | undefined;
     let draftReply: Extract<(typeof instructions)[number], { kind: 'draft_reply' }> | undefined;
     let notActionable = false;
+    let correction: Extract<Instruction, { kind: 'correction' }> | undefined;
     for (const instruction of instructions) {
       if (instruction.kind === 'new_draft') newDraft = instruction;
       else if (instruction.kind === 'draft_reply') draftReply = instruction;
       else if (instruction.kind === 'not_actionable') notActionable = true;
+      else if (instruction.kind === 'correction') correction = instruction;
       else return undefined;
     }
     const hasContract = this.#store.latestContract(task.id) !== undefined;
+    if (correction !== undefined) {
+      if (instructions.length > 1 || hasContract) return undefined;
+      return this.#correct(task, stage, usage, correction);
+    }
     // Owner replies that arrived after this run launched are not in its brief: Intake reruns with them.
     // The row, not the launch-time object, holds `started_at`.
     const startedAt = this.#store.getStage(stage.id)?.started_at ?? stage.started_at;
@@ -202,6 +238,24 @@ export class Intake {
       },
     };
   };
+
+  /**
+   * A Correction (AD-9, CAP-28): `correction{note}` on the Task of this Project it names, applied directly
+   * with no confirmation; then the scratch draft is cancelled silently, and the Owner's message gets
+   * `Sent back to #n.`, or `#n is ${state} now.` when the Task is no longer in review. Unhandled when the
+   * Project has no such Task.
+   */
+  async #correct(task: Task, stage: Stage, usage: StageUsage | null, correction: Extract<Instruction, { kind: 'correction' }>): Promise<Event | undefined> {
+    const target = this.#store.taskByNo(task.project_id, correction.task);
+    if (target === undefined) return undefined;
+    const result = await this.#coordinator.correct(target.id, correction.note);
+    const now = this.#store.getTask(target.id) ?? target;
+    const text = result.applied ? sentBack(correction.task) : stateToast(now);
+    this.#log.info({ event: 'correction_read', task_id: target.id, draft_id: task.id, stage_id: stage.id, applied: result.applied }, 'correction_read');
+    // Keyed by the Stage: a replayed hook never answers twice.
+    await this.#coordinator.notifyOnce(task.id, INTAKE_REPLY, stage.id, { text, target_task_id: target.id });
+    return { type: 'cancel', stage_id: stage.id, usage };
+  }
 
   /** Requests a fetch and inbox scan of every registered Project at boot and every `git.fetch_interval_ms` (AD-5). */
   async tick(): Promise<void> {

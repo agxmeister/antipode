@@ -21,6 +21,7 @@ import type { EvidenceStore } from '../core/ports/evidence-store.ts';
 import { currentRows, evidenceTaskDir, type EvidenceRow } from '../core/domain/evidence.ts';
 import { systemClock } from './clock.ts';
 import { buildPrior, priorDir, priorRows } from './evidence.ts';
+import { correctionTarget } from './intake.ts';
 import { validateRecipeText } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
 
@@ -358,7 +359,12 @@ export class Stages {
       spec: {
         stageId: stage.id,
         cwd,
-        prompt: renderBrief(task, stage, limits, stage.role === INTAKE_ROLE ? await this.#intakeBrief(project, task) : this.#loopBrief(task, stage, project)),
+        prompt: renderBrief(
+          task,
+          stage,
+          limits,
+          stage.role === INTAKE_ROLE ? await this.#intakeBrief(project, task) : this.#loopBrief(task, stage, project, await this.#demoStep(project, task, stage.role)),
+        ),
         transcriptPath: this.transcriptPath(stage.id),
         outputSchema: OUTPUT_SCHEMAS[schema],
         settingsPath: files.settingsPath,
@@ -373,23 +379,37 @@ export class Stages {
     };
   }
 
+  /** The Recipe at `config_sha` (AD-22), or undefined when it cannot be read or is invalid. */
+  async #recipe(project: Project, task: Task) {
+    if (task.config_sha === null) return undefined;
+    const text = await this.#options.repo.readFile(project.name, task.config_sha, RECIPE_FILE).catch(() => undefined);
+    const recipe = text === undefined ? undefined : validateRecipeText(text);
+    return recipe?.ok === true ? recipe.recipe : undefined;
+  }
+
+  /** For the Evidence Producer, the step of the Recipe's `demo`, or null when it declares none (Owner decision 2026-11-30). */
+  async #demoStep(project: Project, task: Task, role: string): Promise<string | null | undefined> {
+    if (role !== 'evidence-producer') return undefined;
+    return (await this.#recipe(project, task))?.demo?.step ?? null;
+  }
+
   /**
    * What the Intake brief is rendered from, all rows (AD-4, AD-21): the source, the current contract,
    * the questions, the last `intake.context_messages` Owner and bot messages, and the Evidence kinds of
    * the Recipe at `config_sha` (CAP-4).
    */
   async #intakeBrief(project: Project, task: Task): Promise<IntakeBrief> {
-    const { store, repo } = this.#options;
-    let evidenceKinds: readonly string[] = EVIDENCE_KINDS;
-    if (task.config_sha !== null) {
-      const text = await repo.readFile(project.name, task.config_sha, RECIPE_FILE).catch(() => undefined);
-      const recipe = text === undefined ? undefined : validateRecipeText(text);
-      if (recipe?.ok === true) evidenceKinds = recipe.recipe.evidence_kinds;
-    }
+    const { store } = this.#options;
+    const evidenceKinds: readonly string[] = (await this.#recipe(project, task))?.evidence_kinds ?? EVIDENCE_KINDS;
     const messages = store.intakeMessagesOf(task.id);
     const [source, ...rest] = messages;
     const limit = this.#options.config().intake?.context_messages ?? DEFAULT_CONTEXT_MESSAGES;
+    const targetId = correctionTarget(store, task.id);
+    const target = targetId === undefined ? undefined : store.getTask(targetId);
     return {
+      ...(target === undefined || target.task_no === null
+        ? {}
+        : { target: { taskNo: target.task_no, title: target.title ?? null, criteria: activeCriteria(sortedCriteria(store.criteriaOf(target.id))) } }),
       draftId: task.id,
       title: task.title ?? null,
       evidenceKinds,
@@ -402,7 +422,7 @@ export class Stages {
   }
 
   /** What a loop Role's brief is rendered from, all rows (AD-4, AD-21). */
-  #loopBrief(task: Task, stage: Stage, project: Project): LoopBrief {
+  #loopBrief(task: Task, stage: Stage, project: Project, demoStep: string | null | undefined): LoopBrief {
     const { store, evidence, dataDir } = this.#options;
     const stages = store.stagesOfTask(task.id);
     const events = store.stageEventsOfTask(task.id);
@@ -436,6 +456,7 @@ export class Stages {
       budget: { used: task.budget_used, limit: task.budget_limit },
       budgetSpent: cause === 'budget_spent',
       blocked: cause === 'implementer_blocked',
+      ...(demoStep === undefined ? {} : { demoStep }),
     };
   }
 
@@ -521,6 +542,8 @@ export interface IntakeBrief {
   questions: readonly DraftQuestionRow[];
   /** The latest Owner and bot messages after the source, oldest first. */
   messages: readonly IntakeMessageRow[];
+  /** The Task the source corrects: the Owner replied to its Correction prompt (CAP-28). */
+  target?: { taskNo: number; title: string | null; criteria: readonly CriterionRow[] };
 }
 
 const SENDER_LABEL = { owner: 'Owner', bot: 'Antipode', inbox: 'Inbox file' } as const;
@@ -537,6 +560,16 @@ export function renderIntakeBrief(brief: IntakeBrief): string {
   ];
   if (brief.source !== undefined) {
     lines.push(`### Source (${SENDER_LABEL[brief.source.sender]})`, '', brief.source.text, '');
+  }
+  const target = brief.target;
+  if (target !== undefined) {
+    lines.push(
+      `### Target Task #${target.taskNo}`,
+      '',
+      `The Owner sent the source as a reply to "What should change on #${target.taskNo}?" after reviewing it: it is a Correction of #${target.taskNo}.`,
+    );
+    if (target.title !== null) lines.push(`Title: ${target.title}`);
+    lines.push('', ...criteriaLines(target.criteria), '');
   }
   if (brief.contract !== undefined) {
     lines.push(`### Current draft (version ${brief.contract.version})`, '');
@@ -559,15 +592,20 @@ export function renderIntakeBrief(brief: IntakeBrief): string {
   if (brief.messages.length > 0) {
     lines.push('### Recent messages', '', ...brief.messages.map((message) => `- ${SENDER_LABEL[message.sender]}: ${message.text}`), '');
   }
-  lines.push(
-    '### What to return',
-    '',
-    brief.contract === undefined
-      ? '- A request for work: one `new_draft` with a short title, the goal, numbered criteria and at most two questions (quick answers when the answer is closed).'
-      : `- A revision of this draft: one \`new_draft\` with the whole revised contract; give \`ac\` for every criterion you keep. Answers to the questions go in a \`draft_reply\` with \`draft_id\` \`${brief.draftId}\`.`,
-    '- Nothing to do: one `not_actionable` with the reason.',
-    '',
-  );
+  lines.push('### What to return', '');
+  if (target !== undefined) {
+    lines.push(
+      `- A change that keeps these criteria: one \`correction\` with \`task\` ${target.taskNo} and \`note\`, the change in one or two sentences for the Implementer.`,
+      `- A change to the criteria (add, drop or rewrite one): one \`amendment\` with \`task\` ${target.taskNo} and the \`changes\`.`,
+    );
+  } else {
+    lines.push(
+      brief.contract === undefined
+        ? '- A request for work: one `new_draft` with a short title, the goal, numbered criteria and at most two questions (quick answers when the answer is closed).'
+        : `- A revision of this draft: one \`new_draft\` with the whole revised contract; give \`ac\` for every criterion you keep. Answers to the questions go in a \`draft_reply\` with \`draft_id\` \`${brief.draftId}\`.`,
+    );
+  }
+  lines.push('- Nothing to do: one `not_actionable` with the reason.', '');
   return lines.join('\n');
 }
 
@@ -600,6 +638,8 @@ export interface LoopBrief {
   priorDir?: string;
   /** Each Evidence artifact the last Evidence-mode Validator did not accept, with its note. */
   rejected?: readonly RejectedEvidence[];
+  /** For the Evidence Producer: the Recipe's `demo` step, or null when the Recipe declares no Demo. */
+  demoStep?: string | null;
 }
 
 /** One current Evidence row as the Evidence-mode brief lists it. */
@@ -699,6 +739,18 @@ function priorLines(brief: LoopBrief): string[] {
   ];
 }
 
+/** What the Evidence Producer is told about the Demo (Owner decision 2026-11-30). */
+function demoLines(step: string | null | undefined): string[] {
+  if (step === undefined) return [];
+  if (step === null) return ['The Recipe declares no Demo: return `demo: null`.', ''];
+  return [
+    `The Recipe declares a Demo: run \`antipod step ${step}\` and return \`demo\` with the file's \`name\` (relative to that step's`,
+    "`ANTIPOD_OUT`) and `what_to_try`, one line on what the Owner should try. Return `demo: null` when this Task changes nothing the",
+    'Owner can try. The Demo is not Evidence and needs no criterion.',
+    '',
+  ];
+}
+
 /** The loop part of the brief for the Implementer, Validator, Evidence Producer and Triage Roles (AD-4, AD-21, CAP-19). */
 export function renderLoopBrief(brief: LoopBrief): string {
   const lines: string[] = ['## Task', ''];
@@ -711,8 +763,11 @@ export function renderLoopBrief(brief: LoopBrief): string {
     case 'implementer': {
       const blocked = lap?.implementer.status === 'blocked';
       const evidence = lap === undefined ? [] : evidenceLines(lap, brief.rejected);
-      if (lap !== undefined && (blocked || lap.blocking.length > 0 || lap.testFailure !== undefined || lap.triageReason !== undefined || evidence.length > 0)) {
+      const corrected = lap?.correction !== undefined;
+      if (lap !== undefined && (corrected || blocked || lap.blocking.length > 0 || lap.testFailure !== undefined || lap.triageReason !== undefined || evidence.length > 0)) {
         lines.push('### What the last lap left', '');
+        // The Owner reviewed the last Review and asked for this change (CAP-28).
+        if (lap.correction !== undefined) lines.push(`Correction from the Owner: ${lap.correction}`, '');
         if (blocked) lines.push(`The previous Implementer reported itself blocked: ${lap.implementer.summary}`, '');
         lines.push(...failureLines(lap));
         if (lap.triageReason !== undefined) lines.push(`Triage's reason: ${lap.triageReason}`, '');
@@ -758,6 +813,7 @@ export function renderLoopBrief(brief: LoopBrief): string {
         'Files are at most 50 MB; videos are .mp4 (or .mov, .m4v) of at most 60 s.',
         '',
         ...priorLines(brief),
+        ...demoLines(brief.demoStep),
       );
       break;
     case 'triage': {

@@ -8,11 +8,15 @@ import { STUCK_TOAST } from '../../src/app/stuck.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import type { StepResult, StepRunner, StepSpec } from '../../src/core/ports/step-runner.ts';
 import { fakeCalls, fakeClaudeDir, pathWithFakeClaude, setFakeRuns, type FakeRun } from '../helpers/claude.ts';
-import { fakeClock } from '../helpers/clock.ts';
+import { fakeClock, type FakeClock } from '../helpers/clock.ts';
 import { createTempRemote, git, validRecipe, type TempRemote } from '../helpers/git.ts';
 import { mp4Bytes } from '../helpers/evidence.ts';
 import { createTempHome, OWNER_ID } from '../helpers/home.ts';
-import { CHAT_ID, fakeTelegram, tapUpdate, type FakeTelegram } from '../helpers/telegram.ts';
+import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate, type FakeTelegram } from '../helpers/telegram.ts';
+import { ACCEPTED_LINE } from '../../src/adapters/telegram/cards/review.ts';
+import { STALE_TAP_TOAST } from '../../src/adapters/telegram/poller.ts';
+import { REVIEW_TOAST } from '../../src/app/review.ts';
+import type { OutboxRow } from '../../src/core/domain/telegram.ts';
 
 const running: Daemon[] = [];
 
@@ -110,6 +114,7 @@ ${budget === undefined ? '' : `iteration_budget: ${budget}\n`}`;
 
 interface Harness {
   daemon: Daemon;
+  clock: FakeClock;
   tg: FakeTelegram;
   remote: TempRemote;
   fake: string;
@@ -144,9 +149,10 @@ async function harness(
   tg.respond('getChat', (payload) => ({ id: payload['chat_id'], type: 'supergroup', title: 'Antipode · Training' }));
   tg.respond('getMe', () => ({ id: 1, is_bot: true, first_name: 'Antipode', username: 'antipode_bot', can_read_all_group_messages: true }));
   const { runner, specs } = scriptedRunner(options.tests ?? [{ outcome: 'exited', exit_code: 0 }], options.evidence);
+  const clock = fakeClock();
   const daemon = await bootDaemon({
     env: { ...home.env, PATH: pathWithFakeClaude() },
-    clock: fakeClock(),
+    clock,
     telegramApi: tg.api,
     timeZone: 'UTC',
     stageKillGraceMs: 300,
@@ -165,6 +171,7 @@ async function harness(
   const sends = () => daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'stuck_card' && row.payload.method === 'sendMessage');
   const h: Harness = {
     daemon,
+    clock,
     tg,
     remote,
     fake,
@@ -507,7 +514,7 @@ describe('Evidence production, ingest and verification (CAP-21, CAP-22, CAP-23, 
     const before = round1.find((row) => row.criterion_id === 'AC1')!;
     // Round 2: the after video names the round-1 one as its before.
     setFakeRuns(h.fake, [...round1Runs, done('changed the timer'), verdict('pass'), produce(artifacts().map((a) => (a['criterion_id'] === 'AC1' ? { ...a, before_of: before.id } : a))), HOLD]);
-    await h.daemon.coordinator.applyEvent(h.task.id, { type: 'correction' });
+    await h.daemon.coordinator.applyEvent(h.task.id, { type: 'correction', note: 'change the timer' });
     await vi.waitFor(() => expect(h.stateOf()).toBe('verifying'), { timeout: 20_000 });
     expect(readdirSync(prior).sort()).toEqual([...round1.map((row) => `${row.id}.${row.kind === 'screencast' ? 'mp4' : 'png'}`), 'index.json'].sort());
     expect(JSON.parse(readFileSync(join(prior, 'index.json'), 'utf8'))).toEqual(round1.map((row) => ({ evidence_id: row.id, criterion_id: row.criterion_id, kind: row.kind })));
@@ -555,3 +562,200 @@ describe('Evidence production, ingest and verification (CAP-21, CAP-22, CAP-23, 
     expect(readFileSync(join(h.daemon.paths.data, shot.path), 'utf8')).toBe('shot from run 2');
   });
 });
+
+/** A Recipe whose `evidence` step also writes the Demo, and which declares a `demo` step. */
+const DEMO_RECIPE = `name: training
+evidence_kinds: [screenshot, screencast, file]
+demo: { kind: file, step: demo }
+steps:
+  test:     { runner: container, image: busybox, cmd: run-tests, timeout: 1m }
+  evidence: { runner: container, image: busybox, cmd: ${EVIDENCE_CMD}, timeout: 1m }
+  demo:     { runner: container, image: busybox, cmd: make-demo, timeout: 1m }
+`;
+const ROUND = [done('added the timer'), verdict('pass'), produce(), verify()];
+/** Intake reading a Correction reply. */
+const correction = (task: number, note: string): FakeRun => ({ structured_output: { instructions: [{ kind: 'correction', task, note }] } });
+const MEDIA = ['sendPhoto', 'sendVideo', 'sendDocument', 'sendMessage'];
+
+describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CAP-28; AD-10)', () => {
+  /** Review card sends, oldest first. */
+  function cards(h: Harness): OutboxRow[] {
+    return h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'review_card' && row.payload.method === 'sendMessage' && row.status === 'sent');
+  }
+  /** The newest sent rendering of a round's Review card: its latest text and its latest keyboard. */
+  function card(h: Harness, round: number): Record<string, unknown> {
+    const send = cards(h).find((row) => row.round === round)!;
+    let text: unknown;
+    let markup: unknown;
+    for (const row of h.daemon.store.rendersOfMessage(CHAT_ID, send.sent_message_id!)) {
+      if (row.status !== 'sent') continue;
+      if (row.payload.method !== 'editMessageReplyMarkup') text = row.payload.params['text'];
+      markup = row.payload.params['reply_markup'];
+    }
+    return { text, reply_markup: markup };
+  }
+  function cardButtons(h: Harness, round: number): string[] {
+    const markup = card(h, round)['reply_markup'] as { inline_keyboard: Array<Array<{ text: string }>> } | undefined;
+    return markup?.inline_keyboard.flat().map((button) => button.text) ?? [];
+  }
+  function callbackOf(h: Harness, round: number, text: string): string {
+    const markup = card(h, round)['reply_markup'] as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+    const button = markup.inline_keyboard.flat().find((b) => b.text === text);
+    if (button === undefined) throw new Error(`no button ${text}`);
+    return button.callback_data;
+  }
+  function tapCard(h: Harness, round: number, data: string): void {
+    updateId += 1;
+    h.tg.pushUpdates(tapUpdate(updateId, data, { messageId: cards(h).find((row) => row.round === round)!.sent_message_id! }));
+  }
+  function prompts(h: Harness): OutboxRow[] {
+    return h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'correction_prompt' && row.status === 'sent');
+  }
+  function reply(h: Harness, text: string, to: number, messageId: number): void {
+    updateId += 1;
+    h.tg.pushUpdates(textUpdate(updateId, text, { replyTo: to, messageId }));
+  }
+
+  it('in_review sends one silent media per row, then the loud card; Request changes and a Correction reply re-enter implementing with no budget unit (AC 1, AC 2)', async () => {
+    const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    const n = h.task.task_no!;
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'in_review', review_round: 1, budget_used: 1 });
+    // The transformer saw, in order: one silent media call per Evidence row, then the loud card.
+    const calls = h.tg.effective().filter((call) => MEDIA.includes(call.method));
+    const first = calls.findIndex((call) => call.method === 'sendVideo');
+    const review = calls.slice(first);
+    expect(review.map((call) => call.method)).toEqual(['sendVideo', 'sendPhoto', 'sendMessage']);
+    expect(review.map((call) => call.payload['disable_notification'])).toEqual([true, true, false]);
+    expect(review[0]!.payload['caption']).toBe(`<b>#${n} · AC1</b> ✅ the timer starts after a set`);
+    expect(review[1]!.payload['caption']).toBe(`<b>#${n} · AC2</b> ⚠️ the default is 90 s · degraded: emulator only`);
+    expect(review[2]!.payload['text']).toBe([`<b>#${n} · Rest timer</b>`, '', 'Add a rest timer after each set.', '', 'AC1 ✅ AC2 ⚠️'].join('\n'));
+    expect(cardButtons(h, 1)).toEqual(['Accept', 'Request changes']);
+    const oldAccept = callbackOf(h, 1, 'Accept');
+
+    // Request changes: keyboard gone, force-reply sent, still in review.
+    setFakeRuns(h.fake, [...ROUND, correction(n, 'make the timer bigger and centered'), done('timer enlarged and centered\nalso moved it'), verdict('pass'), produce(), verify(), HOLD]);
+    tapCard(h, 1, callbackOf(h, 1, 'Request changes'));
+    await vi.waitFor(() => expect(prompts(h)).toHaveLength(1));
+    expect(h.tg.callsOf('sendMessage').at(-1)).toMatchObject({ text: `What should change on #${n}?`, reply_markup: { force_reply: true } });
+    await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual([]));
+    expect(h.stateOf()).toBe('in_review');
+
+    // The Owner's reply goes through Intake, which returns `correction`.
+    reply(h, 'timer should be big, center of screen', prompts(h)[0]!.sent_message_id!, 700);
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(2), { timeout: 20_000 });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'in_review', review_round: 2, budget_used: 1 });
+    expect(appliedTypes(h)).toContain('correction');
+    const [intakeBrief, implementerBrief] = h.briefs().slice(4, 6);
+    expect(intakeBrief).toContain(`### Target Task #${n}`);
+    expect(intakeBrief).toContain('timer should be big, center of screen');
+    expect(implementerBrief).toContain('Correction from the Owner: make the timer bigger and centered');
+    // The scratch draft is cancelled silently; the Owner message gets `Sent back to #n.`
+    await vi.waitFor(() => expect(h.tg.callsOf('sendMessage').find((call) => call['text'] === `Sent back to #${n}.`)).toMatchObject({ reply_parameters: { message_id: 700 } }));
+    const scratch = h.daemon.store.tasksInStates(['cancelled']);
+    expect(scratch).toHaveLength(1);
+    expect(h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.task_id === scratch[0]!.id && row.kind === 'draft_card')).toEqual([]);
+
+    // The second Review: Changed: line; the round-1 card has no buttons; a tap on it is replaced.
+    expect(String(card(h, 2)['text'])).toContain('\nChanged: timer enlarged and centered\n');
+    expect(cardButtons(h, 2)).toEqual(['Accept', 'Request changes']);
+    expect(cardButtons(h, 1)).toEqual([]);
+    tapCard(h, 1, oldAccept);
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(STALE_TAP_TOAST));
+    expect(h.stateOf()).toBe('in_review');
+  });
+
+  it('Accept shows [Undo]; Undo restores the same round; a late Correction reply names the state; the window expires into integrating', async () => {
+    const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    const n = h.task.task_no!;
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    const text = String(card(h, 1)['text']);
+
+    // A Correction prompt answered only after Accept: the draft is cancelled and the reply says where #n is.
+    setFakeRuns(h.fake, [...ROUND, correction(n, 'bigger')]);
+    tapCard(h, 1, callbackOf(h, 1, 'Request changes'));
+    await vi.waitFor(() => expect(prompts(h)).toHaveLength(1));
+    await h.daemon.coordinator.accept(h.task.id);
+    await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual(['Undo']));
+    expect(card(h, 1)['text']).toBe(`${text}\n\n${ACCEPTED_LINE}`);
+    reply(h, 'bigger please', prompts(h)[0]!.sent_message_id!, 710);
+    await vi.waitFor(() => expect(h.tg.callsOf('sendMessage').find((call) => call['text'] === `#${n} is accepted · undo open now.`)).toMatchObject({ reply_parameters: { message_id: 710 } }), {
+      timeout: 15_000,
+    });
+    expect(h.stateOf()).toBe('accept_pending');
+    expect(appliedTypes(h)).not.toContain('correction');
+
+    // Undo within the window: same round, Review keyboard back.
+    tapCard(h, 1, callbackOf(h, 1, 'Undo'));
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(REVIEW_TOAST.undone));
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'in_review', review_round: 1 });
+    await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual(['Accept', 'Request changes']));
+    expect(card(h, 1)['text']).toBe(text);
+
+    // Accept again; 10 s pass: integrating, the state line stays, no keyboard.
+    tapCard(h, 1, callbackOf(h, 1, 'Accept'));
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(REVIEW_TOAST.accepted));
+    await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual(['Undo']));
+    const undo = callbackOf(h, 1, 'Undo');
+    h.clock.advance(10_001);
+    await h.daemon.tick();
+    await vi.waitFor(() => expect(h.stateOf()).toBe('integrating'));
+    await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual([]));
+    expect(card(h, 1)['text']).toBe(`${text}\n\n${ACCEPTED_LINE}`);
+    // An expired Undo is a stale tap.
+    tapCard(h, 1, undo);
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(STALE_TAP_TOAST));
+    expect(h.stateOf()).toBe('integrating');
+  });
+
+  it('stuck after a rejected round 2: the round-2 Evidence goes first as silent media, then the Stuck card', async () => {
+    const h = await harness([...ROUND, done('changed the timer'), verdict('pass'), produce(), verify({ shows: [true, false], note: 'cut off' }), triage('rerun', 'AC2 still cut off'), HOLD], {
+      recipe: EVIDENCE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      budget: 1,
+    });
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    await h.daemon.coordinator.correct(h.task.id, 'change the timer');
+    await vi.waitFor(() => expect(h.stuckSends()).toHaveLength(1), { timeout: 20_000 });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'stuck', review_round: 1 });
+    const round2 = h.daemon.evidenceStore.evidenceOf(h.task.id, 2);
+    expect(round2).toHaveLength(2);
+    const group = h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.effect_id === h.daemon.store.outboxOfChat(CHAT_ID).find((r) => r.kind === 'stuck_card')!.effect_id);
+    expect(group.map((row) => row.kind)).toEqual(['evidence', 'evidence', 'stuck_card']);
+    const files = group.slice(0, 2).map((row) => Object.values(row.payload.params).find((value) => typeof value === 'object' && value !== null && 'file_path' in value));
+    expect(files).toEqual(byAc(round2).map((row) => ({ file_path: join(h.daemon.paths.data, row.path) })));
+    const calls = h.tg.effective().filter((call) => MEDIA.includes(call.method));
+    const stuck = calls.findIndex((call) => String(call.payload['text']).includes('· Stuck'));
+    expect(calls.slice(stuck - 2, stuck + 1).map((call) => [call.method, call.payload['disable_notification']])).toEqual([
+      ['sendVideo', true],
+      ['sendPhoto', true],
+      ['sendMessage', false],
+    ]);
+  });
+
+  it('a Demo from the Recipe demo step goes after the media and before the card', async () => {
+    const h = await harness([done('added the timer'), verdict('pass'), produce(), verify(), HOLD], {
+      recipe: DEMO_RECIPE,
+      evidence: { ...EVIDENCE_FILES, 'app.apk': 'apk bytes' },
+    });
+    setFakeRuns(h.fake, [done('added the timer'), verdict('pass'), { steps: ['evidence'], structured_output: { artifacts: artifacts(), demo: { name: 'app.apk', what_to_try: 'install it and tap Start after a set' } } }, verify(), HOLD]);
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    expect(h.briefs()[2]).toContain('`antipod step demo`');
+    const demo = h.daemon.evidenceStore.demoOf(h.task.id, 1)!;
+    expect(demo).toMatchObject({ round: 1, what_to_try: 'install it and tap Start after a set', bytes: 'apk bytes'.length });
+    expect(demo.path).toMatch(new RegExp(`^evidence/training/${h.task.task_no}/r1/demo-[0-9A-Z]{26}\\.apk$`));
+    expect(readFileSync(join(h.daemon.paths.data, demo.path), 'utf8')).toBe('apk bytes');
+    const calls = h.tg.effective().filter((call) => MEDIA.includes(call.method));
+    const review = calls.slice(calls.findIndex((call) => call.method === 'sendVideo'));
+    expect(review.map((call) => call.method)).toEqual(['sendVideo', 'sendPhoto', 'sendDocument', 'sendMessage']);
+    expect(review[2]!.payload).toMatchObject({ caption: 'Demo · install it and tap Start after a set', disable_notification: true });
+  });
+});
+
+function byAc<T extends { criterion_id: string }>(rows: readonly T[]): T[] {
+  return [...rows].sort((a, b) => a.criterion_id.localeCompare(b.criterion_id));
+}

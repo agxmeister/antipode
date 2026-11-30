@@ -51,6 +51,22 @@ describe('ingestEvidence (AD-8 checks in order)', () => {
     });
   });
 
+  it('a Demo resolves like an artifact into r<round>/demo-<id>.<ext>, with no size check; an unresolved Demo is refused', () => {
+    const artifacts = [artifact('a.png', 'AC1'), artifact('b.png', 'AC2')];
+    const demo = { name: 'build/app.APK', what_to_try: 'tap Start after a set' };
+    const result = ingestEvidence(input(artifacts, { 'build/app.APK': { bytes: 60 * MB } }, { demo }));
+    expect(result).toMatchObject({
+      ok: true,
+      demo: {
+        source: '/out/build/app.APK',
+        row: { id: 'E3', task_id: 't', round: 1, path: 'evidence/training/4/r1/demo-E3.apk', bytes: 60 * MB, what_to_try: 'tap Start after a set', stage_id: 's', superseded: false },
+      },
+    });
+    expect(ingestEvidence(input(artifacts, {}, { demo: null }))).not.toHaveProperty('demo');
+    expect(reason(ingestEvidence(input(artifacts, {}, { demo })))).toBe('the Demo build/app.APK is not a file in the output of any step this Stage ran');
+    expect(reason(ingestEvidence(input(artifacts, {}, { demo: { ...demo, name: '../app.apk' } })))).toBe('the Demo ../app.apk is not a path relative to ANTIPOD_OUT');
+  });
+
   it('missing AC: no Evidence for AC2', () => {
     expect(reason(ingestEvidence(input([artifact('a.png', 'AC1')])))).toBe('no Evidence for AC2');
   });

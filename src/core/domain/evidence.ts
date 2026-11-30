@@ -35,6 +35,27 @@ export const evidenceRowSchema = z.object({
 });
 export type EvidenceRow = z.infer<typeof evidenceRowSchema>;
 
+/**
+ * One row of `demos` (migration 0011, Owner decision 2026-11-30): the Demo file of a Review round, made by
+ * the Evidence Producer, immutable like an Evidence row. `path` is relative to the data dir
+ * (`evidence/<project>/<task_no>/r<round>/demo-<id>.<ext>`). Only `superseded` ever changes.
+ */
+export const demoRowSchema = z.object({
+  id: z.string().min(1),
+  task_id: z.string().min(1),
+  round: z.int().positive(),
+  path: z.string().min(1),
+  bytes: z.int().nonnegative(),
+  what_to_try: z.string().min(1),
+  stage_id: z.string().min(1).nullable(),
+  superseded: z.boolean(),
+  created_at: z.iso.datetime(),
+});
+export type DemoRow = z.infer<typeof demoRowSchema>;
+
+/** Telegram's bot upload limit: a Demo over it is announced, not sent (DESIGN `Demo message`). */
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 /** One entry of `prior/index.json` (AD-7). */
 export interface PriorIndexEntry {
   evidence_id: string;
@@ -60,6 +81,20 @@ export function evidenceFileName(row: Pick<EvidenceRow, 'id' | 'path'>): string 
 }
 
 /** The rows that count in a round: those not superseded by a later ingest. */
-export function currentRows(rows: readonly EvidenceRow[]): EvidenceRow[] {
+export function currentRows<T extends { superseded: boolean }>(rows: readonly T[]): T[] {
   return rows.filter((row) => !row.superseded);
+}
+
+/** The number of `AC<n>`; criteria that do not parse sort last. */
+export function acNumber(criterionId: string): number {
+  const match = /^AC(\d+)$/.exec(criterionId);
+  return match === null ? Number.MAX_SAFE_INTEGER : Number(match[1]);
+}
+
+/** Rows ordered by `AC<n>`, then in their own order (DESIGN: one Evidence message per row). */
+export function byCriterion<T extends { criterion_id: string }>(rows: readonly T[]): T[] {
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => acNumber(a.row.criterion_id) - acNumber(b.row.criterion_id) || a.index - b.index)
+    .map((entry) => entry.row);
 }

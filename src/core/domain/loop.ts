@@ -89,6 +89,8 @@ export interface LastLap {
   evidenceMissing?: string;
   /** The Evidence-mode Validator output that rejected the Evidence (`evidence_rejected`). */
   evidenceRejected?: ValidatorOutput;
+  /** The Owner's Correction note that sent the Task back from its latest Review, until the next Review (AD-4). */
+  correction?: string;
 }
 
 /** The `evidence_missing` reason when ingest gave none. */
@@ -119,6 +121,8 @@ export function lastLapOf(stages: readonly Stage[], current?: string, events: re
   const implementer = implementerOutputOf(done[start]!);
   if (implementer === undefined) return undefined;
   const lap: LastLap = { implementer, blocking: [], nonblocking: [] };
+  const correction = correctionOf(events);
+  if (correction !== undefined) lap.correction = correction;
   let evidenced = false;
   for (const stage of done.slice(start + 1)) {
     if (stage.role === 'evidence-producer') {
@@ -145,6 +149,23 @@ export function lastLapOf(stages: readonly Stage[], current?: string, events: re
     if (triage !== undefined) lap.triageReason = triage.reason;
   }
   return lap;
+}
+
+/**
+ * The note of the `correction` that sent the Task back from its latest Review: the newest applied
+ * `correction`, unless a newer Review (`evidence_verified`) came after it.
+ */
+export function correctionOf(events: readonly StageEventRow[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const row = events[i]!;
+    if (row.status !== 'applied') continue;
+    if (row.event_type === 'evidence_verified') return undefined;
+    if (row.event_type === 'correction') {
+      const note = (JSON.parse(row.payload) as { note?: unknown }).note;
+      return typeof note === 'string' && note !== '' ? note : undefined;
+    }
+  }
+  return undefined;
 }
 
 /**

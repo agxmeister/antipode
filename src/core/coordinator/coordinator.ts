@@ -274,6 +274,21 @@ export class Coordinator {
     return this.applyEvent(taskId, { type: 'cancel' });
   }
 
+  /** `Accept` on the Review card (CAP-27): `accepted`, opening the undo window (AD-3). */
+  accept(taskId: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'accepted' });
+  }
+
+  /** `Undo` on the Accepted card: `undone` back to `in_review` in the same round, only while the window is open (AD-3). */
+  undoAccept(taskId: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'undone' });
+  }
+
+  /** A Correction Intake read from the Owner (AD-9, CAP-28): `correction{note}`, back to `implementing` with no budget unit (AD-3). */
+  correct(taskId: string, note: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'correction', note });
+  }
+
   /**
    * Re-renders a Task's card without an event (a button that only changes the keyboard, such as
    * `Cancel Task` asking for confirmation): queues one `notify` of `noticeKind` with `payload` while the

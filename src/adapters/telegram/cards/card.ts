@@ -2,6 +2,7 @@ import { ulid } from '../../../core/domain/ids.ts';
 import type { TaskState } from '../../../core/domain/task.ts';
 import { CALLBACK_PREFIX, type OutboxDraft } from '../../../core/domain/telegram.ts';
 import type { Clock } from '../../../core/ports/clock.ts';
+import type { EvidenceStore } from '../../../core/ports/evidence-store.ts';
 import type { Store } from '../../../core/ports/store.ts';
 
 /** Telegram's limits on visible text: a message, and a media caption (spine Messages convention). */
@@ -15,6 +16,10 @@ export interface CardEnv {
   clock: Clock;
   /** IANA zone for `~HH:MM`; the host's local zone when undefined (AD-16: local time in messages). */
   timeZone?: string | undefined;
+  /** Evidence and Demo rows of a round (AD-8); without it a Review or Stuck card sends no media. */
+  evidence?: Pick<EvidenceStore, 'evidenceOf' | 'demoOf'> | undefined;
+  /** `$ANTIPOD_HOME/data`, which row paths are relative to; media are uploaded from it. */
+  dataDir?: string | undefined;
 }
 
 /**

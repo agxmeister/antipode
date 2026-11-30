@@ -71,7 +71,8 @@ export const eventSchema = z.discriminatedUnion('type', [
   fromAgent('evidence_rejected'),
   fromAgent('evidence_verified'),
   // Review, Integration and Release
-  plain('correction'),
+  /** The Owner's Correction from a reply Intake read (AD-9); the next Implementer brief carries `note`. */
+  z.strictObject({ type: z.literal('correction'), note: z.string().min(1) }),
   plain('accepted'),
   plain('rebase_or_revalidation_failed'),
   plain('merged'),

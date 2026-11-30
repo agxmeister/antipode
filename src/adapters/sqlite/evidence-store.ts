@@ -2,16 +2,22 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import type { Statement } from 'better-sqlite3';
-import { evidenceRowSchema, extensionOf, VIDEO_EXTENSIONS, type EvidenceRow } from '../../core/domain/evidence.ts';
+import { demoRowSchema, evidenceRowSchema, extensionOf, VIDEO_EXTENSIONS, type DemoRow, type EvidenceRow } from '../../core/domain/evidence.ts';
 import type { EvidenceProbe, EvidenceStore } from '../../core/ports/evidence-store.ts';
 import type { SqliteDatabase } from './db.ts';
 import { mp4DurationSeconds } from './mp4.ts';
 
 const COLUMNS = ['id', 'task_id', 'round', 'criterion_id', 'kind', 'path', 'bytes', 'degraded', 'before_of', 'caption', 'stage_id', 'superseded', 'created_at'] as const;
+const DEMO_COLUMNS = ['id', 'task_id', 'round', 'path', 'bytes', 'what_to_try', 'stage_id', 'superseded', 'created_at'] as const;
 
 function toRow(row: unknown): EvidenceRow {
   const raw = row as Record<string, unknown>;
   return evidenceRowSchema.parse({ ...raw, superseded: raw['superseded'] === 1 });
+}
+
+function toDemo(row: unknown): DemoRow {
+  const raw = row as Record<string, unknown>;
+  return demoRowSchema.parse({ ...raw, superseded: raw['superseded'] === 1 });
 }
 
 /** fsyncs a file or directory; a directory that cannot be opened for sync is skipped. */
@@ -56,7 +62,15 @@ async function filesUnder(dir: string): Promise<string[]> {
  */
 export class SqliteEvidenceStore implements EvidenceStore {
   readonly #dataDir: string;
-  readonly #stmt: { insert: Statement; supersede: Statement; ofRound: Statement; paths: Statement };
+  readonly #stmt: {
+    insert: Statement;
+    supersede: Statement;
+    ofRound: Statement;
+    paths: Statement;
+    insertDemo: Statement;
+    supersedeDemos: Statement;
+    demoOf: Statement;
+  };
 
   constructor(db: SqliteDatabase, dataDir: string) {
     this.#dataDir = dataDir;
@@ -64,7 +78,10 @@ export class SqliteEvidenceStore implements EvidenceStore {
       insert: db.prepare(`INSERT INTO evidence (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map((c) => `@${c}`).join(', ')})`),
       supersede: db.prepare('UPDATE evidence SET superseded = 1 WHERE task_id = ? AND round = ? AND superseded = 0'),
       ofRound: db.prepare('SELECT * FROM evidence WHERE task_id = ? AND round = ? ORDER BY created_at, id'),
-      paths: db.prepare('SELECT path FROM evidence'),
+      paths: db.prepare('SELECT path FROM evidence UNION ALL SELECT path FROM demos'),
+      insertDemo: db.prepare(`INSERT INTO demos (${DEMO_COLUMNS.join(', ')}) VALUES (${DEMO_COLUMNS.map((c) => `@${c}`).join(', ')})`),
+      supersedeDemos: db.prepare('UPDATE demos SET superseded = 1 WHERE task_id = ? AND round = ? AND superseded = 0'),
+      demoOf: db.prepare('SELECT * FROM demos WHERE task_id = ? AND round = ? AND superseded = 0 ORDER BY created_at DESC, id DESC LIMIT 1'),
     };
   }
 
@@ -79,6 +96,20 @@ export class SqliteEvidenceStore implements EvidenceStore {
 
   evidenceOf(taskId: string, round: number): EvidenceRow[] {
     return this.#stmt.ofRound.all(taskId, round).map(toRow);
+  }
+
+  insertDemo(row: DemoRow): void {
+    const valid = demoRowSchema.parse(row);
+    this.#stmt.insertDemo.run({ ...valid, superseded: valid.superseded ? 1 : 0 });
+  }
+
+  supersedeDemos(taskId: string, round: number): void {
+    this.#stmt.supersedeDemos.run(taskId, round);
+  }
+
+  demoOf(taskId: string, round: number): DemoRow | undefined {
+    const row = this.#stmt.demoOf.get(taskId, round);
+    return row === undefined ? undefined : toDemo(row);
   }
 
   fileOf(path: string): string {

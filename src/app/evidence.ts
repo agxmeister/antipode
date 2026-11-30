@@ -93,10 +93,12 @@ export class Evidence {
     const project = this.#store.getProject(task.project_id);
     if (project === undefined) return undefined;
     const { artifacts } = parsed.data;
+    const demo = parsed.data.demo ?? undefined;
     const round = task.review_round + 1;
-    const files = await this.#resolve(stage.id, artifacts.map((artifact) => artifact.name));
+    const files = await this.#resolve(stage.id, [...artifacts.map((artifact) => artifact.name), ...(demo === undefined ? [] : [demo.name])]);
     const result = ingestEvidence({
       artifacts,
+      demo,
       criteria: activeCriteria(sortedCriteria(this.#store.criteriaOf(task.id))),
       priorIds: priorRows(this.#evidence, task).map((row) => row.id),
       files,
@@ -116,12 +118,16 @@ export class Evidence {
     // Files first, each fsynced; the rows follow in the event's transaction (AD-8). A file whose row never
     // commits is swept at boot.
     for (const artifact of result.artifacts) await this.#evidence.put(artifact.source, artifact.row.path);
-    this.#log.info({ event: 'evidence_ingested', ...fields, artifacts: result.artifacts.length }, 'evidence_ingested');
+    if (result.demo !== undefined) await this.#evidence.put(result.demo.source, result.demo.row.path);
+    this.#log.info({ event: 'evidence_ingested', ...fields, artifacts: result.artifacts.length, demo: result.demo !== undefined }, 'evidence_ingested');
     return {
       event: { type: 'evidence_produced', stage_id: stage.id, usage },
       rows: (t) => {
+        // A repeat in the same round supersedes the earlier rows, the Demo with them (AD-8).
         this.#evidence.supersedeRound(t.id, round);
+        this.#evidence.supersedeDemos(t.id, round);
         for (const artifact of result.artifacts) this.#evidence.insertEvidence(artifact.row);
+        if (result.demo !== undefined) this.#evidence.insertDemo(result.demo.row);
       },
     };
   };

@@ -6,9 +6,10 @@ import {
   MAX_VIDEO_SECONDS,
   UNPLAYABLE_VIDEO_EXTENSIONS,
   VIDEO_EXTENSIONS,
+  type DemoRow,
   type EvidenceRow,
 } from '../domain/evidence.ts';
-import type { EvidenceArtifact } from '../domain/stage-output/evidence.ts';
+import type { EvidenceArtifact, EvidenceDemo } from '../domain/stage-output/evidence.ts';
 
 /** An artifact's file as found in the output of one of the Stage's step runs, and what was read of it. */
 export interface IngestFile {
@@ -21,6 +22,8 @@ export interface IngestFile {
 
 export interface IngestInput {
   artifacts: readonly EvidenceArtifact[];
+  /** The Demo the output reported, if any (Owner decision 2026-11-30); resolved through `files` like an artifact. */
+  demo?: EvidenceDemo | null | undefined;
   /** The Task's active criteria. */
   criteria: readonly CriterionRow[];
   /** `evidence_id`s of `prior/index.json`: the previous round's current rows. */
@@ -43,7 +46,13 @@ export interface IngestedArtifact {
   source: string;
 }
 
-export type IngestResult = { ok: true; artifacts: IngestedArtifact[] } | { ok: false; reason: string };
+/** The Demo row to insert and the file to copy to its `path` first. */
+export interface IngestedDemo {
+  row: DemoRow;
+  source: string;
+}
+
+export type IngestResult = { ok: true; artifacts: IngestedArtifact[]; demo?: IngestedDemo } | { ok: false; reason: string };
 
 /** Whether `name` is a relative path with no `..` segment (AD-8: relative to `ANTIPOD_OUT`). */
 export function isRelativeName(name: string): boolean {
@@ -96,14 +105,42 @@ export function ingestEvidence(input: IngestInput): IngestResult {
     if (UNPLAYABLE_VIDEO_EXTENSIONS.includes(ext)) return { ok: false, reason: `${artifact.name} is a .${ext} video, which Telegram cannot play inline; use .mp4` };
   }
 
+  // The Demo resolves like an artifact and must be a regular file; it has no size or duration check, so a
+  // Demo over the upload limit reaches the Review as a caption (Owner decision 2026-11-30).
+  const demo = input.demo ?? undefined;
+  if (demo !== undefined) {
+    if (!isRelativeName(demo.name)) return { ok: false, reason: `the Demo ${demo.name} is not a path relative to ANTIPOD_OUT` };
+    if (!input.files.has(demo.name)) return { ok: false, reason: `the Demo ${demo.name} is not a file in the output of any step this Stage ran` };
+  }
+
   const ids = artifacts.map(() => input.newId());
   const idOfName = new Map<string, string>();
   artifacts.forEach((artifact, i) => {
     if (artifact.kind === 'screenshot' && !idOfName.has(artifact.name)) idOfName.set(artifact.name, ids[i]!);
   });
   const dir = `${evidenceTaskDir(input.project, input.taskNo)}/r${input.round}`;
+  let ingestedDemo: IngestedDemo | undefined;
+  if (demo !== undefined) {
+    const id = input.newId();
+    const file = input.files.get(demo.name)!;
+    ingestedDemo = {
+      source: file.path,
+      row: {
+        id,
+        task_id: input.taskId,
+        round: input.round,
+        path: `${dir}/demo-${id}.${extensionOf(demo.name)}`,
+        bytes: file.bytes,
+        what_to_try: demo.what_to_try,
+        stage_id: input.stageId,
+        superseded: false,
+        created_at: input.createdAt,
+      },
+    };
+  }
   return {
     ok: true,
+    ...(ingestedDemo === undefined ? {} : { demo: ingestedDemo }),
     artifacts: artifacts.map((artifact, i) => {
       const id = ids[i]!;
       const file = input.files.get(artifact.name)!;

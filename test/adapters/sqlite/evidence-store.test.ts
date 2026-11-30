@@ -66,6 +66,35 @@ describe('SqliteEvidenceStore (AD-8)', () => {
     expect(() => ts.db.prepare('UPDATE evidence SET superseded = 0').run()).toThrow(/immutable/);
   });
 
+  it('Demo rows: the newest current one per round; a repeat supersedes; immutable but for superseded; swept like Evidence', async () => {
+    const { ts, dataDir, task, evidence } = setup();
+    const demo = (id = ulid()) => ({
+      id, task_id: task.id, round: 1, path: `evidence/training/4/r1/demo-${id}.apk`, bytes: 7, what_to_try: 'tap Start after a set', stage_id: null, superseded: false, created_at: NOW,
+    });
+    expect(evidence.demoOf(task.id, 1)).toBeUndefined();
+    const first = demo();
+    evidence.insertDemo(first);
+    expect(evidence.demoOf(task.id, 1)).toEqual(first);
+    expect(evidence.demoOf(task.id, 2)).toBeUndefined();
+    const second = demo();
+    ts.store.transaction(() => {
+      evidence.supersedeDemos(task.id, 1);
+      evidence.insertDemo(second);
+    });
+    expect(evidence.demoOf(task.id, 1)).toEqual(second);
+    expect(() => ts.db.prepare('DELETE FROM demos').run()).toThrow(/never deleted/);
+    expect(() => ts.db.prepare("UPDATE demos SET what_to_try = 'x'").run()).toThrow(/immutable/);
+    expect(() => ts.db.prepare('UPDATE demos SET superseded = 0').run()).toThrow(/immutable/);
+    // The sweep keeps a Demo file with a row and deletes one without.
+    mkdirSync(join(dataDir, 'evidence', 'training', '4', 'r1'), { recursive: true });
+    writeFileSync(evidence.fileOf(second.path), 'apk');
+    const orphan = join(dataDir, 'evidence', 'training', '4', 'r1', 'demo-ORPHAN.apk');
+    writeFileSync(orphan, 'half');
+    expect(await evidence.sweepOrphans()).toBe(1);
+    expect(existsSync(evidence.fileOf(second.path))).toBe(true);
+    expect(existsSync(orphan)).toBe(false);
+  });
+
   it('put copies byte for byte and refuses to overwrite; fileOf names the copy', async () => {
     const { dataDir, evidence } = setup();
     const source = join(dataDir, 'src.bin');

@@ -45,6 +45,18 @@ export const INTAKE_FAILED = 'intake_failed';
  * `{closed: 'cancelled' | 'paused' | 'amended'}` replace them with a state line.
  */
 export const STUCK_CARD = 'stuck_card';
+/**
+ * The Review group (AD-10, DESIGN `review-card`), sent once per round on entry to `in_review` from
+ * `verifying`, payload `{round}`: one silent media message per current Evidence row, the Demo, then the
+ * loud Review card.
+ */
+export const REVIEW = 'review';
+/**
+ * An in-place edit of a round's Review card, payload `{mode, round}`: `accepted` (state line and `[Undo]`),
+ * `restore` (Row 1 back), `settled` (state line, no keyboard), `changes` (no keyboard, then the
+ * Correction prompt).
+ */
+export const REVIEW_CARD = 'review_card';
 /** The Stuck card's state line by the event that ended its visit (DESIGN `stuck-card` item 6). */
 export const STUCK_CLOSES: Readonly<Record<string, string>> = { budget_raised: 'raised', cancel: 'cancelled', pause: 'paused', amended: 'amended' };
 /** `stuck_reason` of a spent budget whose Triage gave no reason. */
@@ -52,6 +64,10 @@ export const BUDGET_SPENT_REASON = 'Iteration Budget spent';
 
 function draftCard(taskId: string, payload?: Record<string, unknown>): Effect {
   return { kind: 'notify', notice_kind: DRAFT_CARD, task_id: taskId, ...(payload === undefined ? {} : { payload }) };
+}
+
+function reviewCard(taskId: string, mode: 'accepted' | 'restore' | 'settled', round: number): Effect {
+  return { kind: 'notify', notice_kind: REVIEW_CARD, task_id: taskId, payload: { mode, round } };
 }
 
 /** Retries for a Stage role with no `roles.<role>` entry, such as the `test` step. */
@@ -151,6 +167,11 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
     effects.push({ kind: 'notify', notice_kind: STUCK_CARD, task_id: task.id, payload: { closed, ...amount } });
   }
 
+  // The undo window closed: the Accepted card keeps its state line and loses `[Undo]` (DESIGN `review-card`).
+  if (task.state === 'accept_pending' && opts.cause === 'undo_expired') {
+    effects.push(reviewCard(task.id, 'settled', task.review_round));
+  }
+
   const role = STAGE_ROLES[next];
   if (role !== undefined) {
     if (next === 'implementing' && COUNTING_CAUSES.has(opts.cause)) {
@@ -179,9 +200,14 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
       // One round per Review delivered (AD-16): only a fresh Review from `verifying` starts a round;
       // `undone` and `resume` return to the same Review and keep it.
       if (opts.cause === 'evidence_verified') {
-        patch.review_round = task.review_round + 1;
+        const round = task.review_round + 1;
+        patch.review_round = round;
         // The previous round's card keeps no live buttons once a new Review begins (AD-10).
         if (task.review_round > 0) effects.push({ kind: 'retire_card', task_id: task.id, round: task.review_round });
+        effects.push({ kind: 'notify', notice_kind: REVIEW, task_id: task.id, payload: { round } });
+      } else if (opts.cause === 'undone' || opts.cause === 'resume') {
+        // Back to the same Review: its card is edited back to `Accept` · `Request changes` (AD-10).
+        effects.push(reviewCard(task.id, 'restore', task.review_round));
       }
       break;
     case 'awaiting_approval':
@@ -192,6 +218,7 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
       break;
     case 'accept_pending':
       patch.undo_expires_at = new Date(ctx.now.getTime() + ctx.limits.undo_accept_ms).toISOString();
+      effects.push(reviewCard(task.id, 'accepted', task.review_round));
       break;
     case 'discard_pending':
       patch.undo_expires_at = new Date(ctx.now.getTime() + ctx.limits.undo_discard_ms).toISOString();

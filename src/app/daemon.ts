@@ -32,6 +32,7 @@ import { Evidence, EVIDENCE_PRODUCER_ROLE } from './evidence.ts';
 import { Intake } from './intake.ts';
 import { INTAKE_ROLE, Stages } from './stages.ts';
 import { recoverSteps, Steps } from './steps.ts';
+import { reviewCallbacks } from './review.ts';
 import { stuckCallbacks } from './stuck.ts';
 import { TestStep } from './test-step.ts';
 
@@ -192,6 +193,8 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
           outboxRetries: config.outbox.retries,
         }),
         ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
+        evidence: evidenceStore,
+        dataDir: paths.data,
       });
       messenger = telegram;
       const telegramRegistration = new Registration({
@@ -217,10 +220,11 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
           .finally(() => jobs.delete(job));
         jobs.add(job);
       });
-      // Untargeted Owner text and replies to a Draft card go to Intake; its buttons are Coordinator commands (AD-9).
+      // Untargeted Owner text, replies to a Draft card and Correction replies go to Intake; its buttons are Coordinator commands (AD-9).
       telegram.onText((input) => draftIntake.onText(input));
       for (const [command, definition] of draftIntake.callbacks()) telegram.registerCallback(command, definition);
       for (const [command, definition] of stuckCallbacks(coordinator, store)) telegram.registerCallback(command, definition);
+      for (const [command, definition] of reviewCallbacks(coordinator)) telegram.registerCallback(command, definition);
       executor.register('notify', (effect, row) => telegram.notify(effect, row));
       executor.register('back_online', (effect, row) => telegram.backOnline(effect, row));
       executor.register('retire_card', (effect, row) => telegram.retireCard(effect, row));

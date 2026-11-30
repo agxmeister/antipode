@@ -2,7 +2,7 @@
 title: 'Review sequence, Accept and Correction'
 type: 'feature'
 created: '2026-11-30'
-status: 'ready-for-dev'
+status: 'in-progress'
 baseline_commit: '9967b8cdf88418ab2b62be354a6110bad6f09e18'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -112,12 +112,12 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `events.ts`, `transitions.ts`, `loop.ts`, `coordinator.ts` -- the `correction` note, Review notify effects, wrappers, table test -- AD-3
-- [ ] `cards/review.ts`, `cards/evidence-media.ts`, `cards/correction-prompt.ts`, `stuck-card.ts`, `messenger.ts` -- Review group, card edits, Stuck media -- AD-10
-- [ ] `src/app/review.ts`, `daemon.ts` -- buttons and wiring -- AD-9, AD-10
-- [ ] `intake.ts`, `stages.ts`, `roles/intake/prompt.md` -- Correction targeting, the hook, the Implementer note line -- AD-9, AD-21
-- [ ] `migrations/0011-demos.ts`, `stage-output/evidence.ts`, `evidence-ingest.ts`, `app/evidence.ts`, `evidence-store`, `roles/evidence-producer/prompt.md` -- Demo output, ingest and row -- AD-8
-- [ ] `test/**` -- one test per matrix row, plus an unregistered `notice_kind` test
+- [x] `events.ts`, `transitions.ts`, `loop.ts`, `coordinator.ts` -- the `correction` note, Review notify effects, wrappers, table test -- AD-3
+- [x] `cards/review.ts`, `cards/evidence-media.ts`, `cards/correction-prompt.ts`, `stuck-card.ts`, `messenger.ts` -- Review group, card edits, Stuck media -- AD-10
+- [x] `src/app/review.ts`, `daemon.ts` -- buttons and wiring -- AD-9, AD-10
+- [x] `intake.ts`, `stages.ts`, `roles/intake/prompt.md` -- Correction targeting, the hook, the Implementer note line -- AD-9, AD-21
+- [x] `migrations/0011-demos.ts`, `stage-output/evidence.ts`, `evidence-ingest.ts`, `app/evidence.ts`, `evidence-store`, `roles/evidence-producer/prompt.md` -- Demo output, ingest and row -- AD-8
+- [x] `test/**` -- one test per matrix row, plus an unregistered `notice_kind` test
 
 **Acceptance Criteria:**
 - Given the scripted fake `claude` loop of 1-10, when an approved Task reaches `in_review`, then the transformer records, in order, one silent media call per Evidence row and then one loud `sendMessage` card with `Accept` · `Request changes`.

@@ -5,6 +5,8 @@ import {
   BUDGET_SPENT_REASON,
   DRAFT_CARD,
   INTAKE_FAILED,
+  REVIEW,
+  REVIEW_CARD,
   STAGE_ROLES,
   STUCK_CARD,
   transition,
@@ -87,6 +89,8 @@ function sample(type: EventType, stageId?: string): Event {
       return { type, reason: 'dependency cancelled' };
     case 'budget_raised':
       return { type, amount: 2 };
+    case 'correction':
+      return { type, note: 'make the timer bigger' };
     case 'stage_retries_exhausted':
       return { type };
     default:
@@ -491,7 +495,8 @@ describe('undo windows (AD-3)', () => {
     const outcome = applied(transition(task('in_review', { current_stage_id: null }), undefined, sample('accepted'), ctx()));
     expect(outcome.next).toBe('accept_pending');
     expect(outcome.patch.undo_expires_at).toBe('2026-11-08T12:00:10.000Z');
-    expect(outcome.effects).toEqual([]);
+    // Only the card edit: `✅ Accepted · integrating` with `[Undo]` (spec 1-11).
+    expect(outcome.effects).toEqual([{ kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'accepted', round: 0 } }]);
   });
 
   it('discarded opens a 60 s window', () => {
@@ -519,12 +524,13 @@ describe('undo windows (AD-3)', () => {
   it('undo_expired integrates a feature Task and releases a bootstrap Task', () => {
     const closed = new Date(NOW.getTime() - 1).toISOString();
     const feature = applied(transition(task('accept_pending', { current_stage_id: null, undo_expires_at: closed }), undefined, sample('undo_expired'), ctx()));
+    const settled = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'settled', round: 0 } };
     expect(feature.next).toBe('integrating');
-    expect(feature.effects).toEqual([{ kind: 'integrate', task_id: 'task-1' }]);
+    expect(feature.effects).toEqual([settled, { kind: 'integrate', task_id: 'task-1' }]);
 
     const bootstrap = applied(transition(task('accept_pending', { current_stage_id: null, kind: 'bootstrap', undo_expires_at: closed }), undefined, sample('undo_expired'), ctx()));
     expect(bootstrap.next).toBe('released');
-    expect(bootstrap.effects).toEqual([]);
+    expect(bootstrap.effects).toEqual([settled]);
   });
 });
 
@@ -532,25 +538,35 @@ describe('other columns', () => {
   it('review_round increments once per Review delivered: only on entry to in_review from verifying (AD-16)', () => {
     const verified = applied(transition(task('verifying', { review_round: 1 }), stage('verifying'), sample('evidence_verified'), ctx()));
     expect(verified.patch.review_round).toBe(2);
-    expect(verified.effects).toEqual([{ kind: 'retire_card', task_id: 'task-1', round: 1 }]);
+    expect(verified.effects).toEqual([
+      { kind: 'retire_card', task_id: 'task-1', round: 1 },
+      { kind: 'notify', notice_kind: REVIEW, task_id: 'task-1', payload: { round: 2 } },
+    ]);
     const correction = applied(transition(task('in_review', { current_stage_id: null, review_round: 2 }), undefined, sample('correction'), ctx()));
     expect(correction.patch.review_round).toBeUndefined();
   });
 
-  it('resume into in_review keeps the round (AD-16)', () => {
+  it('resume into in_review keeps the round and restores the Review keyboard (AD-16, AD-10)', () => {
     const paused = task('paused', { current_stage_id: null, resume_state: 'in_review', review_round: 2 });
     const resumed = applied(transition(paused, undefined, sample('resume'), ctx()));
     expect(resumed.next).toBe('in_review');
     expect(resumed.patch.review_round).toBeUndefined();
-    expect(resumed.effects).toEqual([]);
+    expect(resumed.effects).toEqual([{ kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'restore', round: 2 } }]);
   });
 
-  it('the first Review retires no card; undone back to in_review retires none either (AD-10)', () => {
+  it('the first Review retires no card and sends the Review group; undone back to in_review restores the card, retiring none (AD-10)', () => {
     const first = applied(transition(task('verifying', { review_round: 0 }), stage('verifying'), sample('evidence_verified'), ctx()));
     expect(first.patch.review_round).toBe(1);
-    expect(first.effects).toEqual([]);
+    expect(first.effects).toEqual([{ kind: 'notify', notice_kind: REVIEW, task_id: 'task-1', payload: { round: 1 } }]);
     const undone = applied(transition(task('accept_pending', { current_stage_id: null, review_round: 2 }), undefined, sample('undone'), ctx()));
-    expect(undone.effects).toEqual([]);
+    expect(undone.effects).toEqual([{ kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'restore', round: 2 } }]);
+  });
+
+  it('a correction carries its note and starts the Implementer with no budget unit or card effect (AD-3)', () => {
+    const outcome = applied(transition(task('in_review', { current_stage_id: null, review_round: 1, budget_used: 3 }), undefined, sample('correction'), ctx()));
+    expect(outcome.next).toBe('implementing');
+    expect(outcome.patch.budget_used).toBeUndefined();
+    expect(outcome.effects.map((effect) => effect.kind)).toEqual(['commit_contract', 'start_stage']);
   });
 
   it('approved assigns the per-Project Task number once', () => {

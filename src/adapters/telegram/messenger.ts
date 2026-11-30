@@ -5,6 +5,7 @@ import type { Task } from '../../core/domain/task.ts';
 import { ACTIVE_STATES } from '../../core/domain/task.ts';
 import type { OutboxDraft } from '../../core/domain/telegram.ts';
 import type { Clock } from '../../core/ports/clock.ts';
+import type { EvidenceStore } from '../../core/ports/evidence-store.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { Messenger } from '../../core/ports/messenger.ts';
 import type { Store } from '../../core/ports/store.ts';
@@ -12,6 +13,8 @@ import { backOnlineCard } from './cards/back-online.ts';
 import { escapeHtml, NO_KEYBOARD, textMessage, type CardEnv } from './cards/card.ts';
 import { defaultNotices, type NoticeRenderer } from './cards/index.ts';
 import { registrationFailedCard, registrationReplyCard } from './cards/registration.ts';
+import { INTAKE_REPLY, renderIntakeReply } from './cards/intake-reply.ts';
+import { renderReview, renderReviewCard, REVIEW, REVIEW_CARD } from './cards/review.ts';
 import { renderStuckCard, STUCK_CARD } from './cards/stuck-card.ts';
 import { Poller, type CallbackCommand, type CommandHandler, type TextHandler } from './poller.ts';
 import { OutboxSender } from './sender.ts';
@@ -56,6 +59,10 @@ export interface TelegramMessengerOptions {
   config: () => TelegramConfig;
   log?: Log;
   timeZone?: string;
+  /** Evidence and Demo rows, for the Review group and the Stuck card's media (AD-8, AD-10). */
+  evidence?: Pick<EvidenceStore, 'evidenceOf' | 'demoOf'>;
+  /** `$ANTIPOD_HOME/data`: media files are uploaded from row paths under it. */
+  dataDir?: string;
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
@@ -113,7 +120,7 @@ export class TelegramMessenger implements Messenger {
     this.#store = options.store;
     this.#clock = options.clock;
     this.#log = options.log ?? silentLog;
-    this.#env = { store: options.store, clock: options.clock, timeZone: options.timeZone };
+    this.#env = { store: options.store, clock: options.clock, timeZone: options.timeZone, evidence: options.evidence, dataDir: options.dataDir };
     this.sender = new OutboxSender({
       api: options.api,
       store: options.store,
@@ -133,6 +140,9 @@ export class TelegramMessenger implements Messenger {
       ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
     });
     this.registerNotice(STUCK_CARD, renderStuckCard);
+    this.registerNotice(REVIEW, renderReview);
+    this.registerNotice(REVIEW_CARD, renderReviewCard);
+    this.registerNotice(INTAKE_REPLY, renderIntakeReply);
   }
 
   /** The env templates render with: callbacks rows, clock and time zone. */
@@ -154,6 +164,11 @@ export class TelegramMessenger implements Messenger {
 
   registerNotice(noticeKind: string, renderer: NoticeRenderer): void {
     this.#notices.set(noticeKind, renderer);
+  }
+
+  /** Whether `noticeKind` has a template; a `notify` of any other kind fails `no template` (story 1-4). */
+  hasNotice(noticeKind: string): boolean {
+    return noticeKind === INTAKE_FAILED || this.#notices.has(noticeKind);
   }
 
   /** Registers the command menu, then starts the sender (resending rows left pending) and the long poll. */

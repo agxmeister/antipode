@@ -3,6 +3,7 @@ import { lapsOf, stuckCause } from '../../../core/domain/loop.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type CardEnv, type InlineKeyboard } from './card.ts';
+import { evidenceMedia, newestEvidenceRound } from './evidence-media.ts';
 import type { NoticeInput } from './index.ts';
 
 export { STUCK_CARD };
@@ -57,7 +58,8 @@ function stateLine(payload: Record<string, unknown>): string | undefined {
 }
 
 /**
- * The Stuck card (DESIGN `stuck-card`), loud (AD-10): title, the stuck reason on one line, up to three
+ * The Stuck card (DESIGN `stuck-card`), loud (AD-10), after the newest round's current Evidence as silent
+ * media: title, the stuck reason on one line, up to three
  * `Lap n: what` lines from the latest Implementer summaries, `Raise budget +2` · `Cancel Task`, and the
  * footer. Sent on every entry to `stuck`; the payload of a later render edits that card in place:
  * `mode: confirm` asks `Confirm cancel #n` · `Keep`, `mode: restore` brings the buttons back, `closed`
@@ -76,7 +78,10 @@ export function renderStuckCard(input: NoticeInput, env: CardEnv): OutboxDraft[]
     blocks.push([STUCK_FOOTER]);
     let html = blocks.map((block) => block.join('\n')).join('\n\n');
     if (visibleLength(html) > TEXT_LIMIT) html = escapeHtml(clip(html.replace(/<[^>]*>/g, ''), TEXT_LIMIT));
-    return [textMessage(STUCK_CARD, html, { task_id: task.id, reply_markup: stuckKeyboard(task, env) })];
+    // The last Evidence goes first, as silent media in the same group (EXPERIENCE `Stuck card`).
+    const round = newestEvidenceRound(task, env);
+    const media = round === undefined ? [] : evidenceMedia(task, task.task_no, round, env);
+    return [...media, textMessage(STUCK_CARD, html, { task_id: task.id, reply_markup: stuckKeyboard(task, env) })];
   }
 
   const sent = env.store.latestCardOutbox(task.id);

@@ -89,7 +89,7 @@ describe('Coordinator (AD-3)', () => {
 
   it('an undefined pair changes nothing, is stored as ignored(invalid) and never throws', async () => {
     const c = await setup();
-    const result = await c.coordinator.applyEvent(c.task.id, { type: 'correction' });
+    const result = await c.coordinator.applyEvent(c.task.id, { type: 'correction', note: 'bigger' });
     expect(result).toEqual({ applied: false, ignored: 'invalid' });
     expect(c.store.getTask(c.task.id)!.state).toBe('draft');
     expect(c.store.stageEventsOfTask(c.task.id).at(-1)).toMatchObject({ event_type: 'correction', status: 'ignored', ignore_reason: 'invalid', from_state: 'draft', to_state: null });
@@ -170,7 +170,10 @@ describe('Coordinator (AD-3)', () => {
     const effectsBefore = c.store.effectsOfTask(task.id).length;
     await c.coordinator.applyEvent(task.id, { type: 'accepted' });
     expect(c.store.getTask(task.id)).toMatchObject({ state: 'accept_pending', undo_expires_at: new Date(c.clock.now().getTime() + 10_000).toISOString() });
-    expect(c.store.effectsOfTask(task.id)).toHaveLength(effectsBefore);
+    // No Integration effect: only the card edit to `✅ Accepted · integrating` with `[Undo]`.
+    expect(c.store.effectsOfTask(task.id).slice(effectsBefore).map((row) => row.effect)).toEqual([
+      { kind: 'notify', notice_kind: 'review_card', task_id: task.id, payload: { mode: 'accepted', round: 1 } },
+    ]);
 
     c.clock.advance(5_000);
     await c.coordinator.applyEvent(task.id, { type: 'undone' });

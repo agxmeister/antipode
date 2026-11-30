@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StageEventRow } from '../../../src/core/domain/events.ts';
-import { EVIDENCE_MISSING_REASON, lapsOf, lastLapOf, stuckCause, stuckExit, triageCause } from '../../../src/core/domain/loop.ts';
+import { correctionOf, EVIDENCE_MISSING_REASON, lapsOf, lastLapOf, stuckCause, stuckExit, triageCause } from '../../../src/core/domain/loop.ts';
 import type { Stage } from '../../../src/core/domain/stage.ts';
 
 const AT = '2026-11-20T12:00:00.000Z';
@@ -29,6 +29,20 @@ describe('loop rows (AD-21)', () => {
     expect(lap?.evidenceRejected).toEqual(rejecting);
     // The Evidence-mode findings are not the lap's Branch findings.
     expect(lap?.nonblocking).toEqual([]);
+  });
+
+  it('the Correction note rides on every lap until the next Review (CAP-28)', () => {
+    const row = (event_type: string, payload: Record<string, unknown> = {}, status: 'applied' | 'ignored' = 'applied'): StageEventRow =>
+      ({ id: `e-${event_type}`, task_id: 't', stage_id: null, event_type, payload: JSON.stringify({ type: event_type, ...payload }), status, ignore_reason: null, from_state: null, to_state: null, created_at: AT }) as StageEventRow;
+    const verified = row('evidence_verified');
+    const corrected = row('correction', { note: 'make it bigger' });
+    expect(correctionOf([verified])).toBeUndefined();
+    expect(correctionOf([verified, corrected])).toBe('make it bigger');
+    expect(correctionOf([verified, corrected, row('test_failed'), row('implementer_done')])).toBe('make it bigger');
+    expect(correctionOf([corrected, verified])).toBeUndefined();
+    expect(correctionOf([verified, row('correction', { note: 'ignored' }, 'ignored')])).toBeUndefined();
+    const lap = lastLapOf([stage('implementer', { status: 'done', summary: 'one' })], undefined, [verified, corrected]);
+    expect(lap?.correction).toBe('make it bigger');
   });
 
   it('numbers Implementer laps from the Stages that returned output', () => {
