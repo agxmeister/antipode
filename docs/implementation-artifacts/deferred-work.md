@@ -29,6 +29,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-adapter.md`
   summary: Route through `bmad-correct-course` replacing AD-10's `❌` failure reaction with a reaction the Bot API accepts, or with the reply alone.
   evidence: high. `setMessageReaction` accepts only Telegram's standard reaction set, which lists `👀` and `👎` but not `❌` (grammY 1.46 `ReactionTypeEmoji`). `TelegramMessenger.failAck` sends `❌` as AD-10 says; Telegram will refuse it, the refusal is logged and the reply still goes out.
+  resolved: Sprint Change Proposal 2026-12-01 (`👎`), built in spec-1-11-failure-feedback.
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-adapter.md`
   summary: Surface a `getUpdates` that keeps failing with 401 (revoked token) or 409 (second poller or webhook) somewhere the Owner sees it, and consider `deleteWebhook` at start.
   evidence: medium. `Poller.#run` retries every error with backoff and logs only `telegram_poll_failed` warnings, so Telegram silently goes deaf. Telegram is the broken channel, so the surface (daemon status, CLI, or plist exit) is an Owner decision (review pass 1, #9).
@@ -52,6 +53,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-7-claude-cli-agentrunner-and-role-configs.md`
   summary: Carry a Stage failure's detail (launch error message, exit code and stderr tail, the failing schema path) into `stage_failed` and the Stuck notice, so the Owner sees why without reading logs.
   evidence: Review pass 1 finding #21; Owner asked for it as a follow-up (2026-11-15). Today `stage_failed` carries only the fixed reason name, so the Stuck notice reads "last failure: launch" while the cause (for example "no Role reviewer", "ANTHROPIC_API_KEY is not set") is only in the log. Needs a spec change: the 1-7 frozen matrix says "with the reason logged".
+  resolved: Sprint Change Proposal 2026-12-01 (one clipped `detail` line), built in spec-1-11-failure-feedback.
 - source_spec: `docs/implementation-artifacts/spec-1-7-claude-cli-agentrunner-and-role-configs.md`
   summary: Run the spec's Owner-run manual check with real `claude` and a scratch `ANTIPOD_HOME`: a shipped Implementer Stage cannot write `.antipod/tasks/x.yaml` or read `$ANTIPOD_HOME/config.yaml`, ignores an `allow: ["Bash(*)"]` planted in the worktree's `.claude/settings.local.json`, lists no MCP server beyond the Role's `mcp.json`, and the materialized `permissions.json` holds `//`-prefixed realpath'd absolute rules with one deny per sibling worktree.
   evidence: Unverified, high if wrong. Fake-`claude` tests assert the argv and the rule text, not enforcement; Stage containment rests on Claude Code reading `--setting-sources ''` as no source and `//path` rules as absolute. Owner deferred it in the story 1-7 walkthrough (2026-11-16); run before Stages run unattended on a real Project, together with the SIGTERM-grace and orphan checks above.

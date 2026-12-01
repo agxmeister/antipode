@@ -40,6 +40,7 @@ components:
   glyph-stuck: { glyph: '🧱', meaning: 'Stuck' }
   glyph-released: { glyph: '📦', meaning: 'released / merged' }
   glyph-ack: { glyph: '👀', meaning: 'Owner Message received (reaction)' }
+  glyph-fail-ack: { glyph: '👎', meaning: 'Owner Message could not be processed (reaction)' }
   glyph-question: { glyph: '❓', meaning: 'question awaiting the Owner' }
   evidence-caption:
     pattern: '<b>#${task-id} · AC${n}</b> ${glyph} ${criterion-label}'
