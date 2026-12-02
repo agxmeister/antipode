@@ -5,10 +5,12 @@ import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import type { TestOutput } from '../core/domain/loop.ts';
 import { RECIPE_FILE } from '../core/domain/recipe.ts';
+import { oneLineDetail } from '../core/domain/stage.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
 import { validateRecipeText } from './recipe-file.ts';
+import { LAUNCH } from './stages.ts';
 import type { StepRequest, StepRunResult } from './steps.ts';
 
 /** The reserved Recipe step the `testing` Stage runs (AD-7, AD-13). */
@@ -59,6 +61,12 @@ export async function logTail(path: string, lines = LOG_TAIL_LINES): Promise<str
  * runs; the push and the step go on in the background, like an agent Stage. Changes Task state only
  * through the Coordinator.
  */
+/** A `stage_failed` event with its fixed `reason` and, when there is one, the one-line `detail` (AD-4). */
+function stageFailed(stageId: string, reason: string, detail?: string): Event {
+  const line = oneLineDetail(detail);
+  return { type: 'stage_failed', stage_id: stageId, reason, ...(line === undefined ? {} : { detail: line }) };
+}
+
 export class TestStep {
   readonly #options: TestStepOptions;
   readonly #log: Log;
@@ -100,7 +108,7 @@ export class TestStep {
         this.#log.error({ event: 'test_step_result_failed', ...fields, error: errorText(error) }, 'test_step_result_failed');
         if (controller.signal.aborted) return;
         // Never leave the Stage running: the failure is retried, then ends at the Stuck card (AD-4).
-        await coordinator.applyEvent(effect.task_id, { type: 'stage_failed', stage_id: effect.stage_id, reason: errorText(error) }).catch((inner: unknown) => {
+        await coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch((inner: unknown) => {
           this.#log.error({ event: 'test_step_fail_failed', ...fields, error: errorText(inner) }, 'test_step_fail_failed');
         });
       })
@@ -124,20 +132,21 @@ export class TestStep {
   async #test(effect: EffectOf<'run_test_step'>, signal: AbortSignal): Promise<{ event: Event; output?: TestOutput }> {
     const { store, repo, steps } = this.#options;
     const stageId = effect.stage_id;
-    const failed = (reason: string): { event: Event } => {
-      this.#log.warn({ event: 'test_stage_failed', task_id: effect.task_id, stage_id: stageId, reason }, 'test_stage_failed');
-      return { event: { type: 'stage_failed', stage_id: stageId, reason } };
+    // `reason` stays in the fixed vocabulary; what went wrong is the one-line `detail` (AD-4), logged in full.
+    const failed = (reason: string, detail?: string): { event: Event } => {
+      this.#log.warn({ event: 'test_stage_failed', task_id: effect.task_id, stage_id: stageId, reason, detail }, 'test_stage_failed');
+      return { event: stageFailed(stageId, reason, detail) };
     };
     const task = store.getTask(effect.task_id);
     const project = task === undefined ? undefined : store.getProject(task.project_id);
-    if (task === undefined || project === undefined || task.task_no === null) return failed('the Task has no number or Project');
+    if (task === undefined || project === undefined || task.task_no === null) return failed(LAUNCH, 'the Task has no number or Project');
 
     // The Branch goes to `origin` after every Implementer Stage that reports `done` (AD-5, AD-13).
     const branch = branchName(task.task_no, task.slug ?? slugOf(task.title ?? 'task'));
     try {
       await repo.pushBranch(project.name, branch);
     } catch (error) {
-      return failed(`push: ${errorText(error)}`);
+      return failed(LAUNCH, `push: ${errorText(error)}`);
     }
     this.#log.info({ event: 'branch_pushed', task_id: task.id, stage_id: stageId, branch }, 'branch_pushed');
 
@@ -151,7 +160,7 @@ export class TestStep {
     }
 
     const result = await steps.run({ taskId: task.id, step: TEST_STEP, signal });
-    if (!result.ok) return failed(`test step refused: ${result.refused}`);
+    if (!result.ok) return failed(LAUNCH, `test step refused: ${result.refused}`);
     if (result.outcome === 'capability_busy') return failed('capability_busy');
     const output: TestOutput = { step_run_id: result.step_run_id, outcome: result.outcome, exit_code: result.exit_code, log_tail: null };
     if (result.outcome === 'exited' && result.exit_code === 0) {

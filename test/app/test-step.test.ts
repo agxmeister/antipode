@@ -118,19 +118,19 @@ describe('the testing Stage (AD-5, AD-13)', () => {
     expect((await result(slow)).event).toEqual({ type: 'test_failed', stage_id: 's1' });
   });
 
-  it('a failed push, a refused step and capability_busy are stage_failed, never a budget unit', async () => {
+  it('a failed push and a refused step are stage_failed launch with a detail; capability_busy has none; never a budget unit', async () => {
     const push = harness({ push: async () => Promise.reject(new Error('git push origin failed: remote rejected')) });
-    expect((await result(push)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'push: git push origin failed: remote rejected' });
+    expect((await result(push)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'launch', detail: 'push: git push origin failed: remote rejected' });
     expect(push.requests).toEqual([]);
     const refused = harness({ run: async () => ({ ok: false, refused: 'secret X is not set' }) });
-    expect((await result(refused)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'test step refused: secret X is not set' });
+    expect((await result(refused)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'launch', detail: 'test step refused: secret X is not set' });
     const busy = harness({ run: async () => ({ ok: true, step_run_id: 'r4', outcome: 'capability_busy', exit_code: null, log: '', out: '' }) });
     expect((await result(busy)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'capability_busy' });
   });
 
-  it('a step that throws fails the Stage with the error instead of leaving it running', async () => {
+  it('a step that throws fails the Stage launch, with the error as its detail, instead of leaving it running', async () => {
     const h = harness({ run: async () => Promise.reject(new Error('EACCES: mkdir data/steps')) });
-    expect((await result(h)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'EACCES: mkdir data/steps' });
+    expect((await result(h)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'launch', detail: 'EACCES: mkdir data/steps' });
   });
 
   it('a stop while stage_started is applied pushes and runs nothing', async () => {

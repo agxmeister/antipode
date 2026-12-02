@@ -104,3 +104,4 @@
 - source_spec: `docs/implementation-artifacts/spec-1-11-failure-feedback.md`
   summary: Move test-step failure text from `reason` into the one-line `detail` so `reason` stays in the fixed vocabulary and the cause is clipped to one line.
   evidence: `src/app/test-step.ts:103,129` emit `stage_failed` with raw error text as `reason`, predating this story; the Stuck card clips it at 300 characters.
+  resolved: test-step failures now use reason `launch` (or `capability_busy`) with the error as the one-line `detail`.

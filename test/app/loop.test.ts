@@ -409,10 +409,12 @@ describe('the implement, validate and triage loop (CAP-13, CAP-19, CAP-20)', () 
     await vi.waitFor(() => expect(h.stuckSends()).toHaveLength(1), { timeout: 15_000 });
     const testStages = h.daemon.store.stagesOfTask(h.task.id, 'test');
     expect(testStages.map((stage) => stage.status)).toEqual(['failed', 'failed', 'failed']);
-    expect(testStages[0]!.reason).toMatch(/^push: /);
+    expect(testStages.map((stage) => stage.reason)).toEqual(['launch', 'launch', 'launch']);
+    expect(testStages[0]!.detail).toMatch(/^push: /);
+    expect(testStages[0]!.detail!.length).toBeLessThanOrEqual(200);
     expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'stuck', budget_used: 1 });
-    expect(h.daemon.store.getTask(h.task.id)?.stuck_reason).toMatch(/^test Stage failed 3 times; last failure: push: /);
-    expect(String(h.stuckSends()[0]!['text'])).toContain('test Stage failed 3 times; last failure: push: ');
+    expect(h.daemon.store.getTask(h.task.id)?.stuck_reason).toMatch(/^test Stage failed 3 times; last failure: launch \(push: .*\)$/);
+    expect(String(h.stuckSends()[0]!['text'])).toContain('test Stage failed 3 times; last failure: launch (push: ');
     expect(h.specs).toEqual([]);
   });
 });
