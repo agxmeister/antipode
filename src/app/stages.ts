@@ -9,7 +9,7 @@ import { EVIDENCE_KINDS, RECIPE_FILE } from '../core/domain/recipe.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import { roleLimits, type RoleLimits } from '../core/domain/role.ts';
-import type { Stage, StageUsage } from '../core/domain/stage.ts';
+import { oneLineDetail, type Stage, type StageUsage } from '../core/domain/stage.ts';
 import { OUTPUT_SCHEMAS, type OutputSchemaName, type TriageOutput, type ValidatorOutput, type ImplementerOutput } from '../core/domain/stage-output/index.ts';
 import type { Project, Task, TaskState } from '../core/domain/task.ts';
 import type { AgentAuth, AgentRunner, AgentRunSpec } from '../core/ports/agent-runner.ts';
@@ -234,7 +234,15 @@ export class Stages {
           }
           if (result.outcome === 'failed') {
             this.#log.warn({ event: 'stage_attempt_failed', ...fields, reason: result.reason, detail: result.detail }, 'stage_attempt_failed');
-            await this.#options.coordinator.applyEvent(task.id, { type: 'stage_failed', stage_id: stage.id, reason: result.reason, usage: result.usage });
+            // AD-4's detail is the exit/signal line or the failing output path; a timeout or max turns has none.
+            const detail = result.reason === 'timeout' || result.reason === 'max_turns' ? undefined : oneLineDetail(result.detail);
+            await this.#options.coordinator.applyEvent(task.id, {
+              type: 'stage_failed',
+              stage_id: stage.id,
+              reason: result.reason,
+              ...(detail === undefined ? {} : { detail }),
+              usage: result.usage,
+            });
             return;
           }
           await this.#deliver(stage, launch.schema, result.output, result.usage, fields);
@@ -317,7 +325,8 @@ export class Stages {
 
   async #fail(taskId: string, stageId: string, reason: string, error: unknown): Promise<void> {
     this.#log.error({ event: 'stage_launch_failed', task_id: taskId, stage_id: stageId, reason, error: errorText(error) }, 'stage_launch_failed');
-    await this.#options.coordinator.applyEvent(taskId, { type: 'stage_failed', stage_id: stageId, reason });
+    const detail = oneLineDetail(errorText(error));
+    await this.#options.coordinator.applyEvent(taskId, { type: 'stage_failed', stage_id: stageId, reason, ...(detail === undefined ? {} : { detail }) });
   }
 
   /** Resolves the Role Config, stores its `retries`, materializes its files and builds the launch. */

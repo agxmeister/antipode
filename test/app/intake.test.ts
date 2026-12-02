@@ -283,7 +283,7 @@ describe('Intake drafts from Owner text (CAP-7, CAP-8, CAP-9)', () => {
     expect(h.cardSends()).toHaveLength(1);
   });
 
-  it('a revision whose Intake fails every attempt returns to its card on the previous version, ❌ on the reply', async () => {
+  it('a revision whose Intake fails every attempt returns to its card on the previous version, 👎 on the reply', async () => {
     const h = await harness([output(newDraft())]);
     const task = await textToDraftCard(h);
     // A draft_reply naming another draft is unhandled until targeting exists (1-14), so every attempt fails.
@@ -301,7 +301,7 @@ describe('Intake drafts from Owner text (CAP-7, CAP-8, CAP-9)', () => {
     await vi.waitFor(() => expect(h.tg.callsOf('sendMessage').filter((call) => call['text'] === INTAKE_FAILED_REPLY)).toHaveLength(1));
     expect(h.tg.callsOf('sendMessage').find((call) => call['text'] === INTAKE_FAILED_REPLY)).toMatchObject({ reply_parameters: { message_id: 53 } });
     const reactions = h.tg.callsOf('setMessageReaction').filter((call) => call['message_id'] === 53).map((call) => (call['reaction'] as Array<{ emoji: string }>)[0]!.emoji);
-    expect(reactions).toEqual(['👀', '❌']);
+    expect(reactions).toEqual(['👀', '👎']);
     // The card still shows version 1 with its buttons; it is neither edited nor reposted, and they work again.
     expect(h.edits()).toEqual([]);
     expect(h.cardSends()).toHaveLength(1);
@@ -349,13 +349,13 @@ describe('Intake drafts from Owner text (CAP-7, CAP-8, CAP-9)', () => {
     expect(h.tg.callsOf('setMessageReaction')).toHaveLength(1);
   });
 
-  it('Intake failing every attempt cancels the draft, replaces 👀 with ❌ and replies once', async () => {
+  it('Intake failing every attempt cancels the draft, replaces 👀 with 👎 and replies once', async () => {
     const h = await harness([{ exit: 1 }]);
     h.push((id) => textUpdate(id, 'add a timer', { messageId: 70 }));
     await vi.waitFor(() => expect(h.daemon.store.tasksInStates(['cancelled'])).toHaveLength(1), { timeout: 15_000 });
     await vi.waitFor(() => expect(h.tg.callsOf('sendMessage')).toHaveLength(1));
     expect(fakeCalls(h.fake)).toHaveLength(3);
-    expect(h.tg.callsOf('setMessageReaction').map((call) => (call['reaction'] as Array<{ emoji: string }>)[0]!.emoji)).toEqual(['👀', '❌']);
+    expect(h.tg.callsOf('setMessageReaction').map((call) => (call['reaction'] as Array<{ emoji: string }>)[0]!.emoji)).toEqual(['👀', '👎']);
     expect(h.tg.callsOf('sendMessage')[0]).toMatchObject({ text: INTAKE_FAILED_REPLY, reply_parameters: { message_id: 70 } });
   });
 

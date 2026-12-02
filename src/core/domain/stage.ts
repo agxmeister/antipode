@@ -29,6 +29,11 @@ export const stageSchema = z.object({
    */
   retries: z.int().nonnegative().nullish(),
   /**
+   * The one-line detail of a `failed` attempt (AD-4): the launch error message, `exit <code>: …`,
+   * or the first failing output path; null or absent when the failure had none.
+   */
+  detail: z.string().nullish(),
+  /**
    * The attempt's typed output, stored with the event it mapped to (AD-21: briefs are rendered from
    * rows): Implementer summary and status, Validator findings, Triage reason, or the test step's
    * `TestOutput`. Absent until then, and for an attempt that failed.
@@ -37,7 +42,23 @@ export const stageSchema = z.object({
 });
 export type Stage = z.infer<typeof stageSchema>;
 
-export type StagePatch = Partial<Pick<Stage, 'status' | 'reason' | 'started_at' | 'ended_at' | 'retries'>>;
+export type StagePatch = Partial<Pick<Stage, 'status' | 'reason' | 'started_at' | 'ended_at' | 'retries' | 'detail'>>;
+
+/** The most characters a Stage failure detail keeps (AD-4). */
+export const STAGE_DETAIL_MAX = 200;
+
+/**
+ * A Stage failure detail as AD-4 stores it: one line (newlines and runs of whitespace collapse to
+ * one space), clipped to 199 characters plus `…` past {@link STAGE_DETAIL_MAX}; empty → undefined.
+ */
+export function oneLineDetail(text: string | null | undefined): string | undefined {
+  const line = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (line === '') return undefined;
+  if (line.length <= STAGE_DETAIL_MAX) return line;
+  // Counted in UTF-16 units, as the event schema's `max(200)` counts; a split surrogate pair is dropped.
+  const cut = line.slice(0, STAGE_DETAIL_MAX - 1);
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+}
 
 const count = z.int().nonnegative().nullable();
 

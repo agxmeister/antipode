@@ -357,7 +357,7 @@ describe('Poller: handler failures reach the Owner (Owner decision 2026-11-12)',
     expect(h.acks).toEqual([{ chatId: CHAT_ID, messageId: 601, text: "❌ Couldn't handle that: intake unavailable" }]);
   });
 
-  it('through the messenger: ❌ reaction (a refusal is only logged) and the reply still goes out', async () => {
+  it('through the messenger: 👎 reaction (a refusal is only logged) and the reply still goes out', async () => {
     const ts = openTestStore();
     open.push(ts);
     const tg = fakeTelegram();
@@ -378,7 +378,7 @@ describe('Poller: handler failures reach the Owner (Owner decision 2026-11-12)',
     await messenger.poller.handleUpdate(textUpdate(22, '/status', { messageId: 602 }));
     await messenger.sender.idle();
     await messenger.stop();
-    expect(tg.callsOf('setMessageReaction').map((call) => call['reaction'])).toEqual([[{ type: 'emoji', emoji: '👀' }], [{ type: 'emoji', emoji: '❌' }]]);
+    expect(tg.callsOf('setMessageReaction').map((call) => call['reaction'])).toEqual([[{ type: 'emoji', emoji: '👀' }], [{ type: 'emoji', emoji: '👎' }]]);
     expect(tg.callsOf('sendMessage')).toEqual([
       expect.objectContaining({ text: "❌ Couldn't handle that: boom &lt;now&gt;", reply_parameters: { message_id: 602, allow_sending_without_reply: true } }),
     ]);

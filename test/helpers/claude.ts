@@ -13,6 +13,8 @@ export interface FakeRun {
   subtype?: string;
   result?: false;
   exit?: number;
+  /** Written to stderr before the result. */
+  stderr?: string;
   sleepMs?: number;
   ignoreSigint?: boolean;
   usage?: Record<string, unknown>;

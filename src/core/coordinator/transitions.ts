@@ -37,7 +37,7 @@ export interface TransitionContext {
 
 /** The Draft card, rendered from the rows; sent once, then edited in place. Payload `{refusal?, closed?}`. */
 export const DRAFT_CARD = 'draft_card';
-/** Intake gave up on a draft: `👀` becomes `❌` with `Couldn't process that — send it again.` (AD-10). */
+/** Intake gave up on a draft: `👀` becomes `👎` with `Couldn't process that — send it again.` (AD-10). */
 export const INTAKE_FAILED = 'intake_failed';
 /**
  * The loud Stuck card (DESIGN `stuck-card`), sent on every entry to `stuck` with payload `{reason}`.
@@ -77,6 +77,8 @@ export const DEFAULT_STAGE_RETRIES = 2;
 export interface StageUpdate {
   status: Exclude<StageStatus, 'starting'>;
   reason: string | null;
+  /** The one-line failure detail of a `failed` attempt (AD-4); absent leaves the column as it is. */
+  detail?: string | null;
 }
 
 /** A new `stages` row the Coordinator inserts as `starting` inside the transaction (AD-3). */
@@ -397,7 +399,7 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
       if (task.state === 'draft') {
         // Intake gave up (AD-3): a revision returns to its card on the previous version, which still shows
         // it, so the card is not re-rendered; a first run has no card and is cancelled. Either way the
-        // Owner's latest message gets `❌` and a reply (AD-10).
+        // Owner's latest message gets `👎` and a reply (AD-10).
         const failed: Effect = { kind: 'notify', notice_kind: INTAKE_FAILED, task_id: task.id, payload: { reason } };
         if (ctx.hasContract?.() === true) {
           const back = enter('awaiting_approval', task, stage, ctx, { cause: event.type });
@@ -417,13 +419,14 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
         : { ignored: 'invalid' };
     case 'stage_failed': {
       if (!isStageState(task.state) || stage === undefined) return { ignored: 'invalid' };
-      const failed: StageUpdate = { status: 'failed', reason: event.reason };
+      const failed: StageUpdate = { status: 'failed', reason: event.reason, detail: event.detail ?? null };
       // The Role Config resolved at launch wins (AD-15); a Stage that never got that far uses the config default.
       const retries = stage.retries ?? ctx.retriesFor(stage.role);
       if (stage.attempt <= retries) {
         return enter(task.state, task, stage, ctx, { cause: event.type, attempt: stage.attempt + 1, stageUpdate: failed });
       }
-      const reason = `${stage.role} Stage failed ${stage.attempt} times; last failure: ${event.reason}`;
+      const detail = event.detail === undefined ? '' : ` (${event.detail})`;
+      const reason = `${stage.role} Stage failed ${stage.attempt} times; last failure: ${event.reason}${detail}`;
       return { next: task.state, patch: {}, effects: [], stageUpdate: failed, derived: [{ type: 'stage_retries_exhausted', reason }] };
     }
     default:

@@ -105,12 +105,12 @@ describe('TelegramMessenger.notify', () => {
 });
 
 describe('TelegramMessenger.failAck', () => {
-  it('still tries the ❌ reaction when refused, then sends an escaped reply to the Owner message', async () => {
+  it('still tries the 👎 reaction when refused, then sends an escaped reply to the Owner message', async () => {
     const h = harness();
     h.tg.fail('setMessageReaction', { error_code: 400, description: 'Bad Request: REACTION_INVALID' });
     await h.messenger.failAck(CHAT_ID, 42, "Couldn't process <that> — send it again.");
     await h.settle();
-    expect(h.tg.callsOf('setMessageReaction')).toEqual([{ chat_id: CHAT_ID, message_id: 42, reaction: [{ type: 'emoji', emoji: '❌' }] }]);
+    expect(h.tg.callsOf('setMessageReaction')).toEqual([{ chat_id: CHAT_ID, message_id: 42, reaction: [{ type: 'emoji', emoji: '👎' }] }]);
     expect(h.tg.callsOf('sendMessage')).toEqual([
       expect.objectContaining({
         chat_id: CHAT_ID,

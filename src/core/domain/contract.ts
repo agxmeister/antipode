@@ -71,7 +71,7 @@ export interface IntakeMessageRow {
   task_id: string;
   sender: IntakeSender;
   text: string;
-  /** The Telegram message, for an Owner message: its `👀` becomes `❌` when Intake fails (AD-10). */
+  /** The Telegram message, for an Owner message: its `👀` becomes `👎` when Intake fails (AD-10). */
   message_id: number | null;
   at: string;
 }

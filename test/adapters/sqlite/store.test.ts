@@ -47,7 +47,7 @@ function task(projectId: string, overrides: Partial<Task> = {}): Task {
 }
 
 function stage(taskId: string, overrides: Partial<Stage> = {}): Stage {
-  return { id: ulid(), task_id: taskId, role: 'implementer', attempt: 1, status: 'starting', reason: null, created_at: NOW, started_at: null, ended_at: null, retries: null, ...overrides };
+  return { id: ulid(), task_id: taskId, role: 'implementer', attempt: 1, status: 'starting', reason: null, created_at: NOW, started_at: null, ended_at: null, retries: null, detail: null, ...overrides };
 }
 
 function effect(taskId: string | null, kind: 'integrate' | 'run_release' = 'integrate'): EffectRow {
@@ -166,6 +166,25 @@ describe('SqliteStore', () => {
     delete (s3 as Partial<Stage>).retries;
     ts.store.insertStage(s3);
     expect(ts.store.getStage(s3.id)?.retries).toBeNull();
+  });
+
+  it('stages: the failure detail round-trips; a row inserted without one reads null (AD-4, migration 0012)', () => {
+    const ts = setup();
+    const p = project('a');
+    ts.store.insertProject(p);
+    const t = task(p.id);
+    ts.store.insertTask(t);
+    const s1 = stage(t.id);
+    delete (s1 as Partial<Stage>).detail;
+    ts.store.insertStage(s1);
+    expect(ts.store.getStage(s1.id)?.detail).toBeNull();
+    ts.store.updateStage(s1.id, { status: 'failed', reason: 'launch', detail: 'no Role reviewer: no layer has roles/reviewer/', ended_at: NOW });
+    expect(ts.store.getStage(s1.id)).toMatchObject({ status: 'failed', reason: 'launch', detail: 'no Role reviewer: no layer has roles/reviewer/' });
+    ts.store.updateStage(s1.id, { detail: null });
+    expect(ts.store.getStage(s1.id)?.detail).toBeNull();
+    const s2 = stage(t.id, { attempt: 2, detail: 'exit 1: boom' });
+    ts.store.insertStage(s2);
+    expect(ts.store.getStage(s2.id)).toEqual(s2);
   });
 
   it('stages: output round-trips as JSON, stagesOfTask filters by role (migration 0009)', () => {

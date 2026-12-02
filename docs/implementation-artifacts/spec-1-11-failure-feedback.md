@@ -2,7 +2,7 @@
 title: '👎 failure reaction and Stage failure detail on the Stuck card'
 type: 'feature'
 created: '2026-12-01'
-status: 'ready-for-dev'
+status: 'done'
 baseline_commit: '227909b534f4ff5cc40c7f73824e4ae7eb73523b'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -65,12 +65,12 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/adapters/telegram/messenger.ts` and the doc comments listed above -- set `FAIL_REACTION = '👎'` and name `👎` in the comments -- AD-10 as amended.
-- [ ] `src/core/domain/stage.ts`, `src/core/domain/events.ts` -- add the `detail` field and `oneLineDetail` -- AD-4 as amended.
-- [ ] `src/adapters/sqlite/migrations/0012-stage-detail.ts`, `index.ts`, `src/adapters/sqlite/store.ts` -- add the column, register the migration and map the column -- AD-23.
-- [ ] `src/core/coordinator/transitions.ts`, `src/core/coordinator/coordinator.ts` -- store the detail and quote it in the exhausted reason.
-- [ ] `src/adapters/claude-cli/runner.ts`, `src/app/stages.ts` -- produce the one-line detail and pass it in `stage_failed`.
-- [ ] Tests -- update the four `❌` reaction assertions. Add tests for:
+- [x] `src/adapters/telegram/messenger.ts` and the doc comments listed above -- set `FAIL_REACTION = '👎'` and name `👎` in the comments -- AD-10 as amended.
+- [x] `src/core/domain/stage.ts`, `src/core/domain/events.ts` -- add the `detail` field and `oneLineDetail` -- AD-4 as amended.
+- [x] `src/adapters/sqlite/migrations/0012-stage-detail.ts`, `index.ts`, `src/adapters/sqlite/store.ts` -- add the column, register the migration and map the column -- AD-23.
+- [x] `src/core/coordinator/transitions.ts`, `src/core/coordinator/coordinator.ts` -- store the detail and quote it in the exhausted reason.
+- [x] `src/adapters/claude-cli/runner.ts`, `src/app/stages.ts` -- produce the one-line detail and pass it in `stage_failed`.
+- [x] Tests -- update the four `❌` reaction assertions. Add tests for:
   - `oneLineDetail`: collapse, clip, empty;
   - the runner `exit` detail: last non-empty stderr line, and empty stderr;
   - the transition: detail on the Stage update and in the exhausted reason, and no detail;
@@ -96,6 +96,29 @@ A launch error keeps its full message (for example `no Role reviewer: no layer h
 
 ## Implementation Notes
 
+- `timeout` and `max_turns` pass no detail: their runner text only repeats the reason, and the Always list names only the launch error, the `exit`/`signal` line and the failing output path (review triage #2). Other runner failures keep their runner text as the detail.
+- The runner logs the full stderr tail at warn as `stage_stderr` on any failed attempt with stderr.
+- `oneLineDetail` counts UTF-16 units like the event schema's `max(200)` and never splits a surrogate pair.
+- The stages missing-Role test inserts attempts 1 and 2 as failed rows: a retry in `implementing` relaunches as `implementer`, so three real `reviewer` launches cannot be driven.
+
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Evidence | Route |
+|---|--------|---------|---------|----------|-------|
+| 1 | verification-gap, blind | No test shows a runner-failure detail reaching the Stage row, the `stage_failed` payload and `stuck_reason`, or being clipped to 200 characters end to end | medium | The crash test matches `last failure: exit` by regex; removing the `detail` spread in `stages.ts` or the `oneLineDetail` call breaks no test, and nothing parses events at runtime | patch |
+| 2 | blind | `timeout` and `max_turns` carry their canned runner text as detail (`timeout (the Stage ran past its timeout)`) | low | The Always list names only the launch error, `exit`/`signal` form or failing output path; the parenthesis repeats the reason on every timeout Stuck card | patch |
+| 3 | blind | Other `exit`/`invalid_output` paths (`claude reported <subtype>`, `the result carries no structured_output`) are not in the `exit <code>: …` form | low | These come with a `result` message, so there is no exit code or stderr line to quote; the text names the actual cause and stays within 200 characters | reject |
+| 4 | blind | Nothing enforces "never includes environment values" in the detail | maybe-false | Stages get no secrets (AD-14) and the detail is the launch error or claude's last stderr line; settling it needs an audit of what `claude` prints to stderr on failure | defer |
+| 5 | blind, edge | ANSI escapes and control characters pass through into the detail | low | Real only if `claude` colours stderr when it is a pipe, which it does not do in everyday use; the fix adds a stripping guard | reject |
+| 6 | edge | A last stderr line that is only an escape sequence gives a garbage detail | low | Same cause as #5; not seen in everyday use and needs a new guard | reject |
+| 7 | blind | The event schema does not enforce one line (no newline refinement) | low | Events are not parsed at runtime; both current producers go through `oneLineDetail`; a future producer is hypothetical | reject |
+| 8 | blind | No test shows the Stuck card keeps a full 200-character detail | false | `role` + ` Stage failed N times; last failure: ` + reason + ` ()` + 200 stays under `REASON_MAX = 300` (about 265 at most) | reject |
+| 9 | blind | The stages missing-Role test inserts attempts 1 and 2 instead of three real launches | low | A retry in `implementing` relaunches as `implementer`, so three real `reviewer` launches cannot be driven; the Coordinator test covers the real retry path with details | reject |
+| 10 | blind | No negative test that a successful run with stderr logs no `stage_stderr` | low | The guard is `outcome === 'failed'`, a single condition; missing the test harms no user | reject |
+| 11 | blind | `0012` comment says detail is null "for every other attempt" | false | Attempts with no launch error, `exit` form or output path are those "other attempts"; the comment is accurate | reject |
+| 12 | edge | `log.warn` throwing inside `settle` would leave `run()` unresolved | false | The `Log` port's implementations do not throw; the same pattern is used for every other log call in the runner | reject |
+| 13 | edge | An output-hook error gives `unhandled_output` with no detail | false | The spec and I/O matrix require no detail for `unhandled_output` | reject |
+| 14 | edge | Test-step failures put raw, possibly multi-line error text in `reason` instead of `detail` | low | Pre-existing in `src/app/test-step.ts:103,129`, not changed by this story; the Stuck card clips the line at 300 | defer |
+| 15 | edge | A stderr line longer than `STDERR_TAIL` is quoted from mid-line without a marker | low | Needs a single stderr line over 4000 characters, and the detail is clipped to 200 with `…` anyway | reject |

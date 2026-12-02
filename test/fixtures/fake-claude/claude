@@ -9,6 +9,7 @@
 //   subtype            result subtype (default "success")
 //   result             false: print no result message
 //   exit               exit code (default 0)
+//   stderr             text written to stderr before the result
 //   sleepMs            wait this long before the result
 //   ignoreSigint       keep running on SIGINT (exits 143 on SIGTERM, printing nothing more)
 //   usage              the result's usage object
@@ -68,6 +69,7 @@ process.on('SIGTERM', () => process.exit(143));
 function play() {
   out({ type: 'system', subtype: 'init', session_id: 'fake' });
   out({ type: 'assistant', message: { content: [{ type: 'text', text: run.text ?? 'working' }] } });
+  if (run.stderr) process.stderr.write(run.stderr);
   setTimeout(() => {
     if (run.result !== false) {
       const result = {

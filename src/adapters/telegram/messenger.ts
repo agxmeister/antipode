@@ -34,10 +34,10 @@ export const COMMAND_MENU: ReadonlyArray<{ command: string; description: string 
 ];
 
 /**
- * AD-10's failure reaction. The Bot API's reaction set does not list `❌`, so Telegram may refuse it;
- * the refusal is logged and the reply still goes out. Raised for correct-course (story 1-4 report).
+ * AD-10's failure reaction: `👎`, since `❌` is not in Telegram's reaction set (Sprint Change
+ * Proposal 2026-12-01). A refusal is still only logged, and the reply still goes out.
  */
-export const FAIL_REACTION = '❌';
+export const FAIL_REACTION = '👎';
 /** The reply when Intake gave up on an Owner message (EXPERIENCE State Patterns). */
 export const INTAKE_FAILED_REPLY = "Couldn't process that — send it again.";
 
@@ -228,7 +228,7 @@ export class TelegramMessenger implements Messenger {
   }
 
   /**
-   * Intake gave up (AD-10): the `👀` on the Owner's latest message of the draft becomes `❌` with a
+   * Intake gave up (AD-10): the `👀` on the Owner's latest message of the draft becomes `👎` with a
    * reply. A draft from an inbox file has no message to mark; the chat is told which file failed.
    */
   async #intakeFailed(chatId: number, task: Task, row: EffectRow): Promise<void> {

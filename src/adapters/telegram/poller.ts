@@ -112,7 +112,7 @@ export interface PollerOptions {
   config: () => { ownerId: number; staleAfterMs: number };
   /** Persists an outbox reply and wakes the sender. */
   enqueue: (chatId: number, drafts: ReturnType<typeof textMessage>[]) => void;
-  /** Replaces `👀` with `❌` on the Owner message and replies `text`; called when a handler throws. */
+  /** Replaces `👀` with `👎` on the Owner message and replies `text`; called when a handler throws. */
   failAck?: (chatId: number, messageId: number, text: string) => Promise<void>;
   log?: Log;
   /** Waits `ms` or until `signal` aborts; tests pass a fake. */

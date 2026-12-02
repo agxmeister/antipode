@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { claudeArgs, ClaudeCliRunner, outcomeOf, usageOf } from '../../../src/adapters/claude-cli/runner.ts';
+import { claudeArgs, ClaudeCliRunner, lastLine, outcomeOf, usageOf } from '../../../src/adapters/claude-cli/runner.ts';
 import { implementerOutputSchema, validatorOutputSchema } from '../../../src/core/domain/stage-output/index.ts';
 import type { AgentRunSpec } from '../../../src/core/ports/agent-runner.ts';
 import { systemClock } from '../../../src/app/clock.ts';
@@ -85,6 +85,17 @@ describe('usageOf and outcomeOf', () => {
     expect(outcomeOf(spec, { ...end, result: { subtype: 'error_during_execution', is_error: true } })).toMatchObject({ outcome: 'failed', reason: 'exit' });
     expect(outcomeOf(spec, { ...end, exitCode: 0, result: { subtype: 'success' } })).toMatchObject({ outcome: 'failed', reason: 'invalid_output' });
     expect(outcomeOf(spec, { ...end, result: { subtype: 'error_max_structured_output_retries' } })).toMatchObject({ outcome: 'failed', reason: 'invalid_output' });
+  });
+
+  it('a process that died without a result: `exit <code>: <last non-empty stderr line>`, or `signal <name>` (AD-4)', () => {
+    const spec = { outputSchema: implementerOutputSchema };
+    const end = { timedOut: false, exitCode: 1, signal: null, result: undefined };
+    expect(outcomeOf(spec, { ...end, stderr: 'a\nboom\n\n' })).toMatchObject({ outcome: 'failed', reason: 'exit', detail: 'exit 1: boom' });
+    expect(outcomeOf(spec, { ...end, stderr: '' })).toMatchObject({ outcome: 'failed', reason: 'exit', detail: 'exit 1' });
+    expect(outcomeOf(spec, { ...end, stderr: ' \n\t\n' })).toMatchObject({ detail: 'exit 1' });
+    expect(outcomeOf(spec, { ...end, exitCode: null, signal: 'SIGKILL', stderr: 'killed\r\n' })).toMatchObject({ detail: 'signal SIGKILL: killed' });
+    expect(lastLine('x\n  y  \n')).toBe('y');
+    expect(lastLine('')).toBeUndefined();
   });
 
   it('judges a result that arrived before the deadline even when the process lingered past it; timeout only without one', () => {
@@ -181,8 +192,16 @@ describe('ClaudeCliRunner (fake claude, AD-24)', () => {
   it('crash: a non-zero exit with no result fails exit, usage null', async () => {
     const { spec } = setup([{ result: false, exit: 3 }]);
     const result = await new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock }).run(spec);
-    expect(result).toMatchObject({ outcome: 'failed', reason: 'exit', usage: null });
-    expect(result.outcome === 'failed' && result.detail).toMatch(/exit code 3/);
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'exit', usage: null, detail: 'exit 3' });
+  });
+
+  it('crash with stderr: the detail is its last non-empty line; the full stderr tail is logged at warn', async () => {
+    const { spec } = setup([{ result: false, exit: 1, stderr: 'a\nboom\n\n' }]);
+    const warned: Array<Record<string, unknown>> = [];
+    const log = { debug() {}, info() {}, error() {}, warn: (fields: Record<string, unknown>) => void warned.push(fields) };
+    const result = await new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, log }).run(spec);
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'exit', detail: 'exit 1: boom' });
+    expect(warned).toContainEqual(expect.objectContaining({ event: 'stage_stderr', reason: 'exit', exit_code: 1, stderr: 'a\nboom\n\n' }));
   });
 
   it('timeout: SIGINT at the deadline, SIGTERM after the grace; fails timeout with usage null', async () => {

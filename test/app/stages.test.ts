@@ -162,21 +162,34 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
   });
 
   it('crash: a claude that always crashes is launched retries + 1 times and the Task ends stuck with no budget unit used', async () => {
-    const { daemon, fake, queuedTask } = await harness([{ result: false, exit: 1 }]);
+    const { daemon, fake, queuedTask } = await harness([{ result: false, exit: 1, stderr: 'a\nboom\n\n' }]);
     const task = await queuedTask();
     await daemon.tick();
     await vi.waitFor(() => expect(stateOf(daemon, task)).toBe('stuck'));
     expect(fakeCalls(fake)).toHaveLength(3);
     const after = daemon.store.getTask(task.id)!;
     expect(after.budget_used).toBe(1);
-    expect(after.stuck_reason).toMatch(/implementer Stage failed 3 times; last failure: exit/);
-    expect(daemon.store.stagesOfTask(task.id).map((stage) => [stage.attempt, stage.status, stage.reason])).toEqual([
-      [1, 'failed', 'exit'],
-      [2, 'failed', 'exit'],
-      [3, 'failed', 'exit'],
+    expect(after.stuck_reason).toBe('implementer Stage failed 3 times; last failure: exit (exit 1: boom)');
+    expect(daemon.store.stagesOfTask(task.id).map((stage) => [stage.attempt, stage.status, stage.reason, stage.detail])).toEqual([
+      [1, 'failed', 'exit', 'exit 1: boom'],
+      [2, 'failed', 'exit', 'exit 1: boom'],
+      [3, 'failed', 'exit', 'exit 1: boom'],
     ]);
     const failed = appliedEvents(daemon, task).filter((event) => event.type === 'stage_failed');
     expect(failed.map((event) => event.payload['usage'])).toEqual([null, null, null]);
+    expect(failed.map((event) => event.payload['detail'])).toEqual(['exit 1: boom', 'exit 1: boom', 'exit 1: boom']);
+  });
+
+  it('crash with a long stderr line: the stored detail and the Stuck reason are clipped to 200 characters (AD-4)', async () => {
+    const { daemon, queuedTask } = await harness([{ result: false, exit: 1, stderr: `first\n${'e'.repeat(500)}\n` }]);
+    const task = await queuedTask();
+    await daemon.tick();
+    await vi.waitFor(() => expect(stateOf(daemon, task)).toBe('stuck'));
+    const detail = daemon.store.stagesOfTask(task.id).at(-1)!.detail!;
+    expect(detail).toHaveLength(200);
+    expect(detail.endsWith('…')).toBe(true);
+    expect(detail.startsWith('exit 1: eee')).toBe(true);
+    expect(daemon.store.getTask(task.id)!.stuck_reason!.endsWith(`(${detail})`)).toBe(true);
   });
 
   it('resolved retries: a home role.yaml retries: 0 is stored on the Stage and wins over config.yaml', async () => {
@@ -218,6 +231,19 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     ]);
     const failed = appliedEvents(daemon, task).find((event) => event.type === 'stage_failed');
     expect(failed?.payload).toMatchObject({ reason: 'timeout', usage: null });
+    expect(failed?.payload).not.toHaveProperty('detail');
+    expect(implementerStages(daemon, task).map((stage) => stage.detail)).toEqual([null, null]);
+  });
+
+  it('timeout with its retries used up: the Stuck reason has no detail suffix and the row detail is null', async () => {
+    const { daemon, home, queuedTask } = await harness([{ structured_output: DONE, sleepMs: 20_000, ignoreSigint: true }], { roles: { implementer: { timeout_ms: 300 } } });
+    mkdirSync(join(home.root, 'roles', 'implementer'), { recursive: true });
+    writeFileSync(join(home.root, 'roles', 'implementer', 'role.yaml'), 'output_schema: implementer\npermission_mode: dontAsk\nretries: 0\n');
+    const task = await queuedTask();
+    await daemon.tick();
+    await vi.waitFor(() => expect(stateOf(daemon, task)).toBe('stuck'), { timeout: 10_000 });
+    expect(daemon.store.getTask(task.id)!.stuck_reason).toBe('implementer Stage failed 1 times; last failure: timeout');
+    expect(implementerStages(daemon, task).map((stage) => [stage.reason, stage.detail])).toEqual([['timeout', null]]);
   });
 
   it('cancel: the row is cancelled first, then SIGINT; no result event is applied', async () => {
@@ -302,6 +328,29 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     expect(daemon.store.getStage(stageId)).toMatchObject({ status: 'failed', reason: LAUNCH });
     const log = readFileSync(join(home.root, 'logs', 'antipod.log'), 'utf8');
     expect(log).toMatch(/"event":"stage_launch_failed".*no Role reviewer/);
+  });
+
+  it('unknown Role: the launch that uses up its retries quotes the launch error in the Stuck reason (AD-4)', async () => {
+    const { daemon, queuedTask } = await harness([{}]);
+    const task = await queuedTask();
+    const now = new Date().toISOString();
+    // Attempts 1 and 2 already failed `launch`; attempt 3 is the last the default 2 retries allow.
+    const detail = 'no Role reviewer: no layer has roles/reviewer/';
+    for (const attempt of [1, 2]) {
+      daemon.store.insertStage({ id: ulid(), task_id: task.id, role: 'reviewer', attempt, status: 'failed', reason: LAUNCH, detail, created_at: now, started_at: null, ended_at: now });
+    }
+    const stageId = ulid();
+    daemon.store.insertStage({ id: stageId, task_id: task.id, role: 'reviewer', attempt: 3, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    daemon.store.updateTask(task.id, { state: 'implementing', current_stage_id: stageId, updated_at: now });
+    await daemon.stages.startStage({ kind: 'start_stage', stage_id: stageId, task_id: task.id, role: 'reviewer', attempt: 3 });
+    await daemon.coordinator.idle();
+    expect(stateOf(daemon, task)).toBe('stuck');
+    const stuck = daemon.store.getTask(task.id)!.stuck_reason;
+    expect(stuck).toContain('last failure: launch (no Role reviewer');
+    expect(stuck).toBe(`reviewer Stage failed 3 times; last failure: launch (${detail})`);
+    expect(daemon.store.getStage(stageId)).toMatchObject({ status: 'failed', reason: LAUNCH, detail });
+    const failed = appliedEvents(daemon, task).filter((event) => event.type === 'stage_failed');
+    expect(failed.map((event) => event.payload['detail'])).toEqual([detail]);
   });
 
   it('a new Role directory in $ANTIPOD_HOME/roles is usable by name', async () => {

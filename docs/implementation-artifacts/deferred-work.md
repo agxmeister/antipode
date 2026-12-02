@@ -98,3 +98,9 @@
 - source_spec: `docs/implementation-artifacts/spec-1-11-review-sequence-accept-and-correction.md`
   summary: Leaving `in_review` or `accept_pending` by `cancel` or `pause` emits no `review_card` edit, so the card keeps `Accept` · `Request changes` or `[Undo]` that only answer stale; add a closed state line like `STUCK_CLOSES` when Owner controls (1-14) can reach those transitions.
   evidence: `src/core/coordinator/transitions.ts` edits the Review card only for `accepted`, `undone`/`resume` and `undo_expired`; the Stuck card already handles `cancel`/`pause` through `STUCK_CLOSES`.
+- source_spec: `docs/implementation-artifacts/spec-1-11-failure-feedback.md`
+  summary: Confirm that a Stage failure detail (launch error or `claude`'s last stderr line) can never carry environment values, as AD-4 requires, or redact them.
+  evidence: Unverified (maybe-false, medium if true). The detail is copied verbatim; Stages get no secrets (AD-14). Settle by auditing what `claude -p` prints to stderr on failure and what launch errors include.
+- source_spec: `docs/implementation-artifacts/spec-1-11-failure-feedback.md`
+  summary: Move test-step failure text from `reason` into the one-line `detail` so `reason` stays in the fixed vocabulary and the cause is clipped to one line.
+  evidence: `src/app/test-step.ts:103,129` emit `stage_failed` with raw error text as `reason`, predating this story; the Stuck card clips it at 300 characters.

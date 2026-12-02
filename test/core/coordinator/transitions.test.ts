@@ -351,7 +351,7 @@ describe('Stage retries (AD-4)', () => {
   it('stage_failed on attempt 1 of 2 retries relaunches the same Stage as attempt 2, budget unchanged', () => {
     const outcome = applied(transition(task('implementing'), stage('implementing'), { type: 'stage_failed', stage_id: CURRENT, reason: 'timeout' }, ctx()));
     expect(outcome.next).toBe('implementing');
-    expect(outcome.stageUpdate).toEqual({ status: 'failed', reason: 'timeout' });
+    expect(outcome.stageUpdate).toEqual({ status: 'failed', reason: 'timeout', detail: null });
     expect(outcome.startStage).toEqual({ id: 'new-1', role: 'implementer', attempt: 2 });
     expect(outcome.effects).toEqual([{ kind: 'start_stage', stage_id: 'new-1', task_id: 'task-1', role: 'implementer', attempt: 2 }]);
     expect(outcome.patch.budget_used).toBeUndefined();
@@ -369,6 +369,20 @@ describe('Stage retries (AD-4)', () => {
     expect(outcome.startStage).toBeUndefined();
     expect(outcome.effects).toEqual([]);
     expect(outcome.derived).toEqual([{ type: 'stage_retries_exhausted', reason: 'validator Stage failed 3 times; last failure: exit 1' }]);
+  });
+
+  it('stage_failed stores its detail on the Stage update and quotes it in the exhausted reason (AD-4)', () => {
+    const detail = 'no Role reviewer: no layer has roles/reviewer/';
+    const retried = applied(transition(task('implementing'), stage('implementing'), { type: 'stage_failed', stage_id: CURRENT, reason: 'launch', detail }, ctx()));
+    expect(retried.stageUpdate).toEqual({ status: 'failed', reason: 'launch', detail });
+    expect(retried.startStage?.attempt).toBe(2);
+    expect(retried.effects.some((effect) => effect.kind === 'notify')).toBe(false);
+    const last = applied(transition(task('implementing'), stage('implementing', { attempt: 3 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'launch', detail }, ctx()));
+    expect(last.stageUpdate).toEqual({ status: 'failed', reason: 'launch', detail });
+    expect(last.derived).toEqual([{ type: 'stage_retries_exhausted', reason: `implementer Stage failed 3 times; last failure: launch (${detail})` }]);
+    const none = applied(transition(task('implementing'), stage('implementing', { attempt: 3 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'restart' }, ctx()));
+    expect(none.stageUpdate).toEqual({ status: 'failed', reason: 'restart', detail: null });
+    expect(none.derived).toEqual([{ type: 'stage_retries_exhausted', reason: 'implementer Stage failed 3 times; last failure: restart' }]);
   });
 
   it('stage_retries_exhausted writes stuck_reason and cancels a still-live Stage', () => {

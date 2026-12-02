@@ -50,7 +50,8 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('deps_unsatisfiable'), reason: z.string().min(1) }),
   // Stage lifecycle
   fromStage('stage_started'),
-  z.strictObject({ type: z.literal('stage_failed'), stage_id: stageId, reason: z.string().min(1), usage }),
+  // `detail`: one line of what went wrong, at most 200 characters (AD-4); see `oneLineDetail`.
+  z.strictObject({ type: z.literal('stage_failed'), stage_id: stageId, reason: z.string().min(1), detail: z.string().min(1).max(200).optional(), usage }),
   z.strictObject({ type: z.literal('stage_retries_exhausted'), reason: z.string().min(1).optional() }),
   // Stage and step results
   fromAgent('implementer_done'),

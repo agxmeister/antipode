@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Coordinator, ProjectNotFoundError, TaskNotFoundError, type CoordinatorPolicy } from '../../../src/core/coordinator/coordinator.ts';
 import { writeDraft } from '../../../src/core/coordinator/drafts.ts';
+import { STUCK_CARD } from '../../../src/core/coordinator/transitions.ts';
 import type { Event } from '../../../src/core/domain/events.ts';
 import { ULID_PATTERN } from '../../../src/core/domain/ids.ts';
 import { fakeClock } from '../../helpers/clock.ts';
@@ -122,6 +123,27 @@ describe('Coordinator (AD-3)', () => {
       { kind: 'start_stage', attempt: 1 },
       { kind: 'start_stage', attempt: 2 },
     ]);
+  });
+
+  it('stage_failed with a detail that a retry follows: the failed row keeps its detail, no Stuck card (AD-4)', async () => {
+    const c = await setup();
+    const task = await toImplementing(c);
+    const first = task.current_stage_id!;
+    await c.coordinator.applyEvent(task.id, { type: 'stage_failed', stage_id: first, reason: 'exit', detail: 'exit 1: boom' });
+    const after = c.store.getTask(task.id)!;
+    expect(after.state).toBe('implementing');
+    expect(c.store.getStage(first)).toMatchObject({ status: 'failed', reason: 'exit', detail: 'exit 1: boom' });
+    expect(c.store.getStage(after.current_stage_id!)).toMatchObject({ attempt: 2, status: 'starting', detail: null });
+    const stuckCards = () => c.store.effectsOfTask(task.id).filter((e) => e.effect.kind === 'notify' && e.effect.notice_kind === STUCK_CARD);
+    expect(stuckCards()).toEqual([]);
+    // The last attempt's detail is quoted in the Stuck reason; earlier ones stay on their rows.
+    for (const attempt of [2, 3]) {
+      const current = c.store.getTask(task.id)!.current_stage_id!;
+      await c.coordinator.applyEvent(task.id, { type: 'stage_failed', stage_id: current, reason: 'launch', ...(attempt === 3 ? { detail: 'no Role reviewer' } : {}) });
+    }
+    expect(c.store.getTask(task.id)!.stuck_reason).toBe('implementer Stage failed 3 times; last failure: launch (no Role reviewer)');
+    expect(c.store.stagesOfTask(task.id).map((s) => s.detail)).toEqual(['exit 1: boom', null, 'no Role reviewer']);
+    expect(stuckCards()).toHaveLength(1);
   });
 
   it('stage_failed on attempt 3 ends in stuck with a Coordinator-written stuck_reason, in one transaction', async () => {

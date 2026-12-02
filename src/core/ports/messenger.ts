@@ -12,6 +12,6 @@ export interface Messenger {
   backOnline(effect: EffectOf<'back_online'>, row: EffectRow): Promise<void>;
   /** A `retire_card` effect: strips the keyboard of the Task's card of that round (AD-10). */
   retireCard(effect: EffectOf<'retire_card'>, row: EffectRow): Promise<void>;
-  /** Replaces the `👀` on an Owner message with `❌` and replies `text` (AD-10, Intake failures). */
+  /** Replaces the `👀` on an Owner message with `👎` and replies `text` (AD-10, Intake failures). */
   failAck(chatId: number, messageId: number, text: string): Promise<void>;
 }

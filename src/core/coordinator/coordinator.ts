@@ -483,6 +483,7 @@ export class Coordinator {
       this.#store.updateStage(stage.id, {
         status: update.status,
         reason: update.reason,
+        ...(update.detail === undefined ? {} : { detail: update.detail }),
         ...(update.status === 'running' ? { started_at: now } : { ended_at: now }),
       });
     }

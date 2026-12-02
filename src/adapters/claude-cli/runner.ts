@@ -10,7 +10,7 @@ import { silentLog, type Log } from '../../core/ports/log.ts';
 
 /** SIGINT first, then SIGTERM after this long (AD-4). */
 export const SIGTERM_GRACE_MS = 30_000;
-/** How much of the agent's stderr is kept for the failure detail. */
+/** How much of the agent's stderr is kept; it is logged when the attempt fails. */
 const STDERR_TAIL = 4_000;
 
 export interface ClaudeCliRunnerOptions {
@@ -82,6 +82,15 @@ function textOf(message: Record<string, unknown>): string | undefined {
   return texts.length === 0 ? undefined : texts.join('\n');
 }
 
+/** The last non-empty line of `text`, trimmed; undefined when it has none. */
+export function lastLine(text: string): string | undefined {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l !== '')
+    .at(-1);
+}
+
 /** Signals a process group; never throws. */
 function killGroup(pid: number, signal: NodeJS.Signals): void {
   try {
@@ -108,9 +117,10 @@ export function outcomeOf(spec: Pick<AgentRunSpec, 'outputSchema'>, end: { timed
     return { outcome: 'failed', reason: 'timeout', detail: 'the Stage ran past its timeout', usage };
   }
   if (result === undefined) {
-    const how = end.exitCode === null ? `signal ${end.signal ?? 'unknown'}` : `exit code ${end.exitCode}`;
-    const stderr = end.stderr.trim();
-    return { outcome: 'failed', reason: 'exit', detail: `claude ended with ${how} and no result${stderr === '' ? '' : `: ${stderr.slice(-500)}`}`, usage };
+    // AD-4's one-line form; the full stderr tail goes to the runner's log.
+    const how = end.exitCode === null ? `signal ${end.signal ?? 'unknown'}` : `exit ${end.exitCode}`;
+    const last = lastLine(end.stderr);
+    return { outcome: 'failed', reason: 'exit', detail: last === undefined ? how : `${how}: ${last}`, usage };
   }
   const subtype = result['subtype'];
   if (subtype === 'error_max_turns') {
@@ -272,7 +282,13 @@ export class ClaudeCliRunner implements AgentRunner {
           killGroup(child.pid, 'SIGTERM');
         }
         cleanup();
-        const settle = (): void => resolve(outcomeOf(spec, { timedOut, exitCode, signal: exitSignal, result, stderr }));
+        const settle = (): void => {
+          const outcome = outcomeOf(spec, { timedOut, exitCode, signal: exitSignal, result, stderr });
+          if (outcome.outcome === 'failed' && stderr.trim() !== '') {
+            this.#log.warn({ event: 'stage_stderr', ...fields, reason: outcome.reason, exit_code: exitCode, signal: exitSignal, stderr }, 'stage_stderr');
+          }
+          resolve(outcome);
+        };
         // A failed transcript never holds the result back.
         if (transcript.destroyed) settle();
         else transcript.end(settle);
