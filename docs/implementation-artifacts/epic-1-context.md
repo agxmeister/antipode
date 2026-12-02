@@ -31,7 +31,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 - **Telegram only.** Telegram is the only Owner surface. The bot uses long polling with no public URL and honours only the configured Owner user id. Every Owner action is acknowledged within 5 s, by a `👀` reaction or a toast.
 - **Deterministic Coordinator.** The Coordinator has no LLM and is the only component that changes Task state. LLM judgment arrives only as typed Stage output. Free text that changes criteria, budget or cancellation takes effect only after `Confirm` on an Interpretation card. Button taps never pass through Intake.
 - **Durability.** Task state, Stage history, Evidence and the Parking Lot survive a daemon kill or a reboot. A Stage interrupted by a restart is retried and never counted as a failure. Mac sleep pauses work without failing it.
-- **Stage failure.** A Stage fails on timeout, crash, invalid output or `max_turns`. It is retried up to the Role's limit without using Iteration Budget, and then the Task goes Stuck. No agent session runs while a Task waits for the Owner.
+- **Stage failure.** A Stage fails on timeout, crash, invalid output or `max_turns`. It is retried up to the Role's limit without using Iteration Budget, and then the Task goes Stuck. The failure reason is recorded and shown to the Owner on the Stuck card, not only logged. No agent session runs while a Task waits for the Owner.
 - **Iteration Budget.** Each Task has one budget, default 5, that counts Implementer runs. These causes count one unit each: first start (`scheduler_start`), `blocking_findings`, Triage `rerun`, `test_failed`, `evidence_missing`, `evidence_rejected` and Integration rework (`rebase_or_revalidation_failed`). Corrections, retries, restarts, resumes and amendments never count. A confirmed amendment restarts the Task with a fresh budget. `Raise budget +2` adds 2 runs.
 - **Starting Tasks.**
   - Concurrency is 1–3 Tasks, default 2.
@@ -42,7 +42,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - A Contract cannot be approved while any criterion's Required Evidence is outside the Recipe's `evidence_kinds`.
   - A new inbox file on `main` yields exactly one Draft. A contract already imported or merged is never offered again.
   - A Draft asks at most two questions.
-  - When Intake gives up in `draft`, a revision returns to `awaiting_approval` on its previous version and a first run is cancelled. Either way the Owner's latest message gets `❌` and a reply. A draft never goes to `stuck`.
+  - When Intake gives up in `draft`, a revision returns to `awaiting_approval` on its previous version and a first run is cancelled. Either way the Owner's latest message gets a `👎` reaction (replacing `👀`; `❌` is not a Telegram reaction) and a reply. A draft never goes to `stuck`.
 - **Validation and Evidence.**
   - The Validator runs in its own session and checks the Branch and every Evidence artifact. Nothing passes on the Implementer's word.
   - Videos are at most 60 s and artifacts at most 50 MB. A larger artifact sends the Task back to the Implementer.
@@ -93,6 +93,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
     - Triage: `rerun|park|stuck`
     - Evidence Producer: `artifacts[]`
     - Intake: `OwnerInstruction`
+  - `stage_failed` carries its fixed `reason` and an optional `detail`: one line, at most 200 characters (the launch error message, `exit <code>: <last non-empty stderr line>`, or the first failing output path with its validation message). It is stored on the Stage row, never includes environment values, and the full detail is logged. `stage_retries_exhausted` sets `stuck_reason` to `${role} Stage failed ${n} times; last failure: ${reason}`, plus ` (${detail})` when the last failure has one.
 - **Recipe steps** run only through `antipod step <name>`, which reaches the daemon over a Unix socket. The Container and Host Runners share one step contract (`ANTIPOD_OUT`, `ANTIPOD_DATA`, `ANTIPOD_PRIOR`, `ANTIPOD_TASK`, only the secrets the step names). Each run is a `step_runs` row. A busy exclusive capability fails fast with `capability_busy`, which leads to a retry, never to a budget unit.
 - **Intake is the only interpreter.**
   - Intake starts only on `owner_message`, `promote_finding`, or `inbox_detected` for a file without Evidence per criterion.
@@ -109,6 +110,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 - **Evidence** is immutable and linked to a criterion. Only the Evidence Producer writes it, and a repeated attempt marks the earlier rows `superseded`. `ANTIPOD_PRIOR` holds the previous round's files for before/after pairs. Composites and callouts come only from the `antipod-evidence` renderer (sharp, bundled Inter, DESIGN.md tokens).
 - **Telegram.**
   - The last `update_id` is persisted.
+  - Owner messages get a `👀` reaction before any processing; after `intake.retries` failures it is replaced by `👎` (glyph `glyph-fail-ack`) and a reply. `❌` stays a text glyph only (`❌ Can't register`, delivery and release failures).
   - Every send or edit is an `outbox` row, drained per chat in order, with one Review sequence at a time.
   - `callback_data` is `cb:<ulid>` resolving to a `callbacks` row `{command, task_id, round, expires_at?}`, valid only while the Task is in the expected state and `round = tasks.review_round`; `expires_at` is for undo commands only. A new round strips the previous card's keyboard (`retire_card` effect); a return through `undone` or `resume` edits the current card back to its Review keyboard.
   - `disable_notification` is set on every outbox kind except `review_card`, `stuck_card`, `release_failed`, `onboarding_blocked` and `registration_failed`.
@@ -154,6 +156,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - `Accept` shows `Undo` for 10 s.
   - A tap on an outdated Review card gets `This Review was replaced by a newer one.` On other cards, a tap that can no longer act gets `#${id} is ${state} now.` and the card is redrawn. `${state}` uses EXPERIENCE.md → State words (`#12 is being tested now.`).
   - `Request changes` opens a force-reply. A Correction that only adds a note goes straight back to the Implementer, and a change to criteria needs an Interpretation card.
+  - The Stuck card's reason line is Triage's one-line reason, or for a Stage that kept failing `${role} Stage failed ${n} times; last failure: ${reason} (${detail})` (e.g. `last failure: launch (no Role reviewer)`); a failure with no detail omits the parenthesis.
   - The Stuck card offers `Raise budget +2` / `Cancel Task` (only `Cancel Task` when stuck on dependencies), and `Cancel Task` asks for confirmation in place. After a blocked Implementer, Triage's `park` ends at the Stuck card. Every exit from `stuck` closes the card (`⏸ Paused by you` on pause); only the newest Stuck card has buttons.
 - **Sound** comes only from the Review card, Stuck, Release failed, Onboarding blocked and Registration failed.
 - **Targeting.** A Task is resolved from the replied-to message, then an explicit id, then a single matching Task, then candidate buttons.
@@ -161,9 +164,9 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 
 ## Cross-Story Dependencies
 
-- **Done.** Stories 1.1–1.10 are done. They provide the scaffold, the Coordinator, the gates, the Telegram, git and claude-cli adapters, the step runners, Intake drafting, the implement/validate/triage loop with the Stuck card and state-word stale taps, and Evidence production, ingest (with `evidence_rejected` counting against the budget) and the before/after renderer. The remaining stories build on these and do not redo them.
-- **Story 1.11** needs 1.4 (outbox, callbacks, templates) and 1.10 (Evidence rows, renderer). It also takes over sending the last Evidence as media before the Stuck card, moved from 1.10 by Owner decision. Its Correction path applies Intake's `correction` instruction; criteria-changing Corrections need the Interpretation card from 1.14.
-- **Story 1.12** needs 1.11, 1.5 and 1.6.
+- **Done.** Stories 1.1–1.10 are done; 1.11 is in review. They provide the scaffold, the Coordinator, the gates, the Telegram, git and claude-cli adapters, the step runners, Intake drafting, the implement/validate/triage loop with the Stuck card and state-word stale taps, and Evidence production, ingest (with `evidence_rejected` counting against the budget) and the before/after renderer. The remaining stories build on these and do not redo them.
+- **Story 1.11** needs 1.4 (outbox, callbacks, templates) and 1.10 (Evidence rows, renderer). It also takes over sending the last Evidence as media before the Stuck card, moved from 1.10 by Owner decision. Its Correction path applies Intake's `correction` instruction; criteria-changing Corrections need the Interpretation card from 1.14. A follow-up under 1.11, built before 1.12, switches the Intake give-up reaction to `👎` and carries Stage failure `detail` into the Stuck card reason.
+- **Story 1.12** needs 1.11, 1.5 and 1.6. Its Integration and Release failures use the same `👎` reaction and Stage failure detail path.
 - **Story 1.13** needs the full loop.
 - **Stories 1.9, 1.10 and 1.12** read step outcomes from `step_runs`.
 - **Story 1.14** extends Intake (1.8) with corrections, amendments, cancels and Interpretation cards.
