@@ -80,8 +80,11 @@ const RELEASE_CMD = 'do-release';
  */
 type ReleaseRun = (StepResult & { log?: string; label?: string }) | { hang: true };
 
+/** A run of a scripted step: its result and log, or `hang` to run until its signal aborts. */
+type ScriptedRun = (StepResult & { log?: string }) | { hang: true };
+
 function scriptedRunner(
-  results: Array<StepResult & { log?: string }>,
+  results: ScriptedRun[],
   evidence: EvidenceScript = {},
   releases: ReleaseRun[] = [{ outcome: 'exited', exit_code: 0 }],
 ): { runner: StepRunner; specs: StepSpec[]; releaseSpecs: StepSpec[] } {
@@ -120,6 +123,9 @@ function scriptedRunner(
         }
         const result = results[Math.min(specs.length, results.length - 1)]!;
         specs.push(spec);
+        if ('hang' in result) {
+          return new Promise((resolve) => signal?.addEventListener('abort', () => resolve({ outcome: 'timeout', exit_code: null })));
+        }
         mkdirSync(dirname(spec.logPath), { recursive: true });
         appendFileSync(spec.logPath, result.log ?? 'ok\n');
         return { outcome: result.outcome, exit_code: result.exit_code };
@@ -169,7 +175,7 @@ let updateId = 0;
 
 async function harness(
   runs: FakeRun[],
-  options: { budget?: number; tests?: Array<StepResult & { log?: string }>; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript; releases?: ReleaseRun[] } = {},
+  options: { budget?: number; tests?: ScriptedRun[]; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript; releases?: ReleaseRun[] } = {},
 ): Promise<Harness> {
   const home = createTempHome({ owner: { telegram_user_id: OWNER_ID } });
   const fake = fakeClaudeDir(home.root);
@@ -1067,5 +1073,71 @@ describe('Integration and Release (CAP-29, CAP-30; AD-5, AD-13)', () => {
     expect(h.releaseSpecs).toHaveLength(1);
     expect(h.daemon.store.stepRunsOfTask(h.task.id, 'release')).toMatchObject([{ status: 'failed', reason: 'restart' }]);
     await vi.waitFor(() => expect(sentOf(h, 'release_failed').map((row) => row.payload.params['text'])).toEqual([`❌ #${n} merged · release failed: interrupted by restart. Main not rolled back.`]));
+  });
+
+  it('restart after a finished release: boot replays release_done with its label and never runs the step again', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES, releases: [{ hang: true }, { outcome: 'exited', exit_code: 1 }] });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.releaseSpecs).toHaveLength(1), { timeout: 20_000 });
+    const out = h.releaseSpecs[0]!.env['ANTIPOD_OUT']!;
+    // The daemon dies right after the step finished, before its outcome was applied.
+    await h.daemon.stop('test');
+    running.splice(running.indexOf(h.daemon), 1);
+    writeFileSync(join(out, 'release.txt'), '\ninternal build 0.4.3\n');
+    const db = new Database(join(h.daemon.paths.data, 'antipod.db'));
+    db.prepare("UPDATE step_runs SET status = 'finished', outcome = 'exited', exit_code = 0, reason = NULL WHERE step = 'release'").run();
+    db.close();
+    h.daemon = await bootDaemon(h.boot);
+    running.push(h.daemon);
+    await vi.waitFor(() => expect(h.daemon.store.getTask(h.task.id)?.state).toBe('released'), { timeout: 20_000 });
+    const done = h.daemon.store.stageEventsOfTask(h.task.id).filter((row) => row.event_type === 'release_done');
+    expect(done.map((row) => JSON.parse(row.payload))).toEqual([{ type: 'release_done', label: 'internal build 0.4.3' }]);
+    expect(h.releaseSpecs).toHaveLength(1);
+  });
+
+  it('a release timeout and a busy capability are release_failed with reason timeout and capability_busy', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], {
+      recipe: RELEASE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      releases: [{ outcome: 'timeout', exit_code: null }, { outcome: 'capability_busy', exit_code: null }],
+    });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('release_failed'), { timeout: 20_000 });
+    await vi.waitFor(() => expect(sentOf(h, 'release_failed')).toHaveLength(1));
+    tapNotice(h, 'Retry release');
+    await vi.waitFor(() => expect(h.releaseSpecs).toHaveLength(2), { timeout: 20_000 });
+    await vi.waitFor(() => expect(h.daemon.store.stageEventsOfTask(h.task.id).filter((row) => row.event_type === 'release_failed' && row.status === 'applied')).toHaveLength(2));
+    const reasons = h.daemon.store
+      .stageEventsOfTask(h.task.id)
+      .filter((row) => row.event_type === 'release_failed')
+      .map((row) => (JSON.parse(row.payload) as { reason: string }).reason);
+    expect(reasons).toEqual(['timeout', 'capability_busy']);
+    expect(h.stateOf()).toBe('release_failed');
+  });
+
+  it('pause while the post-rebase test runs aborts it: no rebase_or_revalidation_failed, no Validator; resume re-runs the integration', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], {
+      recipe: RELEASE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      tests: [{ outcome: 'exited', exit_code: 0 }, { hang: true }, { outcome: 'exited', exit_code: 0 }],
+    });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.specs).toHaveLength(2), { timeout: 20_000 });
+    expect(h.stateOf()).toBe('integrating');
+    expect((await h.daemon.coordinator.applyEvent(h.task.id, { type: 'pause' })).applied).toBe(true);
+    await vi.waitFor(() => expect(h.daemon.store.stepRunsOfTask(h.task.id, 'test')[0]).toMatchObject({ status: 'failed', reason: 'aborted' }));
+    await h.daemon.coordinator.idle();
+    expect(h.stateOf()).toBe('paused');
+    expect(appliedTypes(h)).not.toContain('rebase_or_revalidation_failed');
+    expect(fakeCalls(h.fake)).toHaveLength(4);
+
+    expect((await h.daemon.coordinator.applyEvent(h.task.id, { type: 'resume' })).applied).toBe(true);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    expect(h.specs).toHaveLength(3);
+    expect(fakeCalls(h.fake)).toHaveLength(5);
+    expect(appliedTypes(h)).not.toContain('rebase_or_revalidation_failed');
   });
 });

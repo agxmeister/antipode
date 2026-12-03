@@ -68,7 +68,7 @@ function setup(limits: Partial<SchedulerPolicy['limits']> = {}, usage: Partial<S
     usage: { pause_at_percent: 85, poll_interval_ms: POLL_MS, ...usage },
   };
   const scheduler = new Scheduler({ store: ts.store, coordinator, executor, windowReader, clock, policy: () => policy, log });
-  executor.setGuard(['start_stage'], scheduler.launchGuard);
+  executor.setGuard(['start_stage', 'integrate'], scheduler.launchGuard);
 
   /** One scheduler tick, then everything it caused has committed and drained. */
   const tick = async (): Promise<void> => {
@@ -425,6 +425,26 @@ describe('Scheduler (AD-11)', () => {
     expect(s.get(task.id).waiting_reason).toBeNull();
     await s.tick();
     expect(s.notifyRows(task.id, USAGE_WINDOW_RESUMED)).toHaveLength(1);
+  });
+
+  it('Launch hold: an integrate effect for a starting integrating Stage stays pending while the window is full (AD-3, AD-13)', async () => {
+    const s = setup();
+    const p = s.bootstrapped('alpha');
+    const t = s.task(p.id, { state: 'integrating', current_stage_id: 'integ-1', review_round: 1 });
+    const now = s.clock.now().toISOString();
+    s.store.insertStage({ id: 'integ-1', task_id: t.id, role: 'validator', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    s.window.value = reading(95);
+    s.store.insertEffect({ effect_id: 'eff-integ', task_id: t.id, kind: 'integrate', effect: { kind: 'integrate', stage_id: 'integ-1', task_id: t.id, attempt: 1 }, status: 'pending', error: null, created_at: now, finished_at: null });
+    await s.tick();
+    await s.executor.drain();
+    expect(s.store.getEffect('eff-integ')?.status).toBe('pending');
+    expect(s.get(t.id).waiting_reason).toBe('usage_window');
+
+    s.window.value = reading(40);
+    s.clock.advance(POLL_MS);
+    await s.tick();
+    await s.executor.drain();
+    expect(s.store.getEffect('eff-integ')?.status).toBe('done');
   });
 
   it('Intake is held only by the usage window: a draft waits on usage_window with no notice, and launches once it reopens', async () => {

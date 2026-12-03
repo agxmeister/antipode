@@ -203,8 +203,13 @@ export class Integration {
         }
         await this.#options.coordinator.applyEvent(task.id, event);
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         this.#log.error({ event: 'release_result_failed', ...fields, error: errorText(error) }, 'release_result_failed');
+        if (controller.signal.aborted) return;
+        // The Owner must see it (AGENTS.md): the Task never rests in `merged` without an outcome.
+        await this.#options.coordinator.applyEvent(task.id, { type: 'release_failed', reason: oneLineDetail(errorText(error)) ?? 'failed' }).catch((inner: unknown) => {
+          this.#log.error({ event: 'release_fail_failed', ...fields, error: errorText(inner) }, 'release_fail_failed');
+        });
       })
       .finally(() => this.#releases.delete(task.id));
     this.#releases.set(task.id, { controller, done });
@@ -328,7 +333,7 @@ export class Integration {
       if (!result.ok) return failed(LAUNCH, `test step refused: ${result.refused}`);
       if (result.outcome === 'capability_busy') return failed('capability_busy');
       if (result.outcome !== 'exited' || result.exit_code !== 0) {
-        return { type: 'rebase_or_revalidation_failed', stage_id: stageId, reason: 'test', detail: await logTail(result.log) };
+        return { type: 'rebase_or_revalidation_failed', stage_id: stageId, reason: 'test', detail: (await logTail(result.log)) || 'no log' };
       }
     }
     if (signal.aborted || store.getStage(stageId)?.status !== 'starting') return undefined;

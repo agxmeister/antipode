@@ -293,6 +293,16 @@ describe('GitRepo (temporary local remote, AD-24)', () => {
       expect(git(worktree, 'rev-list', '--merges', '--count', 'HEAD')).toBe('0');
     });
 
+    it('a worktree with an uncommitted tracked change still rebases cleanly, keeping the change (autostash)', async () => {
+      const { remote, repo, worktree } = await branchOnMain();
+      writeFileSync(join(worktree, 'timer.txt'), 'timer, uncommitted\n');
+      const moved = remote.commit({ 'other.txt': 'x' });
+      await repo.fetch('p');
+      expect(await repo.rebaseWorktree('p', 4)).toEqual({ ok: true });
+      expect(git(worktree, 'rev-parse', 'HEAD~1')).toBe(moved);
+      expect(readFileSync(join(worktree, 'timer.txt'), 'utf8')).toBe('timer, uncommitted\n');
+    });
+
     it('a conflict lists the conflicted paths and aborts, leaving the Branch as it was', async () => {
       const { remote, repo, worktree } = await branchOnMain();
       await repo.commitInWorktree(worktree, { 'shared.txt': 'one\nTWO on the Branch\nthree\n' }, [], 'edit shared');

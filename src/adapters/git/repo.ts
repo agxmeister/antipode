@@ -308,7 +308,7 @@ export class GitRepo implements Repo {
   async rebaseWorktree(name: string, taskNo: number): Promise<RebaseResult> {
     const path = join(this.worktreesDir(name), String(taskNo));
     try {
-      await this.#git(['-C', path, ...COMMIT_IDENTITY, 'rebase', '--quiet', MAIN_REF]);
+      await this.#git(['-C', path, ...COMMIT_IDENTITY, 'rebase', '--quiet', '--autostash', MAIN_REF]);
       return { ok: true };
     } catch (error) {
       // Not a stop on a conflict (no rebase in progress): a real failure.
@@ -330,11 +330,17 @@ export class GitRepo implements Repo {
       // No `+`: the remote refuses anything but a fast-forward of `main` (AD-5).
       await this.#git(['--git-dir', dir, 'push', '--quiet', 'origin', `${ref}:refs/heads/main`]);
     } catch (error) {
-      await this.fetch(name);
+      // A re-fetch that fails must not hide why the push failed.
+      try {
+        await this.fetch(name);
+      } catch {
+        throw error;
+      }
       if (!(await this.isAncestor(name, MAIN_REF, ref))) return 'moved';
       throw error;
     }
-    await this.fetch(name);
+    // `main` has moved on the remote: a failing refresh of the tracking ref changes nothing about that.
+    await this.fetch(name).catch(() => undefined);
     return 'ok';
   }
 
