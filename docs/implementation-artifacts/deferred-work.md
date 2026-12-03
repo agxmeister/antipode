@@ -105,3 +105,9 @@
   summary: Move test-step failure text from `reason` into the one-line `detail` so `reason` stays in the fixed vocabulary and the cause is clipped to one line.
   evidence: `src/app/test-step.ts:103,129` emit `stage_failed` with raw error text as `reason`, predating this story; the Stuck card clips it at 300 characters.
   resolved: test-step failures now use reason `launch` (or `capability_busy`) with the error as the one-line `detail`.
+- source_spec: `docs/implementation-artifacts/spec-1-12-integration-and-release.md`
+  summary: Test the fast-forward push-error branches of `GitRepo.fastForwardMain` (`stage_failed(merge)`, and a push rejected because `main` moved after the ancestor check).
+  evidence: No test reaches the `catch` in `fastForwardMain`; reproducing the race needs a pre-receive hook on the temp remote, and only the failure reason text differs.
+- source_spec: `docs/implementation-artifacts/spec-1-12-integration-and-release.md`
+  summary: A Task left in `integrating` by a build before 1-12 has no Stage row and no pending effect, so it never progresses (medium, unverified).
+  evidence: Before 1-12 `integrate {task_id}` had no handler; settle by checking the Owner's instance for a Task in `integrating` and, if any, pausing and resuming it or adding a boot repair.
