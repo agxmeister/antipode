@@ -5,6 +5,12 @@ import { taskStateSchema } from './task.ts';
 
 const stageId = z.string().min(1);
 
+/** Why Integration after Accept failed (AD-13). */
+export const INTEGRATION_FAILURES = ['conflict', 'test', 'validator'] as const;
+export type IntegrationFailure = (typeof INTEGRATION_FAILURES)[number];
+/** The longest release label the Review card shows (Owner decision 2026-12-03). */
+export const RELEASE_LABEL_MAX = 100;
+
 function plain<T extends string>(type: T) {
   return z.strictObject({ type: z.literal(type) });
 }
@@ -75,11 +81,25 @@ export const eventSchema = z.discriminatedUnion('type', [
   /** The Owner's Correction from a reply Intake read (AD-9); the next Implementer brief carries `note`. */
   z.strictObject({ type: z.literal('correction'), note: z.string().min(1) }),
   plain('accepted'),
-  plain('rebase_or_revalidation_failed'),
-  plain('merged'),
-  plain('release_done'),
+  /**
+   * Integration after Accept failed (AD-13): a rebase conflict (`detail` the conflicted paths), the `test`
+   * step after the rebase (`detail` its log tail) or the Validator's blocking findings. The next Implementer
+   * brief carries it.
+   */
+  z.strictObject({
+    type: z.literal('rebase_or_revalidation_failed'),
+    stage_id: stageId,
+    reason: z.enum(INTEGRATION_FAILURES),
+    detail: z.string(),
+    usage,
+  }),
+  /** The Integration Stage fast-forwarded and pushed `main` after the Validator passed (AD-5, AD-13). */
+  fromAgent('merged'),
+  /** The Recipe `release` step exited 0; `label` is the first line of its `release.txt`, at most 100 characters. */
+  z.strictObject({ type: z.literal('release_done'), label: z.string().min(1).max(RELEASE_LABEL_MAX).optional() }),
   plain('no_release_step'),
-  plain('release_failed'),
+  /** `reason`: one line of at most 200 characters (`exit <code>: <last log line>`, `timeout`, `capability_busy`). */
+  z.strictObject({ type: z.literal('release_failed'), reason: z.string().min(1).max(200) }),
   plain('retry_release'),
   plain('leave_it'),
   // Budget

@@ -50,7 +50,7 @@ function stage(taskId: string, overrides: Partial<Stage> = {}): Stage {
   return { id: ulid(), task_id: taskId, role: 'implementer', attempt: 1, status: 'starting', reason: null, created_at: NOW, started_at: null, ended_at: null, retries: null, detail: null, ...overrides };
 }
 
-function effect(taskId: string | null, kind: 'integrate' | 'run_release' = 'integrate'): EffectRow {
+function effect(taskId: string | null, kind: 'remove_worktree' | 'run_release' = 'remove_worktree'): EffectRow {
   const e = { kind, task_id: taskId ?? 'x' } as const;
   return { effect_id: ulid(), task_id: taskId, kind, effect: e, status: 'pending', error: null, created_at: NOW, finished_at: null };
 }

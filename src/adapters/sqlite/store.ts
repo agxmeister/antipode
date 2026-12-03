@@ -275,6 +275,7 @@ export class SqliteStore implements Store {
     getStepRun: Statement;
     finishStepRun: Statement;
     stepRunsOfStage: Statement;
+    stepRunsOfTask: Statement;
     acquireLease: Statement;
     releaseLease: Statement;
     listLeases: Statement;
@@ -403,6 +404,7 @@ export class SqliteStore implements Store {
         'UPDATE step_runs SET status = @status, outcome = @outcome, exit_code = @exit_code, reason = @reason, ended_at = @ended_at WHERE id = @id',
       ),
       stepRunsOfStage: db.prepare('SELECT * FROM step_runs WHERE stage_id = ? ORDER BY id DESC'),
+      stepRunsOfTask: db.prepare('SELECT * FROM step_runs WHERE task_id = ? AND step = ? ORDER BY id DESC'),
       acquireLease: db.prepare(
         'INSERT INTO capability_leases (capability, task_id, step_run_id, acquired_at) VALUES (@capability, @task_id, @step_run_id, @acquired_at) ON CONFLICT (capability) DO NOTHING',
       ),
@@ -799,6 +801,10 @@ export class SqliteStore implements Store {
 
   stepRunsOfStage(stageId: string): StepRun[] {
     return this.#stmt.stepRunsOfStage.all(stageId).map((row) => stepRunSchema.parse(row));
+  }
+
+  stepRunsOfTask(taskId: string, step: string): StepRun[] {
+    return this.#stmt.stepRunsOfTask.all(taskId, step).map((row) => stepRunSchema.parse(row));
   }
 
   acquireLease(lease: CapabilityLease): boolean {

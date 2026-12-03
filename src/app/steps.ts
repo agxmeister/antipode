@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ulid } from '../core/domain/ids.ts';
-import { parseDuration, RECIPE_FILE } from '../core/domain/recipe.ts';
+import { parseDuration, RECIPE_FILE, RELEASE_STEP } from '../core/domain/recipe.ts';
 import { isLiveStage } from '../core/domain/stage.ts';
 import type { StepOutcome, StepRunEnd } from '../core/domain/step.ts';
 import type { Clock } from '../core/ports/clock.ts';
@@ -19,6 +19,8 @@ export const STAGE_NOT_RUNNING = 'stage is not running';
 /** `step_runs.reason` of a run stopped because its caller went away or the daemon stopped. */
 export const ABORTED = 'aborted';
 export const RESTART = 'restart';
+/** The refusal of `antipod step release` from a Stage. */
+export const RELEASE_FROM_STAGE = 'the release step runs only after merge';
 
 export interface StepsOptions {
   store: Store;
@@ -92,6 +94,10 @@ export class Steps {
 
   async run(request: StepRequest): Promise<StepRunResult> {
     let taskId = request.taskId;
+    // `release` runs only after merge, from the Coordinator: the one path to `PROD_` secrets (AD-13, AD-14).
+    if (request.stageId !== undefined && request.step === RELEASE_STEP) {
+      return { ok: false, refused: RELEASE_FROM_STAGE };
+    }
     if (request.stageId !== undefined) {
       const stage = this.#store.getStage(request.stageId);
       const task = stage === undefined ? undefined : this.#store.getTask(stage.task_id);

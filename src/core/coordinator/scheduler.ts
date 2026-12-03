@@ -161,7 +161,8 @@ export class Scheduler {
    */
   readonly launchGuard: EffectGuard = async (row) => {
     const effect = row.effect;
-    if (effect.kind !== 'start_stage') {
+    // The `integrate` effect launches the `integrating` Stage's Validator: gated like any Stage launch (AD-3).
+    if (effect.kind !== 'start_stage' && effect.kind !== 'integrate') {
       return 'run';
     }
     if (this.#lastPollMono === undefined || this.#polling !== undefined) {

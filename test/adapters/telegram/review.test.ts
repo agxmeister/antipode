@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteEvidenceStore } from '../../../src/adapters/sqlite/evidence-store.ts';
 import { CORRECTION_PROMPT } from '../../../src/adapters/telegram/cards/correction-prompt.ts';
 import { evidenceCaption } from '../../../src/adapters/telegram/cards/evidence-media.ts';
-import { ACCEPTED_LINE } from '../../../src/adapters/telegram/cards/review.ts';
+import { ACCEPTED_LINE, REREVIEW_LINE } from '../../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
 import { EffectExecutor } from '../../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../../src/core/domain/effects.ts';
@@ -240,6 +240,31 @@ describe('Review card edits (DESIGN review-card)', () => {
     expect(h.ts.store.getTelegramMessage(CHAT_ID, row.sent_message_id!)).toMatchObject({ kind: CORRECTION_PROMPT, task_id: h.task.id, round: 1 });
   });
 
+  it('after Integration the state line becomes the Release outcome (EXPERIENCE Review card, Owner decisions 2026-12-03)', async () => {
+    const h = harness();
+    const card = await sentCard(h);
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ mode: 'released', label: 'internal build <0.4.2>' }, '📦 Released internal build &lt;0.4.2&gt;'],
+      [{ mode: 'released' }, '📦 Released'],
+      [{ mode: 'merged' }, '✅ Merged · no release step'],
+      [{ mode: 'release_failed' }, '❌ Merged · release failed'],
+      [{ mode: 'left' }, '✅ Merged · not released'],
+    ];
+    for (const [payload, line] of cases) {
+      await h.notify('review_card', { ...payload, round: 1 });
+      expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: card.message, text: `${card.text}\n\n${line}`, reply_markup: { inline_keyboard: [] } });
+    }
+  });
+
+  it('a Review after Integration rework carries the Re-review line under the title (FR-29)', async () => {
+    const h = harness({ review_round: 2 });
+    const event = (event_type: string) => ({ id: ulid(), task_id: h.task.id, stage_id: null, event_type, payload: JSON.stringify({ type: event_type }), status: 'applied' as const, ignore_reason: null, from_state: null, to_state: null, created_at: NOW });
+    for (const type of ['evidence_verified', 'rebase_or_revalidation_failed', 'evidence_verified']) h.ts.store.appendStageEvent(event(type));
+    await h.notify('review', { round: 2 });
+    const text = String(h.tg.callsOf('sendMessage').at(-1)!['text']);
+    expect(text.split('\n').slice(0, 2)).toEqual(['<b>#12 · Rest timer</b>', REREVIEW_LINE]);
+  });
+
   it('renders nothing for a round whose card was never sent', async () => {
     const h = harness();
     await h.notify('review_card', { mode: 'accepted', round: 1 });
@@ -294,8 +319,45 @@ describe('notice templates', () => {
 
   it('every notice kind the Coordinator emits has a template', async () => {
     const h = harness();
-    for (const kind of ['draft_card', 'stuck_card', 'review', 'review_card', 'intake_reply', 'usage_window_wait', 'usage_window_resumed']) {
+    for (const kind of ['draft_card', 'stuck_card', 'review', 'review_card', 'intake_reply', 'usage_window_wait', 'usage_window_resumed', 'released', 'release_failed']) {
       expect(h.messenger.hasNotice(kind), kind).toBe(true);
     }
+  });
+});
+
+describe('the Release notices (EXPERIENCE Review card, State Patterns; Owner decisions 2026-12-03)', () => {
+  async function withCard(h: Harness): Promise<number> {
+    await h.notify('review', { round: 1 });
+    return h.ts.store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'review_card')!.sent_message_id!;
+  }
+
+  it('released is a silent reply to the Review card: with a label, without one, or with no release step', async () => {
+    const h = harness({ state: 'released' });
+    const card = await withCard(h);
+    await h.notify('released', { label: '0.4.2' });
+    await h.notify('released', {});
+    await h.notify('released', { no_release_step: true });
+    const replies = h.tg.callsOf('sendMessage').slice(-3);
+    expect(replies.map((call) => call['text'])).toEqual(['📦 Released as 0.4.2.', '📦 Released.', '✅ Merged · no release step']);
+    for (const reply of replies) expect(reply).toMatchObject({ disable_notification: true, reply_parameters: { message_id: card } });
+  });
+
+  it('release_failed is loud with Retry release · Leave it bound to the Task; retrying and left edit it without buttons', async () => {
+    const h = harness({ state: 'release_failed' });
+    const card = await withCard(h);
+    await h.notify('release_failed', { reason: 'exit 2: <upload> refused' });
+    const notice = h.tg.callsOf('sendMessage').at(-1)!;
+    expect(notice).toMatchObject({ text: '❌ #12 merged · release failed: exit 2: &lt;upload&gt; refused. Main not rolled back.', disable_notification: false, reply_parameters: { message_id: card } });
+    expect(buttons(notice)).toEqual(['Retry release', 'Leave it']);
+    const ids = (notice['reply_markup'] as Markup).inline_keyboard.flat().map((b) => b.callback_data.slice(3));
+    expect(ids.map((id) => h.ts.store.getCallback(id))).toMatchObject([
+      { command: 'retry_release', task_id: h.task.id },
+      { command: 'leave_it', task_id: h.task.id },
+    ]);
+    const sent = h.ts.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'release_failed').at(-1)!;
+    await h.notify('release_failed', { mode: 'retrying' });
+    expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: sent.sent_message_id, text: '⏳ Retrying release', reply_markup: { inline_keyboard: [] } });
+    await h.notify('release_failed', { mode: 'left' });
+    expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: sent.sent_message_id, text: 'Left unreleased', reply_markup: { inline_keyboard: [] } });
   });
 });

@@ -72,10 +72,10 @@ describe('EffectExecutor (AD-3)', () => {
 
   it('a kind without a handler is marked failed(no_handler) and logged', async () => {
     const e = setup();
-    const row = e.insert({ kind: 'integrate', task_id: 'task' });
+    const row = e.insert({ kind: 'remove_worktree', task_id: 'task' });
     await e.executor.drain();
     expect(e.store.getEffect(row.effect_id)).toMatchObject({ status: 'failed', error: NO_HANDLER });
-    expect(e.lines).toMatchObject([{ level: 'error', fields: { event: 'effect_failed', kind: 'integrate', error: NO_HANDLER } }]);
+    expect(e.lines).toMatchObject([{ level: 'error', fields: { event: 'effect_failed', kind: 'remove_worktree', error: NO_HANDLER } }]);
   });
 
   it('skips rows that were settled since the pending list was read (idempotent by effect_id)', async () => {

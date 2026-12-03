@@ -1,3 +1,4 @@
+import type { Effect, EffectOf } from '../domain/effects.ts';
 import { isLiveStage } from '../domain/stage.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
@@ -16,13 +17,18 @@ export interface RecoveryDeps {
 export interface RecoveryReport {
   /** `stages` rows found `starting` or `running` and marked `failed(restart)`. */
   stages_restarted: number;
-  /** Pending `start_stage`/`run_test_step` effects whose Stage was no longer `starting`, marked `done` unlaunched. */
+  /** Pending `start_stage`/`run_test_step`/`integrate` effects whose Stage was no longer `starting`, marked `done` unlaunched. */
   effects_orphaned: number;
   /** Pending effects handed to the executor. */
   effects_replayed: number;
 }
 
 export const RESTART = 'restart';
+
+/** Effects that run a Stage whose `stages` row already exists as `starting`. */
+function isLaunch(effect: Effect): effect is EffectOf<'start_stage' | 'run_test_step' | 'integrate'> {
+  return effect.kind === 'start_stage' || effect.kind === 'run_test_step' || effect.kind === 'integrate';
+}
 
 /**
  * Crash-only boot recovery (AD-18): every live Stage failed `restart` through the normal retry
@@ -36,7 +42,7 @@ export async function recover(deps: RecoveryDeps): Promise<RecoveryReport> {
   let orphaned = 0;
   const retireLaunchesOf = (stageId: string): void => {
     for (const row of store.pendingEffects()) {
-      if ((row.effect.kind === 'start_stage' || row.effect.kind === 'run_test_step') && row.effect.stage_id === stageId) {
+      if (isLaunch(row.effect) && row.effect.stage_id === stageId) {
         store.markEffect(row.effect_id, 'done', clock.now().toISOString());
         orphaned++;
       }
@@ -55,7 +61,7 @@ export async function recover(deps: RecoveryDeps): Promise<RecoveryReport> {
 
   // Launches whose Stage ended some other way (cancelled before the executor reached it, for instance).
   for (const row of store.pendingEffects()) {
-    if (row.effect.kind !== 'start_stage' && row.effect.kind !== 'run_test_step') {
+    if (!isLaunch(row.effect)) {
       continue;
     }
     if (store.getStage(row.effect.stage_id)?.status !== 'starting') {

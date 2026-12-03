@@ -13,10 +13,15 @@ export const effectSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('cancel_stage'), stage_id: id, task_id: id, reason: z.string().min(1) }),
   /** Run the Recipe `test` step for state `testing`; emits `test_passed` or `test_failed` with this `stage_id`. */
   z.strictObject({ kind: z.literal('run_test_step'), stage_id: id, task_id: id, attempt: z.int().positive() }),
-  /** Rebase, test, revalidate, fast-forward (AD-13). */
-  z.strictObject({ kind: z.literal('integrate'), task_id: id }),
+  /**
+   * The `integrating` Stage (AD-13): rebase on `origin/main`, run the `test` step, then launch the Validator
+   * on this `stage_id`, whose pass fast-forwards and pushes `main`. Its `stages` row already exists as `starting`.
+   */
+  z.strictObject({ kind: z.literal('integrate'), stage_id: id, task_id: id, attempt: z.int().positive() }),
   /** Run the Recipe `release` step if declared (AD-13). */
   z.strictObject({ kind: z.literal('run_release'), task_id: id }),
+  /** Remove the Task worktree after `released`; the Branch is kept (AD-5). */
+  z.strictObject({ kind: z.literal('remove_worktree'), task_id: id }),
   /** Create the Task's Branch `antipod/<task_no>-<slug>` and worktree from `config_sha` (AD-5); on `approved`. */
   z.strictObject({ kind: z.literal('prepare_branch'), task_id: id }),
   /**

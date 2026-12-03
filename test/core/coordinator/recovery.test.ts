@@ -164,6 +164,30 @@ describe('boot recovery (AD-18)', () => {
     expect(report).toEqual({ stages_restarted: 1, effects_orphaned: 1, effects_replayed: 1 });
   });
 
+  it('a crash in integrating: the pending integrate of the dead attempt is retired and the whole integration re-runs as attempt 2 (AD-13)', async () => {
+    const ts = openTestStore();
+    open.push(ts);
+    const clock = fakeClock();
+    const { coordinator, executor } = boot(ts, clock);
+    const project = await coordinator.createProject('p');
+    const task = await coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+    const now = clock.now().toISOString();
+    ts.store.insertStage({ id: 'integ-1', task_id: task.id, role: 'validator', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    ts.store.updateTask(task.id, { state: 'integrating', current_stage_id: 'integ-1', updated_at: now });
+    ts.store.insertEffect({ effect_id: 'eff-integ-1', task_id: task.id, kind: 'integrate', effect: { kind: 'integrate', stage_id: 'integ-1', task_id: task.id, attempt: 1 }, status: 'pending', error: null, created_at: now, finished_at: null });
+    const ran: Effect[] = [];
+    executor.register('integrate', (effect) => {
+      ran.push(effect);
+    });
+    const report = await recover({ store: ts.store, coordinator, executor, clock });
+    const after = ts.store.getTask(task.id)!;
+    expect(after.state).toBe('integrating');
+    expect(ts.store.getStage('integ-1')).toMatchObject({ status: 'failed', reason: RESTART });
+    expect(ran).toEqual([{ kind: 'integrate', stage_id: after.current_stage_id, task_id: task.id, attempt: 2 }]);
+    expect(ts.store.getEffect('eff-integ-1')).toMatchObject({ status: 'done' });
+    expect(report).toEqual({ stages_restarted: 1, effects_orphaned: 1, effects_replayed: 1 });
+  });
+
   it('a live Stage row the Task no longer points at is closed directly', async () => {
     const ts = openTestStore();
     open.push(ts);

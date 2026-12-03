@@ -4,7 +4,7 @@ import type { RoleConfigResolver, RoleVars } from '../adapters/claude-cli/role-c
 import { INTAKE_ROLE, type Coordinator, type EventRows } from '../core/coordinator/coordinator.ts';
 import { sortedCriteria } from '../core/coordinator/drafts.ts';
 import { activeCriteria, branchName, slugOf, type ContractRow, type CriterionRow, type DraftQuestionRow, type IntakeMessageRow } from '../core/domain/contract.ts';
-import { lapsOf, lastLapOf, triageCause, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
+import { lapsOf, lastLapOf, triageCause, type IntegrationFailureNote, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
 import { EVIDENCE_KINDS, RECIPE_FILE } from '../core/domain/recipe.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
@@ -126,6 +126,12 @@ export function eventForOutput(
         const shown = value.verdict === 'pass' && allShown && covered;
         return { type: shown ? 'evidence_verified' : 'evidence_rejected', stage_id: stageId, usage };
       }
+      if (state === 'integrating') {
+        // Revalidation after the rebase (AD-13): blocking findings send the Task back; a pass or non-blocking
+        // verdict goes to the Integration hook, which fast-forwards `main` before `merged`.
+        if (value.verdict !== 'blocking') return undefined;
+        return { type: 'rebase_or_revalidation_failed', stage_id: stageId, reason: 'validator', detail: findingsDetail(value), usage };
+      }
       const type = value.verdict === 'pass' ? 'pass' : value.verdict === 'blocking' ? 'blocking_findings' : 'nonblocking_findings';
       return { type, stage_id: stageId, usage };
     }
@@ -138,6 +144,13 @@ export function eventForOutput(
     default:
       return undefined;
   }
+}
+
+/** The blocking findings of a Validator verdict on one line each, `AC1: note`; every finding when none blocks. */
+export function findingsDetail(output: ValidatorOutput): string {
+  const blocking = output.findings.filter((finding) => finding.blocking);
+  const shown = blocking.length > 0 ? blocking : output.findings;
+  return shown.length === 0 ? 'blocking verdict with no findings' : shown.map((finding) => `${finding.criterion_id}: ${finding.note}`).join('\n');
 }
 
 /**
@@ -503,7 +516,7 @@ export class Stages {
 
   /**
    * The whole Stage env (AD-6, AD-14): `PATH` with `run/bin` first, `HOME`, `LANG`, `TMPDIR`,
-   * `ANTIPOD_HOME`, `ANTIPOD_STAGE_ID`, the step contract's `ANTIPOD_TASK` and `ANTIPOD_PRIOR` (AD-7),
+   * `ANTIPOD_HOME`, `ANTIPOD_STAGE_ID`, `GIT_EDITOR=true`, the step contract's `ANTIPOD_TASK` and `ANTIPOD_PRIOR` (AD-7),
    * and in api-key mode `ANTHROPIC_API_KEY`. No other daemon variable and no secret.
    */
   #env(stage: Stage, task: Task, prior: string, auth: AgentAuth): Record<string, string> {
@@ -517,6 +530,8 @@ export class Stages {
     }
     env['ANTIPOD_HOME'] = this.#options.home;
     env['ANTIPOD_STAGE_ID'] = stage.id;
+    // No git command a Stage runs ever waits on an editor: a rebase `--continue` keeps its message (spec 1-12).
+    env['GIT_EDITOR'] = 'true';
     if (task.task_no !== null) {
       env['ANTIPOD_TASK'] = String(task.task_no);
       env['ANTIPOD_PRIOR'] = prior;
@@ -723,6 +738,25 @@ function failureLines(lap: LastLap): string[] {
   return lines;
 }
 
+/**
+ * Integration after Accept failed (AD-13): the reason and its detail; for a conflict, how to rebase the
+ * Branch with the narrow rebase permissions the Implementer has (Owner decision 2026-12-03).
+ */
+function integrationLines(note: IntegrationFailureNote): string[] {
+  const head = `Integration after Accept failed (${note.reason})`;
+  const lines = note.detail.includes('\n')
+    ? [`${head}:`, '', fenceFor(note.detail), note.detail, fenceFor(note.detail), '']
+    : [`${head}: ${note.detail}`, ''];
+  if (note.reason === 'conflict') {
+    lines.push(
+      'Your Branch conflicts with `main`. Run `git rebase origin/main`, resolve each stop (edit the files, `git add` them),',
+      'and finish with `git rebase --continue`. `git rebase --skip` and `git rebase --abort` are allowed too; nothing else rebases.',
+      '',
+    );
+  }
+  return lines;
+}
+
 /** What the Evidence Producer and Validator lap left for the Implementer (AD-8): a failed ingest or rejected Evidence. */
 function evidenceLines(lap: LastLap, rejected: readonly RejectedEvidence[] | undefined): string[] {
   const lines: string[] = [];
@@ -772,11 +806,12 @@ export function renderLoopBrief(brief: LoopBrief): string {
     case 'implementer': {
       const blocked = lap?.implementer.status === 'blocked';
       const evidence = lap === undefined ? [] : evidenceLines(lap, brief.rejected);
-      const corrected = lap?.correction !== undefined;
+      const corrected = lap?.correction !== undefined || lap?.integration !== undefined;
       if (lap !== undefined && (corrected || blocked || lap.blocking.length > 0 || lap.testFailure !== undefined || lap.triageReason !== undefined || evidence.length > 0)) {
         lines.push('### What the last lap left', '');
         // The Owner reviewed the last Review and asked for this change (CAP-28).
         if (lap.correction !== undefined) lines.push(`Correction from the Owner: ${lap.correction}`, '');
+        if (lap.integration !== undefined) lines.push(...integrationLines(lap.integration));
         if (blocked) lines.push(`The previous Implementer reported itself blocked: ${lap.implementer.summary}`, '');
         lines.push(...failureLines(lap));
         if (lap.triageReason !== undefined) lines.push(`Triage's reason: ${lap.triageReason}`, '');

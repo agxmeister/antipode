@@ -57,6 +57,16 @@ export const REVIEW = 'review';
  * Correction prompt).
  */
 export const REVIEW_CARD = 'review_card';
+/**
+ * The silent reply to the Review card when a Task is released (EXPERIENCE `Review card`), payload
+ * `{label?}` after a `release` step, `{no_release_step: true}` when the Recipe declares none.
+ */
+export const RELEASED = 'released';
+/**
+ * The loud Release-failed notice (EXPERIENCE State Patterns), payload `{reason}` with `Retry release` ·
+ * `Leave it`; later renders edit it: `{mode: 'retrying' | 'left'}`.
+ */
+export const RELEASE_FAILED = 'release_failed';
 /** The Stuck card's state line by the event that ended its visit (DESIGN `stuck-card` item 6). */
 export const STUCK_CLOSES: Readonly<Record<string, string>> = { budget_raised: 'raised', cancel: 'cancelled', pause: 'paused', amended: 'amended' };
 /** `stuck_reason` of a spent budget whose Triage gave no reason. */
@@ -66,8 +76,10 @@ function draftCard(taskId: string, payload?: Record<string, unknown>): Effect {
   return { kind: 'notify', notice_kind: DRAFT_CARD, task_id: taskId, ...(payload === undefined ? {} : { payload }) };
 }
 
-function reviewCard(taskId: string, mode: 'accepted' | 'restore' | 'settled', round: number): Effect {
-  return { kind: 'notify', notice_kind: REVIEW_CARD, task_id: taskId, payload: { mode, round } };
+type ReviewCardMode = 'accepted' | 'restore' | 'settled' | 'released' | 'merged' | 'release_failed' | 'left';
+
+function reviewCard(taskId: string, mode: ReviewCardMode, round: number, extra: Record<string, unknown> = {}): Effect {
+  return { kind: 'notify', notice_kind: REVIEW_CARD, task_id: taskId, payload: { mode, round, ...extra } };
 }
 
 /** Retries for a Stage role with no `roles.<role>` entry, such as the `test` step. */
@@ -105,7 +117,11 @@ export interface Ignored {
 
 export type Outcome = Applied | Ignored;
 
-/** States that run a Stage, and the Role of that Stage. `test` is the Coordinator-run Recipe step. */
+/**
+ * States that run a Stage, and the Role of that Stage. `test` is the Coordinator-run Recipe step; the
+ * `integrating` Stage is the Validator in Code mode, launched by the `integrate` effect after the rebase
+ * and the `test` step (AD-13).
+ */
 export const STAGE_ROLES: Readonly<Partial<Record<TaskState, string>>> = {
   draft: 'intake',
   implementing: 'implementer',
@@ -114,6 +130,7 @@ export const STAGE_ROLES: Readonly<Partial<Record<TaskState, string>>> = {
   triage: 'triage',
   evidencing: 'evidence-producer',
   verifying: 'validator',
+  integrating: 'validator',
 };
 
 /** Causes of entering `implementing` that consume one unit of Iteration Budget (AD-3). */
@@ -136,6 +153,30 @@ interface EnterOptions {
   attempt?: number;
   patch?: TaskPatch;
   stageUpdate?: StageUpdate;
+  /** `release_done`'s label. */
+  label?: string;
+  /** `release_failed`'s reason. */
+  reason?: string;
+}
+
+/**
+ * Entering `released` from `merged` or `release_failed` (EXPERIENCE `Review card`, Owner decisions
+ * 2026-12-03): the card's state line, the silent reply (none for `Leave it`, whose notice is edited
+ * instead), and the worktree goes; the Branch is kept (AD-5).
+ */
+function releasedEffects(task: Task, opts: EnterOptions): Effect[] {
+  const effects: Effect[] = [];
+  const round = task.review_round;
+  if (opts.cause === 'release_done') {
+    const label = opts.label === undefined ? {} : { label: opts.label };
+    effects.push(reviewCard(task.id, 'released', round, label), { kind: 'notify', notice_kind: RELEASED, task_id: task.id, payload: label });
+  } else if (opts.cause === 'no_release_step') {
+    effects.push(reviewCard(task.id, 'merged', round), { kind: 'notify', notice_kind: RELEASED, task_id: task.id, payload: { no_release_step: true } });
+  } else if (opts.cause === 'leave_it') {
+    effects.push(reviewCard(task.id, 'left', round), { kind: 'notify', notice_kind: RELEASE_FAILED, task_id: task.id, payload: { mode: 'left' } });
+  }
+  effects.push({ kind: 'remove_worktree', task_id: task.id });
+  return effects;
 }
 
 /**
@@ -192,7 +233,9 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
     effects.push(
       next === 'testing'
         ? { kind: 'run_test_step', stage_id: start.id, task_id: task.id, attempt: start.attempt }
-        : { kind: 'start_stage', stage_id: start.id, task_id: task.id, role, attempt: start.attempt },
+        : next === 'integrating'
+          ? { kind: 'integrate', stage_id: start.id, task_id: task.id, attempt: start.attempt }
+          : { kind: 'start_stage', stage_id: start.id, task_id: task.id, role, attempt: start.attempt },
     );
     return { next, patch, effects, stageUpdate, startStage: start, derived };
   }
@@ -236,11 +279,18 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
       // Every entry to `stuck` tells the Owner, whichever arrow it came by (CAP-13).
       effects.push({ kind: 'notify', notice_kind: STUCK_CARD, task_id: task.id, payload: { reason: patch.stuck_reason ?? task.stuck_reason ?? '' } });
       break;
-    case 'integrating':
-      effects.push({ kind: 'integrate', task_id: task.id });
-      break;
     case 'merged':
+      // `Retry release`: the notice gives up its buttons, and the outcome follows as on a first run.
+      if (opts.cause === 'retry_release') effects.push({ kind: 'notify', notice_kind: RELEASE_FAILED, task_id: task.id, payload: { mode: 'retrying' } });
       effects.push({ kind: 'run_release', task_id: task.id });
+      break;
+    case 'release_failed':
+      effects.push(reviewCard(task.id, 'release_failed', task.review_round));
+      effects.push({ kind: 'notify', notice_kind: RELEASE_FAILED, task_id: task.id, payload: { reason: opts.reason ?? '' } });
+      break;
+    case 'released':
+      // A bootstrap never merges (AD-13); only a released feature reports and drops its worktree.
+      if (task.state === 'merged' || task.state === 'release_failed') effects.push(...releasedEffects(task, opts));
       break;
     default:
       break;
@@ -352,14 +402,15 @@ const TABLE: RuleTable = {
     undo_expired: (task, stage, event, ctx) =>
       enter(task.kind === 'bootstrap' ? 'released' : 'integrating', task, stage, ctx, { cause: event.type }),
   },
+  // Results of the `integrating` Stage: its rebase, its `test` step or its Validator (AD-13).
   integrating: {
-    rebase_or_revalidation_failed: go('implementing'),
-    merged: go('merged'),
+    rebase_or_revalidation_failed: stageDone('implementing'),
+    merged: stageDone('merged'),
   },
   merged: {
-    release_done: go('released'),
+    release_done: (task, stage, event, ctx) => enter('released', task, stage, ctx, { cause: event.type, ...(event.label === undefined ? {} : { label: event.label }) }),
     no_release_step: go('released'),
-    release_failed: go('release_failed'),
+    release_failed: (task, stage, event, ctx) => enter('release_failed', task, stage, ctx, { cause: event.type, reason: event.reason }),
   },
   release_failed: {
     retry_release: go('merged'),

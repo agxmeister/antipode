@@ -2,12 +2,13 @@ import { join } from 'node:path';
 import { REVIEW, REVIEW_CARD } from '../../../core/coordinator/transitions.ts';
 import { activeCriteria } from '../../../core/domain/contract.ts';
 import { currentRows, MAX_UPLOAD_BYTES, type DemoRow } from '../../../core/domain/evidence.ts';
-import { lapsOf } from '../../../core/domain/loop.ts';
+import { lapsOf, reworkedAfterAccept } from '../../../core/domain/loop.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { CAPTION_LIMIT, clip, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type CardEnv, type InlineKeyboard } from './card.ts';
 import { correctionPrompt } from './correction-prompt.ts';
 import { evidenceMedia } from './evidence-media.ts';
+import { labelOf, RELEASE_LINES } from './release.ts';
 import type { NoticeInput } from './index.ts';
 
 export { REVIEW, REVIEW_CARD };
@@ -22,6 +23,8 @@ export const REQUEST_CHANGES = 'request_changes';
 
 /** The state line after `Accept` (DESIGN `review-card`, EXPERIENCE Flow 2). */
 export const ACCEPTED_LINE = '✅ Accepted · integrating';
+/** The line under the title of a Review that follows Integration rework (EXPERIENCE State Patterns, FR-29). */
+export const REREVIEW_LINE = 'Re-review: rebase needed changes after your Accept.';
 /** Prose lines beyond the labels (DESIGN `review-card.maxProseLines`, FR-26). */
 export const MAX_PROSE_LINES = 5;
 
@@ -63,7 +66,8 @@ function changedLine(task: Task, env: CardEnv): string | undefined {
 }
 
 /**
- * The Review card's text (DESIGN `review-card`): title, `Changed: …` from round 2 on, the contract goal,
+ * The Review card's text (DESIGN `review-card`): title, the `Re-review:` line when Integration after the
+ * previous Accept sent the Task back, `Changed: …` from round 2 on, the contract goal,
  * the criteria strip (`⚠️` when any row of the criterion is Degraded), and the open Parking Lot lines; at
  * most five prose lines, a block that does not apply omitted.
  */
@@ -71,6 +75,10 @@ export function reviewCardText(task: Task, taskNo: number, round: number, env: C
   const { store } = env;
   const prose: string[] = [];
   const head = [`<b>#${taskNo} · ${line(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : 'Untitled'), TITLE_MAX)}</b>`];
+  if (round >= 2 && reworkedAfterAccept(store.stageEventsOfTask(task.id), round)) {
+    head.push(REREVIEW_LINE);
+    prose.push('rereview');
+  }
   const changed = round >= 2 ? changedLine(task, env) : undefined;
   if (changed !== undefined) {
     head.push(`Changed: ${line(changed)}`);
@@ -136,11 +144,21 @@ export function renderReview(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   return drafts;
 }
 
+/** The state line of the card after Integration (EXPERIENCE `Review card`, Owner decisions 2026-12-03). */
+function releaseLine(mode: 'released' | 'merged' | 'release_failed' | 'left', label: string | undefined): string {
+  if (mode === 'released') return RELEASE_LINES.released(label);
+  if (mode === 'merged') return RELEASE_LINES.merged;
+  if (mode === 'release_failed') return RELEASE_LINES.failed;
+  return RELEASE_LINES.left;
+}
+
 /**
  * An in-place edit of the round's Review card (DESIGN `review-card`): `accepted` appends the state line and
  * shows `[Undo]` until `undo_expires_at`; `restore` brings back the card as sent with Row 1; `settled` keeps
- * the state line with no keyboard; `changes` removes the keyboard and sends the Correction prompt. Nothing
- * is rendered when the round's card was never sent.
+ * the state line with no keyboard; `changes` removes the keyboard and sends the Correction prompt;
+ * `released` (`📦 Released <label>`), `merged` (no release step), `release_failed` and `left` (`Leave it`)
+ * replace the Accepted state line with the Release outcome. Nothing is rendered when the round's card was
+ * never sent.
  */
 export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   const { task, taskNo } = numbered(input, REVIEW_CARD);
@@ -158,6 +176,8 @@ export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[
     html = `${text}\n\n${ACCEPTED_LINE}`;
   } else if (mode === 'restore') {
     markup = reviewKeyboard(task, round, env);
+  } else if (mode === 'released' || mode === 'merged' || mode === 'release_failed' || mode === 'left') {
+    html = `${text}\n\n${releaseLine(mode, labelOf(input.effect.payload))}`;
   } else if (mode !== 'changes') {
     throw new Error(`notice ${REVIEW_CARD} has no known payload.mode`);
   }

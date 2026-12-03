@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StageEventRow } from '../../../src/core/domain/events.ts';
-import { correctionOf, EVIDENCE_MISSING_REASON, lapsOf, lastLapOf, stuckCause, stuckExit, triageCause } from '../../../src/core/domain/loop.ts';
+import { correctionOf, EVIDENCE_MISSING_REASON, integrationFailureOf, lapsOf, lastLapOf, reworkedAfterAccept, stuckCause, stuckExit, triageCause } from '../../../src/core/domain/loop.ts';
 import type { Stage } from '../../../src/core/domain/stage.ts';
 
 const AT = '2026-11-20T12:00:00.000Z';
@@ -104,5 +104,29 @@ describe('loop rows (AD-21)', () => {
     expect(exit(twice)).toBe('pause');
     expect(exit([...twice, event('amended', 'paused', 'implementing')])).toBe('amended');
     expect(exit([into])).toBeUndefined();
+  });
+
+  it('the Integration failure rides on the Implementer laps until an Implementer reports (AD-13)', () => {
+    const row = (event_type: string, payload: Record<string, unknown> = {}, status: 'applied' | 'ignored' = 'applied'): StageEventRow =>
+      ({ id: `e-${event_type}`, task_id: 't', stage_id: null, event_type, payload: JSON.stringify({ type: event_type, ...payload }), status, ignore_reason: null, from_state: null, to_state: null, created_at: AT }) as StageEventRow;
+    const failed = row('rebase_or_revalidation_failed', { reason: 'conflict', detail: 'a.txt' });
+    expect(integrationFailureOf([row('implementer_done'), failed])).toEqual({ reason: 'conflict', detail: 'a.txt' });
+    expect(integrationFailureOf([failed, row('stage_failed')])).toEqual({ reason: 'conflict', detail: 'a.txt' });
+    expect(integrationFailureOf([failed, row('implementer_done')])).toBeUndefined();
+    expect(integrationFailureOf([row('rebase_or_revalidation_failed', {}, 'ignored')])).toBeUndefined();
+    expect(lastLapOf([stage('implementer', { status: 'done', summary: 'one' })], undefined, [failed])?.integration).toEqual({ reason: 'conflict', detail: 'a.txt' });
+  });
+
+  it('a Review after Integration rework is the one whose previous Review was accepted and sent back (FR-29)', () => {
+    const row = (event_type: string): StageEventRow =>
+      ({ id: `e-${event_type}`, task_id: 't', stage_id: null, event_type, payload: '{}', status: 'applied', ignore_reason: null, from_state: null, to_state: null, created_at: AT }) as StageEventRow;
+    const verified = row('evidence_verified');
+    const failed = row('rebase_or_revalidation_failed');
+    expect(reworkedAfterAccept([verified], 1)).toBe(false);
+    expect(reworkedAfterAccept([verified, failed, verified], 2)).toBe(true);
+    expect(reworkedAfterAccept([verified, row('correction'), verified], 2)).toBe(false);
+    // Round 3 follows a Correction, not the rework of round 1.
+    expect(reworkedAfterAccept([verified, failed, verified, row('correction'), verified], 3)).toBe(false);
+    expect(reworkedAfterAccept([verified, failed, verified, row('correction'), verified], 2)).toBe(true);
   });
 });

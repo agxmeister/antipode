@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killSteps, PID_FILE, writePidFile } from '../../src/adapters/host/runner.ts';
-import { PREVIEW_DATA_DIR, recoverSteps, STAGE_NOT_RUNNING } from '../../src/app/steps.ts';
+import { PREVIEW_DATA_DIR, recoverSteps, RELEASE_FROM_STAGE, STAGE_NOT_RUNNING } from '../../src/app/steps.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
 import { fakeClock } from '../helpers/clock.ts';
 import { git } from '../helpers/git.ts';
@@ -147,6 +147,12 @@ describe('Steps (AD-7, CAP-2, CAP-5)', () => {
     // Not live.
     h.store.updateStage(h.stage.id, { status: 'cancelled', reason: 'pause' });
     expect(await h.steps.run({ stageId: h.stage.id, step: 'build' })).toEqual({ ok: false, refused: STAGE_NOT_RUNNING });
+  });
+
+  it('a Stage never runs the release step: only the Coordinator does, after merge (AD-13, AD-14)', async () => {
+    const h = harness({ recipe: recipeWith(HOST_BUILD) });
+    expect(await h.steps.run({ stageId: h.stage.id, step: 'release' })).toEqual({ ok: false, refused: RELEASE_FROM_STAGE });
+    expect(h.store.stepRunsOfTask(h.task.id, 'release')).toEqual([]);
   });
 
   it('Fixtures: ANTIPOD_DATA is seeded once from the fixtures dir before the first step; step 1’s edits survive into step 2', async () => {

@@ -16,6 +16,7 @@ import { registrationFailedCard, registrationReplyCard } from './cards/registrat
 import { INTAKE_REPLY, renderIntakeReply } from './cards/intake-reply.ts';
 import { renderReview, renderReviewCard, REVIEW, REVIEW_CARD } from './cards/review.ts';
 import { renderStuckCard, STUCK_CARD } from './cards/stuck-card.ts';
+import { RELEASED, RELEASE_FAILED, renderReleased, renderReleaseFailed } from './cards/release.ts';
 import { Poller, type CallbackCommand, type CommandHandler, type TextHandler } from './poller.ts';
 import { OutboxSender } from './sender.ts';
 
@@ -143,6 +144,8 @@ export class TelegramMessenger implements Messenger {
     this.registerNotice(REVIEW, renderReview);
     this.registerNotice(REVIEW_CARD, renderReviewCard);
     this.registerNotice(INTAKE_REPLY, renderIntakeReply);
+    this.registerNotice(RELEASED, renderReleased);
+    this.registerNotice(RELEASE_FAILED, renderReleaseFailed);
   }
 
   /** The env templates render with: callbacks rows, clock and time zone. */

@@ -147,6 +147,8 @@ export interface Store {
   stepRunsInStatus(statuses: readonly StepRunStatus[]): StepRun[];
   /** The step runs a Stage asked for, newest first. */
   stepRunsOfStage(stageId: string): StepRun[];
+  /** The Task's runs of `step`, newest first. */
+  stepRunsOfTask(taskId: string, step: string): StepRun[];
 
   /** Takes the lease on `lease.capability` in one transaction; false, inserting nothing, when any lease on it exists (AD-7). */
   acquireLease(lease: CapabilityLease): boolean;

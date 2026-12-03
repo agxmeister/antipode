@@ -151,4 +151,17 @@ describe('shipped Roles (CAP-20)', () => {
       expect(permissions.allow.includes('Bash(git rm:*)') && permissions.allow.includes('Bash(git mv:*)')).toBe(role === 'implementer');
     }
   });
+
+  it('only the Implementer rebases, and only onto origin/main: no interactive or --onto rebase (spec 1-12)', async () => {
+    const resolver = new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: '/nonexistent' });
+    const rebases = ['Bash(git rebase origin/main)', 'Bash(git rebase --continue)', 'Bash(git rebase --abort)', 'Bash(git rebase --skip)'];
+    for (const role of SHIPPED) {
+      const { permissions } = expandPermissions(role, (await resolver.resolve(role)).permissions, VARS);
+      const allowed = permissions.allow.filter((rule) => rule.startsWith('Bash(git rebase'));
+      expect(allowed).toEqual(role === 'implementer' ? rebases : []);
+      if (role === 'implementer') {
+        expect(permissions.deny).toEqual(expect.arrayContaining(['Bash(git rebase -i:*)', 'Bash(git rebase --interactive:*)', 'Bash(git rebase --onto:*)']));
+      }
+    }
+  });
 });

@@ -35,6 +35,8 @@ import { recoverSteps, Steps } from './steps.ts';
 import { reviewCallbacks } from './review.ts';
 import { stuckCallbacks } from './stuck.ts';
 import { TestStep } from './test-step.ts';
+import { Integration, VALIDATOR_ROLE } from './integration.ts';
+import { releaseCallbacks } from './release.ts';
 
 export type StopSignal = 'SIGTERM' | 'SIGINT';
 
@@ -66,6 +68,8 @@ export interface Daemon {
   readonly stages: Stages;
   /** The Coordinator-run `testing` Stage: push, then the Recipe `test` step (AD-13); the `run_test_step` handler. */
   readonly testStep: TestStep;
+  /** The `integrating` Stage, the release and the worktree removal (AD-13); the `integrate`, `run_release` and `remove_worktree` handlers. */
+  readonly integration: Integration;
   /** Drafts from Owner text and the inbox, the Draft card's commands and the Branch effects (CAP-6..9). */
   readonly intake: Intake;
   /** Evidence rows and files (AD-8). */
@@ -139,6 +143,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
   let steps: Steps;
   let stages: Stages;
   let testStep: TestStep;
+  let integration: Integration;
   let intake: Intake;
   let evidenceStore: SqliteEvidenceStore;
   let stepSocket: StepSocket | undefined;
@@ -225,6 +230,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       for (const [command, definition] of draftIntake.callbacks()) telegram.registerCallback(command, definition);
       for (const [command, definition] of stuckCallbacks(coordinator, store)) telegram.registerCallback(command, definition);
       for (const [command, definition] of reviewCallbacks(coordinator)) telegram.registerCallback(command, definition);
+      for (const [command, definition] of releaseCallbacks(coordinator)) telegram.registerCallback(command, definition);
       executor.register('notify', (effect, row) => telegram.notify(effect, row));
       executor.register('back_online', (effect, row) => telegram.backOnline(effect, row));
       executor.register('retire_card', (effect, row) => telegram.retireCard(effect, row));
@@ -247,7 +253,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       policy: () => ({ limits: config.limits, usage: config.usage }),
     });
     // The usage-window launch gate (AD-11), in front of every Stage launch.
-    executor.setGuard(['start_stage'], scheduler.launchGuard);
+    executor.setGuard(['start_stage', 'integrate'], scheduler.launchGuard);
     // Step runners (AD-7, AD-19): the capability map and instance secrets are read per step, so SIGHUP applies.
     const stepsDir = join(paths.data, 'steps');
     const podman = new PodmanRunner({ instance: paths.root, log: logger, ...(options.podman === undefined ? {} : { podman: options.podman }) });
@@ -290,9 +296,16 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     testStep = new TestStep({ store, coordinator, repo: gitRepo, steps, log: logger });
     const tests = testStep;
     executor.register('run_test_step', (effect) => tests.run(effect));
+    integration = new Integration({ store, coordinator, repo: gitRepo, steps, stages, dataDir: paths.data, log: logger });
+    const integrations = integration;
+    stages.setOutputHook(VALIDATOR_ROLE, integrations.validatorHook);
+    executor.register('integrate', (effect) => integrations.integrate(effect));
+    executor.register('run_release', (effect) => integrations.release(effect));
+    executor.register('remove_worktree', (effect) => integrations.removeWorktree(effect));
     executor.register('cancel_stage', (effect) => {
       stages.cancelStage(effect);
       tests.cancel(effect);
+      integrations.cancel(effect);
     });
     // Steps first (AD-18): leased processes and step containers are gone before anything relaunches.
     const stepRecovery = await recoverSteps({
@@ -307,6 +320,8 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     const recovery = await recover({ store, coordinator, executor, clock, log: logger });
     // Attached after recovery so nothing drains until recovery has settled the orphaned launches.
     coordinator.onEffectsCommitted(() => executor.notify());
+    // A release whose effect already ran is never lost nor run twice: its step run decides (spec 1-12).
+    const releasesResumed = await integration.resumeReleases();
     // After recovery: the replayed effects have queued their rows, and the sender resends every unsent one (AD-18).
     await messenger?.start();
     stepSocket = await startStepSocket({ path: join(paths.run, SOCKET_FILE), steps, log: logger });
@@ -319,6 +334,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
         migrations_applied: result.applied,
         ...stepRecovery,
         evidence_files_swept: evidenceSwept,
+        releases_resumed: releasesResumed,
         ...recovery,
       },
       'daemon_started',
@@ -377,6 +393,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     steps,
     stages,
     testStep,
+    integration,
     intake,
     evidenceStore,
     tick: onTick,
@@ -409,6 +426,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
         // Running Stages are stopped and apply nothing; boot recovery fails them `restart` (AD-18).
         await stages.stop();
         await testStep.stop();
+        await integration.stop();
         // Let queued transactions and the drain in flight finish before the database closes; nothing new
         // starts, and pending effects replay at next boot (AD-18).
         await coordinator.idle();

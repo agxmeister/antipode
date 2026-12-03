@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { branchName } from '../../core/domain/contract.ts';
 import { RepoUnreachableError } from '../../core/domain/errors.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
-import { STAGING_PREFIX, type Repo } from '../../core/ports/repo.ts';
+import { STAGING_PREFIX, type RebaseResult, type Repo } from '../../core/ports/repo.ts';
 
 /** The refspec every bare clone fetches with (AD-5); `git clone --bare` alone sets none. */
 export const FETCH_REFSPEC = '+refs/heads/*:refs/remotes/origin/*';
@@ -295,6 +295,58 @@ export class GitRepo implements Repo {
     await this.#git(['--git-dir', dir, 'worktree', 'prune']);
   }
 
+  async isAncestor(name: string, ancestor: string, descendant: string): Promise<boolean> {
+    try {
+      await this.#git(['--git-dir', this.cloneDir(name), 'merge-base', '--is-ancestor', ancestor, descendant]);
+      return true;
+    } catch (error) {
+      if (error instanceof GitError && error.exitCode === 1) return false;
+      throw error;
+    }
+  }
+
+  async rebaseWorktree(name: string, taskNo: number): Promise<RebaseResult> {
+    const path = join(this.worktreesDir(name), String(taskNo));
+    try {
+      await this.#git(['-C', path, ...COMMIT_IDENTITY, 'rebase', '--quiet', MAIN_REF]);
+      return { ok: true };
+    } catch (error) {
+      // Not a stop on a conflict (no rebase in progress): a real failure.
+      if (!(await this.#rebasing(path))) throw error;
+      const conflicts = (await this.#git(['-C', path, 'diff', '--name-only', '--diff-filter=U', '-z']))
+        .split('\0')
+        .filter((each) => each !== '');
+      await this.#git(['-C', path, 'rebase', '--abort']);
+      return { conflicts };
+    }
+  }
+
+  async fastForwardMain(name: string, branch: string): Promise<'ok' | 'moved'> {
+    const dir = this.cloneDir(name);
+    const ref = `refs/heads/${branch}`;
+    await this.fetch(name);
+    if (!(await this.isAncestor(name, MAIN_REF, ref))) return 'moved';
+    try {
+      // No `+`: the remote refuses anything but a fast-forward of `main` (AD-5).
+      await this.#git(['--git-dir', dir, 'push', '--quiet', 'origin', `${ref}:refs/heads/main`]);
+    } catch (error) {
+      await this.fetch(name);
+      if (!(await this.isAncestor(name, MAIN_REF, ref))) return 'moved';
+      throw error;
+    }
+    await this.fetch(name);
+    return 'ok';
+  }
+
+  /** Whether a rebase is stopped in the worktree at `path`. */
+  async #rebasing(path: string): Promise<boolean> {
+    for (const dir of ['rebase-merge', 'rebase-apply']) {
+      const where = (await this.#git(['-C', path, 'rev-parse', '--git-path', dir])).trim();
+      if (existsSync(isAbsolute(where) ? where : join(path, where))) return true;
+    }
+    return false;
+  }
+
   /** Whether `path` is the top of a worktree of the clone `name` (not merely inside some other repo). */
   async #isWorktree(name: string, path: string): Promise<boolean> {
     if (!existsSync(path)) return false;
@@ -309,7 +361,8 @@ export class GitRepo implements Repo {
 
   #git(args: readonly string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      const options = { env: gitEnv(this.#secretsDir), maxBuffer: MAX_BUFFER, encoding: 'utf8' as const, timeout: this.#timeoutMs, killSignal: 'SIGKILL' as const };
+      // No git call waits on an editor (a rebase picking up a commit message).
+      const options = { env: { ...gitEnv(this.#secretsDir), GIT_EDITOR: 'true' }, maxBuffer: MAX_BUFFER, encoding: 'utf8' as const, timeout: this.#timeoutMs, killSignal: 'SIGKILL' as const };
       execFile('git', [...args], options, (error, stdout, stderr) => {
         if (error !== null) {
           reject(new GitError(args, stderr, error.code ?? undefined, error.killed === true && error.signal === 'SIGKILL'));

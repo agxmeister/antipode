@@ -19,7 +19,7 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-/** A temporary local git remote (AD-24): a plain repo that clones and fetches like a hosted one. */
+/** A temporary local git remote (AD-24): a plain repo that clones, fetches and takes pushes like a hosted one. */
 export interface TempRemote {
   /** Absolute path: used as the repo URL as given. */
   dir: string;
@@ -31,6 +31,8 @@ export interface TempRemote {
 export function createTempRemote(defaultBranch = 'main'): TempRemote {
   const dir = mkdtempSync(join(tmpdir(), 'antipod-remote-'));
   git(dir, 'init', '--quiet', '-b', defaultBranch);
+  // `main` is checked out here and still takes pushes: Integration fast-forwards it (AD-13).
+  git(dir, 'config', 'receive.denyCurrentBranch', 'updateInstead');
   let first = true;
   return {
     dir,

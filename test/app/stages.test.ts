@@ -139,7 +139,8 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     const env = { ...call!.env };
     // macOS adds this to every process; it is not inherited from the daemon.
     delete env['__CF_USER_TEXT_ENCODING'];
-    expect(Object.keys(env).sort()).toEqual(['ANTIPOD_HOME', 'ANTIPOD_PRIOR', 'ANTIPOD_STAGE_ID', 'ANTIPOD_TASK', 'HOME', 'LANG', 'PATH', 'TMPDIR']);
+    expect(Object.keys(env).sort()).toEqual(['ANTIPOD_HOME', 'ANTIPOD_PRIOR', 'ANTIPOD_STAGE_ID', 'ANTIPOD_TASK', 'GIT_EDITOR', 'HOME', 'LANG', 'PATH', 'TMPDIR']);
+    expect(env['GIT_EDITOR']).toBe('true');
     expect(Object.values(env).some((value) => value.includes(SECRET))).toBe(false);
     expect(env['ANTIPOD_STAGE_ID']).toBe(stage!.id);
     expect(env['ANTIPOD_HOME']).toBe(home.root);
@@ -534,6 +535,20 @@ describe('Stages launch gating', () => {
   });
 });
 
+describe('the Implementer brief after Integration failed (AD-13)', () => {
+  const base: LoopBrief = { role: 'implementer', title: 'Rest timer', goal: 'g', branch: 'antipod/3-rest-timer', criteria: [], laps: [], parked: [], budget: { used: 2, limit: 5 }, budgetSpent: false, blocked: false };
+  const lap = { implementer: { status: 'done' as const, summary: 'one' }, blocking: [], nonblocking: [] };
+  it('a conflict names the paths and how to rebase; a test failure fences its log tail', () => {
+    const conflict = renderLoopBrief({ ...base, lastLap: { ...lap, integration: { reason: 'conflict', detail: 'app/Timer.kt, app/Set.kt' } } });
+    expect(conflict).toContain('Integration after Accept failed (conflict): app/Timer.kt, app/Set.kt');
+    expect(conflict).toContain('Run `git rebase origin/main`, resolve each stop');
+    expect(conflict).toContain('finish with `git rebase --continue`');
+    const test = renderLoopBrief({ ...base, lastLap: { ...lap, integration: { reason: 'test', detail: 'compiling\nFAILED' } } });
+    expect(test).toContain('Integration after Accept failed (test):\n\n```\ncompiling\nFAILED\n```');
+    expect(test).not.toContain('git rebase origin/main');
+  });
+});
+
 describe('eventForOutput (AD-4 discriminators, Owner decision 2026-11-15)', () => {
   const usage = null;
   it('maps Validator verdicts, Evidence-mode verdicts and Triage decisions to exactly one event', () => {
@@ -552,6 +567,22 @@ describe('eventForOutput (AD-4 discriminators, Owner decision 2026-11-15)', () =
     expect(eventForOutput('triage', 'triage', { decision: 'park', reason: 'r' }, 's', usage)).toEqual({ type: 'parked', stage_id: 's', reason: 'r', usage });
     expect(eventForOutput('triage', 'triage', { decision: 'stuck', reason: 'needs the Owner' }, 's', usage)).toEqual({ type: 'reason_written', stage_id: 's', reason: 'needs the Owner', usage });
     expect(eventForOutput('implementer', 'implementing', { status: 'done', summary: 'x' }, 's', usage)?.type).toBe('implementer_done');
+  });
+
+  it('in integrating, blocking findings are rebase_or_revalidation_failed(validator); pass and nonblocking go to the Integration hook (AD-13)', () => {
+    const findings = [
+      { criterion_id: 'AC1', blocking: true, note: 'timer gone after rebase' },
+      { criterion_id: 'AC2', blocking: false, note: 'label small' },
+    ];
+    expect(eventForOutput('validator', 'integrating', { verdict: 'blocking', findings }, 's', usage)).toEqual({
+      type: 'rebase_or_revalidation_failed',
+      stage_id: 's',
+      reason: 'validator',
+      detail: 'AC1: timer gone after rebase',
+      usage,
+    });
+    expect(eventForOutput('validator', 'integrating', { verdict: 'pass', findings: [] }, 's', usage)).toBeUndefined();
+    expect(eventForOutput('validator', 'integrating', { verdict: 'nonblocking', findings }, 's', usage)).toBeUndefined();
   });
 
   it('Evidence mode needs a shows_criterion verdict for every current-round row; anything less is rejected', () => {

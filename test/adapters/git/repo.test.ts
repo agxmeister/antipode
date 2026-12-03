@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FETCH_REFSPEC, firstErrorLine, GitRepo, gitEnv, remoteUrl } from '../../../src/adapters/git/repo.ts';
 import { RepoUnreachableError } from '../../../src/core/domain/errors.ts';
+import { ORIGIN_MAIN } from '../../../src/core/ports/repo.ts';
 import { createTempRemote, git, validRecipe } from '../../helpers/git.ts';
 
 function setup(): { repo: GitRepo; data: string; secrets: string } {
@@ -260,5 +261,62 @@ describe('GitRepo (temporary local remote, AD-24)', () => {
     await repo.commitInWorktree(worktree, { '.antipod/tasks/3.yaml': 'task: 3\n' }, [{ path: '.antipod/inbox/a.yaml', blob_sha: imported }], 'antipod: contract v1');
     expect(git(worktree, 'show', '--name-only', '--format=', 'HEAD')).toBe('.antipod/tasks/3.yaml');
     expect(git(worktree, 'show', 'HEAD:.antipod/inbox/a.yaml')).toBe('goal: newer');
+  });
+
+  describe('Integration: rebase and fast-forward (AD-5, AD-13)', () => {
+    async function branchOnMain(): Promise<{ remote: ReturnType<typeof createTempRemote>; repo: GitRepo; worktree: string; base: string }> {
+      const remote = createTempRemote();
+      const base = remote.commit({ 'antipod.yaml': validRecipe(), 'shared.txt': 'one\ntwo\nthree\n' });
+      const { repo } = setup();
+      await repo.ensureClone(remote.dir, 'p');
+      const worktree = await repo.addTaskWorktree('p', 4, 'timer', base);
+      await repo.commitInWorktree(worktree, { 'timer.txt': 'timer\n' }, [], 'add the timer');
+      return { remote, repo, worktree, base };
+    }
+
+    it('isAncestor tells whether origin/main is already under the Branch', async () => {
+      const { remote, repo } = await branchOnMain();
+      expect(await repo.isAncestor('p', ORIGIN_MAIN, 'refs/heads/antipod/4-timer')).toBe(true);
+      remote.commit({ 'other.txt': 'x' });
+      await repo.fetch('p');
+      expect(await repo.isAncestor('p', ORIGIN_MAIN, 'refs/heads/antipod/4-timer')).toBe(false);
+      expect(await repo.isAncestor('p', 'refs/heads/antipod/4-timer', ORIGIN_MAIN)).toBe(false);
+    });
+
+    it('rebases the worktree on origin/main cleanly, keeping history linear', async () => {
+      const { remote, repo, worktree } = await branchOnMain();
+      const moved = remote.commit({ 'other.txt': 'x' });
+      await repo.fetch('p');
+      expect(await repo.rebaseWorktree('p', 4)).toEqual({ ok: true });
+      expect(git(worktree, 'rev-parse', 'HEAD~1')).toBe(moved);
+      expect(git(worktree, 'log', '-1', '--format=%s')).toBe('add the timer');
+      expect(git(worktree, 'rev-list', '--merges', '--count', 'HEAD')).toBe('0');
+    });
+
+    it('a conflict lists the conflicted paths and aborts, leaving the Branch as it was', async () => {
+      const { remote, repo, worktree } = await branchOnMain();
+      await repo.commitInWorktree(worktree, { 'shared.txt': 'one\nTWO on the Branch\nthree\n' }, [], 'edit shared');
+      const head = git(worktree, 'rev-parse', 'HEAD');
+      remote.commit({ 'shared.txt': 'one\nTWO on main\nthree\n' });
+      await repo.fetch('p');
+      expect(await repo.rebaseWorktree('p', 4)).toEqual({ conflicts: ['shared.txt'] });
+      expect(git(worktree, 'rev-parse', 'HEAD')).toBe(head);
+      expect(git(worktree, 'status', '--porcelain')).toBe('');
+      expect(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('antipod/4-timer');
+    });
+
+    it('fast-forwards the remote main to the Branch and pushes it, never forced; main_moved when another merge landed', async () => {
+      const { remote, repo, worktree } = await branchOnMain();
+      expect(await repo.fastForwardMain('p', 'antipod/4-timer')).toBe('ok');
+      const head = git(worktree, 'rev-parse', 'HEAD');
+      expect(git(remote.dir, 'rev-parse', 'main')).toBe(head);
+      expect(await repo.mainSha('p')).toBe(head);
+
+      // Another merge moved main: no push, main keeps it (AD-5).
+      await repo.commitInWorktree(worktree, { 'timer.txt': 'timer 2\n' }, [], 'second');
+      const other = remote.commit({ 'other.txt': 'x' });
+      expect(await repo.fastForwardMain('p', 'antipod/4-timer')).toBe('moved');
+      expect(git(remote.dir, 'rev-parse', 'main')).toBe(other);
+    });
   });
 });

@@ -91,6 +91,14 @@ export interface LastLap {
   evidenceRejected?: ValidatorOutput;
   /** The Owner's Correction note that sent the Task back from its latest Review, until the next Review (AD-4). */
   correction?: string;
+  /** Integration after Accept failed and sent the lap back (AD-13): why, and what the Implementer needs. */
+  integration?: IntegrationFailureNote;
+}
+
+/** A `rebase_or_revalidation_failed` as the next Implementer brief reads it. */
+export interface IntegrationFailureNote {
+  reason: string;
+  detail: string;
 }
 
 /** The `evidence_missing` reason when ingest gave none. */
@@ -123,6 +131,8 @@ export function lastLapOf(stages: readonly Stage[], current?: string, events: re
   const lap: LastLap = { implementer, blocking: [], nonblocking: [] };
   const correction = correctionOf(events);
   if (correction !== undefined) lap.correction = correction;
+  const integration = integrationFailureOf(events);
+  if (integration !== undefined) lap.integration = integration;
   let evidenced = false;
   for (const stage of done.slice(start + 1)) {
     if (stage.role === 'evidence-producer') {
@@ -166,6 +176,44 @@ export function correctionOf(events: readonly StageEventRow[]): string | undefin
     }
   }
   return undefined;
+}
+
+/**
+ * The `rebase_or_revalidation_failed` that sent the Task back from Integration, while no Implementer has
+ * reported on it yet: the newest applied one, unless an `implementer_done` or `implementer_blocked` came after.
+ */
+export function integrationFailureOf(events: readonly StageEventRow[]): IntegrationFailureNote | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const row = events[i]!;
+    if (row.status !== 'applied') continue;
+    if (row.event_type === 'implementer_done' || row.event_type === 'implementer_blocked') return undefined;
+    if (row.event_type === 'rebase_or_revalidation_failed') {
+      const payload = JSON.parse(row.payload) as { reason?: unknown; detail?: unknown };
+      return { reason: typeof payload.reason === 'string' ? payload.reason : 'unknown', detail: typeof payload.detail === 'string' ? payload.detail : '' };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether Integration after Accept sent the Task back since the Review before round `round`: an applied
+ * `rebase_or_revalidation_failed` between the Review that opened round `round - 1` and the one that opened
+ * round `round` (each opened by `evidence_verified`, AD-16). The Review card then says so (EXPERIENCE).
+ */
+export function reworkedAfterAccept(events: readonly StageEventRow[], round: number): boolean {
+  let reviews = 0;
+  let found = false;
+  for (const row of events) {
+    if (row.status !== 'applied') continue;
+    if (row.event_type === 'evidence_verified') {
+      reviews += 1;
+      if (reviews >= round) return found;
+      found = false;
+    } else if (row.event_type === 'rebase_or_revalidation_failed' && reviews === round - 1) {
+      found = true;
+    }
+  }
+  return found;
 }
 
 /**

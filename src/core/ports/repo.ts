@@ -42,7 +42,25 @@ export interface Repo {
   pushBranch(name: string, branch: string): Promise<void>;
   /** Removes the Task worktree (its untracked files with it); the Branch is kept. */
   removeTaskWorktree(name: string, taskNo: number): Promise<void>;
+  /** Whether commit-ish `ancestor` is an ancestor of (or equal to) `descendant` in the clone `name`. */
+  isAncestor(name: string, ancestor: string, descendant: string): Promise<boolean>;
+  /**
+   * Rebases the Task worktree's Branch on `origin/main` (AD-13). On a conflict it collects the conflicted
+   * paths, then runs `git rebase --abort`, which leaves the Branch as it was.
+   */
+  rebaseWorktree(name: string, taskNo: number): Promise<RebaseResult>;
+  /**
+   * Fast-forwards the remote `main` to Branch `branch` by a push through the bare clone, never forced (AD-5).
+   * `moved` when `main` is no longer an ancestor of the Branch (another merge landed first).
+   */
+  fastForwardMain(name: string, branch: string): Promise<'ok' | 'moved'>;
 }
+
+/** How a rebase on `origin/main` ended: clean, or aborted on these conflicted paths. */
+export type RebaseResult = { ok: true } | { conflicts: string[] };
+
+/** The remote-tracking ref of `main` in every bare clone (AD-5). */
+export const ORIGIN_MAIN = 'refs/remotes/origin/main';
 
 /** Prefix of staging clone names; a crashed registration's leftover is removed at the next one. */
 export const STAGING_PREFIX = '.incoming-';

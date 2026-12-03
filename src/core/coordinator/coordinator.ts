@@ -289,6 +289,16 @@ export class Coordinator {
     return this.applyEvent(taskId, { type: 'correction', note });
   }
 
+  /** `Retry release` on the Release-failed notice: `retry_release` back to `merged`, which runs the release again (AD-13). */
+  retryRelease(taskId: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'retry_release' });
+  }
+
+  /** `Leave it` on the Release-failed notice: `leave_it` to `released`; `main` stays merged, nothing is released (AD-13). */
+  leaveIt(taskId: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'leave_it' });
+  }
+
   /**
    * Re-renders a Task's card without an event (a button that only changes the keyboard, such as
    * `Cancel Task` asking for confirmation): queues one `notify` of `noticeKind` with `payload` while the

@@ -1,9 +1,10 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STUCK_FOOTER } from '../../src/adapters/telegram/cards/stuck-card.ts';
-import { bootDaemon, type Daemon } from '../../src/app/daemon.ts';
+import { bootDaemon, type BootOptions, type Daemon } from '../../src/app/daemon.ts';
 import { STUCK_TOAST } from '../../src/app/stuck.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import type { StepResult, StepRunner, StepSpec } from '../../src/core/ports/step-runner.ts';
@@ -71,14 +72,39 @@ steps:
  */
 type EvidenceScript = Record<string, Buffer | string> | ((out: string, run: number) => void);
 
-function scriptedRunner(results: Array<StepResult & { log?: string }>, evidence: EvidenceScript = {}): { runner: StepRunner; specs: StepSpec[] } {
+/** The `cmd` of the fake `release` step. */
+const RELEASE_CMD = 'do-release';
+/**
+ * One run of the fake `release` step: its result and log, the `release.txt` it writes into `ANTIPOD_OUT`,
+ * or `hang` to run until its signal aborts.
+ */
+type ReleaseRun = (StepResult & { log?: string; label?: string }) | { hang: true };
+
+function scriptedRunner(
+  results: Array<StepResult & { log?: string }>,
+  evidence: EvidenceScript = {},
+  releases: ReleaseRun[] = [{ outcome: 'exited', exit_code: 0 }],
+): { runner: StepRunner; specs: StepSpec[]; releaseSpecs: StepSpec[] } {
   const specs: StepSpec[] = [];
+  const releaseSpecs: StepSpec[] = [];
   let evidenceRuns = 0;
   return {
     specs,
+    releaseSpecs,
     runner: {
       refusal: () => undefined,
-      run: async (spec) => {
+      run: async (spec, signal) => {
+        if (spec.cmd === RELEASE_CMD) {
+          const release = releases[Math.min(releaseSpecs.length, releases.length - 1)]!;
+          releaseSpecs.push(spec);
+          if ('hang' in release) {
+            return new Promise((resolve) => signal?.addEventListener('abort', () => resolve({ outcome: 'timeout', exit_code: null })));
+          }
+          mkdirSync(dirname(spec.logPath), { recursive: true });
+          appendFileSync(spec.logPath, release.log ?? 'released\n');
+          if (release.label !== undefined) writeFileSync(join(spec.env['ANTIPOD_OUT']!, 'release.txt'), release.label);
+          return { outcome: release.outcome, exit_code: release.exit_code };
+        }
         if (spec.cmd === EVIDENCE_CMD) {
           evidenceRuns += 1;
           if (typeof evidence === 'function') {
@@ -115,6 +141,10 @@ ${budget === undefined ? '' : `iteration_budget: ${budget}\n`}`;
 
 interface Harness {
   daemon: Daemon;
+  /** How the daemon was booted: a restart boots again with these. */
+  boot: BootOptions;
+  /** The fake `release` step's runs so far. */
+  releaseSpecs: StepSpec[];
   clock: FakeClock;
   tg: FakeTelegram;
   remote: TempRemote;
@@ -139,7 +169,7 @@ let updateId = 0;
 
 async function harness(
   runs: FakeRun[],
-  options: { budget?: number; tests?: Array<StepResult & { log?: string }>; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript } = {},
+  options: { budget?: number; tests?: Array<StepResult & { log?: string }>; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript; releases?: ReleaseRun[] } = {},
 ): Promise<Harness> {
   const home = createTempHome({ owner: { telegram_user_id: OWNER_ID } });
   const fake = fakeClaudeDir(home.root);
@@ -149,16 +179,17 @@ async function harness(
   const tg = fakeTelegram();
   tg.respond('getChat', (payload) => ({ id: payload['chat_id'], type: 'supergroup', title: 'Antipode · Training' }));
   tg.respond('getMe', () => ({ id: 1, is_bot: true, first_name: 'Antipode', username: 'antipode_bot', can_read_all_group_messages: true }));
-  const { runner, specs } = scriptedRunner(options.tests ?? [{ outcome: 'exited', exit_code: 0 }], options.evidence);
+  const { runner, specs, releaseSpecs } = scriptedRunner(options.tests ?? [{ outcome: 'exited', exit_code: 0 }], options.evidence, options.releases);
   const clock = fakeClock();
-  const daemon = await bootDaemon({
+  const boot: BootOptions = {
     env: { ...home.env, PATH: pathWithFakeClaude() },
     clock,
     telegramApi: tg.api,
     timeZone: 'UTC',
     stageKillGraceMs: 300,
     containerRunner: options.runner ?? runner,
-  });
+  };
+  const daemon = await bootDaemon(boot);
   running.push(daemon);
   const registered = await daemon.registration.register({ repo: remote.dir, chatId: CHAT_ID });
   if (!registered.ok) throw new Error(registered.reason);
@@ -172,6 +203,8 @@ async function harness(
   const sends = () => daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'stuck_card' && row.payload.method === 'sendMessage');
   const h: Harness = {
     daemon,
+    boot,
+    releaseSpecs,
     clock,
     tg,
     remote,
@@ -807,3 +840,232 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
 function byAc<T extends { criterion_id: string }>(rows: readonly T[]): T[] {
   return [...rows].sort((a, b) => a.criterion_id.localeCompare(b.criterion_id));
 }
+
+/** A Recipe with a `test`, an `evidence` and a `release` step, all played by the scripted Runner. */
+const RELEASE_RECIPE = `${EVIDENCE_RECIPE}  release:  { runner: container, image: busybox, cmd: ${RELEASE_CMD}, timeout: 1m }
+`;
+/** The Validator of the `integrating` Stage, in Code mode. */
+const REVALIDATE = verdict('pass');
+
+describe('Integration and Release (CAP-29, CAP-30; AD-5, AD-13)', () => {
+  function sentOf(h: Harness, kind: string): OutboxRow[] {
+    return h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === kind && row.payload.method === 'sendMessage' && row.status === 'sent');
+  }
+  /** The newest sent text of the message `send` became. */
+  function latestText(h: Harness, send: OutboxRow): string {
+    let text = '';
+    for (const row of h.daemon.store.rendersOfMessage(CHAT_ID, send.sent_message_id!)) {
+      if (row.status === 'sent' && typeof row.payload.params['text'] === 'string') text = row.payload.params['text'];
+    }
+    return text;
+  }
+  function latestButtons(h: Harness, send: OutboxRow): Array<{ text: string; callback_data: string }> {
+    let markup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } | undefined;
+    for (const row of h.daemon.store.rendersOfMessage(CHAT_ID, send.sent_message_id!)) {
+      if (row.status === 'sent' && row.payload.params['reply_markup'] !== undefined) markup = row.payload.params['reply_markup'] as typeof markup;
+    }
+    return markup?.inline_keyboard.flat() ?? [];
+  }
+  function card(h: Harness, round = 1): OutboxRow {
+    const send = sentOf(h, 'review_card').find((row) => row.round === round);
+    if (send === undefined) throw new Error(`no Review card of round ${round}`);
+    return send;
+  }
+  const branchOf = (h: Harness) => `antipod/${h.task.task_no}-rest-timer`;
+  /** Review delivered: Accept, and let the 10 s undo window pass. */
+  async function acceptAndExpire(h: Harness, round = 1): Promise<void> {
+    await vi.waitFor(() => expect(sentOf(h, 'review_card').filter((row) => row.round === round)).toHaveLength(1), { timeout: 20_000 });
+    expect((await h.daemon.coordinator.accept(h.task.id)).applied).toBe(true);
+    h.clock.advance(10_001);
+    await h.daemon.tick();
+  }
+  function tapNotice(h: Harness, text: string): void {
+    const notice = sentOf(h, 'release_failed').at(-1)!;
+    const button = latestButtons(h, notice).find((b) => b.text === text);
+    if (button === undefined) throw new Error(`no button ${text}`);
+    updateId += 1;
+    h.tg.pushUpdates(tapUpdate(updateId, button.callback_data, { messageId: notice.sent_message_id! }));
+  }
+
+  it('clean merge: remote main is the Branch head, the Task is released, the worktree gone; the card edit and one silent reply (AC 1)', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES, releases: [{ outcome: 'exited', exit_code: 0, label: 'internal build 0.4.2\nmore\n' }] });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    const branchHead = git(h.remote.dir, 'rev-parse', `refs/heads/${branchOf(h)}`);
+    expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(branchHead);
+    expect(git(h.remote.dir, 'rev-list', '--merges', '--count', 'main')).toBe('0');
+    expect(appliedTypes(h)).toEqual(expect.arrayContaining(['undo_expired', 'stage_started', 'merged', 'release_done']));
+    // The Validator ran in Code mode on the integrating Stage; the test step ran again after the (skipped) rebase.
+    const integrating = h.daemon.store.stagesOfTask(h.task.id, 'validator').at(-1)!;
+    expect(integrating).toMatchObject({ status: 'succeeded' });
+    expect(h.briefs()[4]).toContain('### What to judge');
+    expect(h.specs).toHaveLength(2);
+    expect(h.releaseSpecs).toHaveLength(1);
+    await vi.waitFor(() => expect(existsSync(h.worktree)).toBe(false));
+    // The Branch is kept.
+    expect(git(join(h.daemon.paths.data, 'repos', 'training.git'), 'rev-parse', `refs/heads/${branchOf(h)}`)).toBe(branchHead);
+
+    const send = card(h);
+    await vi.waitFor(() => expect(latestText(h, send)).toMatch(/\n\n📦 Released internal build 0\.4\.2$/));
+    expect(latestText(h, send)).not.toContain(ACCEPTED_LINE);
+    await vi.waitFor(() => expect(sentOf(h, 'released')).toHaveLength(1));
+    const replies = h.tg.effective().filter((call) => call.method === 'sendMessage' && String(call.payload['text']).startsWith('📦'));
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.payload).toMatchObject({ text: '📦 Released as internal build 0.4.2.', disable_notification: true, reply_parameters: { message_id: send.sent_message_id } });
+    const edits = h.tg.effective().filter((call) => call.method === 'editMessageText' && call.payload['message_id'] === send.sent_message_id);
+    expect(String(edits.at(-1)!.payload['text'])).toContain('📦 Released internal build 0.4.2');
+  });
+
+  it('no release step: released, card and reply read ✅ Merged · no release step', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    expect(appliedTypes(h)).toContain('no_release_step');
+    expect(h.releaseSpecs).toHaveLength(0);
+    await vi.waitFor(() => expect(sentOf(h, 'released')).toHaveLength(1));
+    expect(sentOf(h, 'released')[0]!.payload.params['text']).toBe('✅ Merged · no release step');
+    await vi.waitFor(() => expect(latestText(h, card(h))).toMatch(/\n\n✅ Merged · no release step$/));
+  });
+
+  it('conflict: back to implementing with a budget unit, the conflict and the rebase steps in the brief; the next card says Re-review', async () => {
+    const h = await harness([...ROUND, done('rebased on main'), verdict('pass'), produce(), verify(), HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES });
+    const n = h.task.task_no!;
+    await h.start();
+    await vi.waitFor(() => expect(sentOf(h, 'review_card')).toHaveLength(1), { timeout: 20_000 });
+    // main adds the same file the Branch adds: an add/add conflict.
+    const mainBefore = h.remote.commit({ [`.antipod/tasks/${n}.yaml`]: 'something else\n' });
+    const branchBefore = git(h.worktree, 'rev-parse', 'HEAD');
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(appliedTypes(h)).toContain('rebase_or_revalidation_failed'), { timeout: 20_000 });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ budget_used: 2 });
+    // The abort left the Branch as it was; main is untouched.
+    expect(git(h.worktree, 'rev-parse', 'HEAD')).toBe(branchBefore);
+    expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(mainBefore);
+    await vi.waitFor(() => expect(h.briefs().length).toBeGreaterThanOrEqual(5));
+    const brief = h.briefs()[4]!;
+    expect(brief).toContain(`Integration after Accept failed (conflict): .antipod/tasks/${n}.yaml`);
+    expect(brief).toContain('Run `git rebase origin/main`, resolve each stop');
+    expect(brief).toContain('`git rebase --continue`');
+
+    // The next Review carries the Re-review line under the title.
+    await vi.waitFor(() => expect(sentOf(h, 'review_card')).toHaveLength(2), { timeout: 20_000 });
+    const text = String(card(h, 2).payload.params['text']);
+    expect(text.split('\n').slice(0, 2)).toEqual([`<b>#${n} · Rest timer</b>`, 'Re-review: rebase needed changes after your Accept.']);
+    expect(String(card(h, 1).payload.params['text'])).not.toContain('Re-review');
+  });
+
+  it('revalidation fails: the test after the rebase exits 1; back to implementing with the log tail in the brief', async () => {
+    const h = await harness([...ROUND, HOLD], {
+      recipe: RELEASE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      tests: [{ outcome: 'exited', exit_code: 0 }, { outcome: 'exited', exit_code: 1, log: 'FAILED TimerTest > afterRebase\n' }],
+    });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('implementing'), { timeout: 20_000 });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ budget_used: 2 });
+    const failed = h.daemon.store.stageEventsOfTask(h.task.id).find((row) => row.event_type === 'rebase_or_revalidation_failed')!;
+    expect(JSON.parse(failed.payload)).toMatchObject({ reason: 'test', detail: expect.stringContaining('FAILED TimerTest > afterRebase') });
+    await vi.waitFor(() => expect(h.briefs().length).toBeGreaterThanOrEqual(5));
+    expect(h.briefs()[4]).toContain('Integration after Accept failed (test)');
+    expect(h.briefs()[4]).toContain('FAILED TimerTest > afterRebase');
+    expect(git(h.remote.dir, 'rev-list', '--count', 'main')).toBe('1');
+  });
+
+  it('main moved after the rebase: stage_failed(main_moved), the integration re-runs with no budget unit and merges on top', async () => {
+    const slowPass: FakeRun = { ...REVALIDATE, sleepMs: 1500 };
+    const h = await harness([...ROUND, slowPass, REVALIDATE, HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES });
+    await h.start();
+    await acceptAndExpire(h);
+    // While the first revalidation runs, another merge lands on main.
+    await vi.waitFor(() => expect(fakeCalls(h.fake)).toHaveLength(5), { timeout: 20_000 });
+    const other = h.remote.commit({ 'other.txt': 'merged by #13\n' });
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    const validators = h.daemon.store.stagesOfTask(h.task.id, 'validator');
+    expect(validators.at(-2)).toMatchObject({ status: 'failed', reason: 'main_moved' });
+    expect(validators.at(-1)).toMatchObject({ status: 'succeeded', attempt: 2 });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ budget_used: 1 });
+    // Rebased on the other merge, then fast-forwarded: linear, no merge commit.
+    expect(git(h.remote.dir, 'rev-parse', 'main~1')).toBe(other);
+    expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(git(h.remote.dir, 'rev-parse', `refs/heads/${branchOf(h)}`));
+    expect(git(h.remote.dir, 'rev-list', '--merges', '--count', 'main')).toBe('0');
+  });
+
+  it('release fails: release_failed with a loud notice and buttons, main kept; Retry release runs it again and releases', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], {
+      recipe: RELEASE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      releases: [{ outcome: 'exited', exit_code: 2, log: 'uploading\nupload refused\n' }, { outcome: 'exited', exit_code: 0 }],
+    });
+    const n = h.task.task_no!;
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('release_failed'), { timeout: 20_000 });
+    const head = git(h.remote.dir, 'rev-parse', 'main');
+    expect(head).toBe(git(h.remote.dir, 'rev-parse', `refs/heads/${branchOf(h)}`));
+    await vi.waitFor(() => expect(sentOf(h, 'release_failed')).toHaveLength(1));
+    const notice = sentOf(h, 'release_failed')[0]!;
+    expect(notice.payload.params['text']).toBe(`❌ #${n} merged · release failed: exit 2: upload refused. Main not rolled back.`);
+    expect(latestButtons(h, notice).map((b) => b.text)).toEqual(['Retry release', 'Leave it']);
+    const call = h.tg.effective().find((c) => c.method === 'sendMessage' && String(c.payload['text']).startsWith('❌'))!;
+    expect(call.payload['disable_notification']).toBe(false);
+    await vi.waitFor(() => expect(latestText(h, card(h))).toMatch(/\n\n❌ Merged · release failed$/));
+
+    tapNotice(h, 'Retry release');
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    expect(appliedTypes(h)).toEqual(expect.arrayContaining(['release_failed', 'retry_release', 'release_done']));
+    expect(h.releaseSpecs).toHaveLength(2);
+    expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(head);
+    await vi.waitFor(() => expect(latestText(h, notice)).toBe('⏳ Retrying release'));
+    expect(latestButtons(h, notice)).toEqual([]);
+    await vi.waitFor(() => expect(latestText(h, card(h))).toMatch(/\n\n📦 Released$/));
+    await vi.waitFor(() => expect(sentOf(h, 'released').map((row) => row.payload.params['text'])).toEqual(['📦 Released.']));
+  });
+
+  it('Leave it: released, the notice reads Left unreleased, the card ✅ Merged · not released, no reply; a stale tap names the state', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES, releases: [{ outcome: 'exited', exit_code: 2 }] });
+    const n = h.task.task_no!;
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(sentOf(h, 'release_failed')).toHaveLength(1), { timeout: 20_000 });
+    const notice = sentOf(h, 'release_failed')[0]!;
+    const retry = latestButtons(h, notice).find((b) => b.text === 'Retry release')!.callback_data;
+    tapNotice(h, 'Leave it');
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    await vi.waitFor(() => expect(latestText(h, notice)).toBe('Left unreleased'));
+    await vi.waitFor(() => expect(latestText(h, card(h))).toMatch(/\n\n✅ Merged · not released$/));
+    await vi.waitFor(() => expect(existsSync(h.worktree)).toBe(false));
+    expect(sentOf(h, 'released')).toEqual([]);
+    expect(h.releaseSpecs).toHaveLength(1);
+    // An old button acts no more (EXPERIENCE Stale button).
+    updateId += 1;
+    h.tg.pushUpdates(tapUpdate(updateId, retry, { messageId: notice.sent_message_id! }));
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(`#${n} is released now.`));
+    expect(h.stateOf()).toBe('released');
+  });
+
+  it('restart mid-release: the release is reported interrupted by restart and never run twice', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES, releases: [{ hang: true }, { outcome: 'exited', exit_code: 0 }] });
+    const n = h.task.task_no!;
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.releaseSpecs).toHaveLength(1), { timeout: 20_000 });
+    expect(h.stateOf()).toBe('merged');
+    // The daemon dies mid-release: its step run is left `running`, as a kill leaves it.
+    await h.daemon.stop('test');
+    running.splice(running.indexOf(h.daemon), 1);
+    const db = new Database(join(h.daemon.paths.data, 'antipod.db'));
+    db.prepare("UPDATE step_runs SET status = 'running', reason = NULL, ended_at = NULL WHERE step = 'release'").run();
+    db.close();
+    h.daemon = await bootDaemon(h.boot);
+    running.push(h.daemon);
+    await vi.waitFor(() => expect(h.daemon.store.getTask(h.task.id)?.state).toBe('release_failed'), { timeout: 20_000 });
+    const failed = h.daemon.store.stageEventsOfTask(h.task.id).filter((row) => row.event_type === 'release_failed');
+    expect(failed.map((row) => JSON.parse(row.payload))).toEqual([{ type: 'release_failed', reason: 'interrupted by restart' }]);
+    expect(h.releaseSpecs).toHaveLength(1);
+    expect(h.daemon.store.stepRunsOfTask(h.task.id, 'release')).toMatchObject([{ status: 'failed', reason: 'restart' }]);
+    await vi.waitFor(() => expect(sentOf(h, 'release_failed').map((row) => row.payload.params['text'])).toEqual([`❌ #${n} merged · release failed: interrupted by restart. Main not rolled back.`]));
+  });
+});

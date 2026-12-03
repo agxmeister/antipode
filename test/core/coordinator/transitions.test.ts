@@ -5,6 +5,8 @@ import {
   BUDGET_SPENT_REASON,
   DRAFT_CARD,
   INTAKE_FAILED,
+  RELEASE_FAILED,
+  RELEASED,
   REVIEW,
   REVIEW_CARD,
   STAGE_ROLES,
@@ -93,6 +95,10 @@ function sample(type: EventType, stageId?: string): Event {
       return { type, note: 'make the timer bigger' };
     case 'stage_retries_exhausted':
       return { type };
+    case 'rebase_or_revalidation_failed':
+      return { type, stage_id: stageId ?? CURRENT, reason: 'conflict', detail: 'app/Timer.kt' };
+    case 'release_failed':
+      return { type, reason: 'exit 2: upload refused' };
     default:
       if (!STAGE_EVENT_TYPES.includes(type) || (OPTIONAL_STAGE.includes(type) && stageId === undefined)) return { type } as Event;
       return { type, stage_id: stageId ?? CURRENT } as Event;
@@ -236,7 +242,8 @@ describe('entering a Stage state', () => {
     expect(from).toBeDefined();
     const [fromState, row] = from as [TaskState, Partial<Record<EventType, TaskState>>];
     const type = (Object.keys(row) as EventType[]).find((t) => row[t] === state) as EventType;
-    const outcome = applied(transition(task(fromState), stage(fromState), sample(type), ctx()));
+    const closed = type === 'undo_expired' ? { undo_expires_at: new Date(NOW.getTime() - 1).toISOString() } : {};
+    const outcome = applied(transition(task(fromState, closed), stage(fromState), sample(type), ctx()));
     expect(outcome.startStage?.role).toBe(STAGE_ROLES[state]);
   });
 });
@@ -540,7 +547,9 @@ describe('undo windows (AD-3)', () => {
     const feature = applied(transition(task('accept_pending', { current_stage_id: null, undo_expires_at: closed }), undefined, sample('undo_expired'), ctx()));
     const settled = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'settled', round: 0 } };
     expect(feature.next).toBe('integrating');
-    expect(feature.effects).toEqual([settled, { kind: 'integrate', task_id: 'task-1' }]);
+    // Integration is a Stage of the Validator's Role; its effect rebases and tests before launching it (AD-13).
+    expect(feature.startStage).toEqual({ id: 'new-1', role: 'validator', attempt: 1 });
+    expect(feature.effects).toEqual([settled, { kind: 'integrate', stage_id: 'new-1', task_id: 'task-1', attempt: 1 }]);
 
     const bootstrap = applied(transition(task('accept_pending', { current_stage_id: null, kind: 'bootstrap', undo_expires_at: closed }), undefined, sample('undo_expired'), ctx()));
     expect(bootstrap.next).toBe('released');
@@ -590,9 +599,59 @@ describe('other columns', () => {
     expect(again.patch.task_no).toBe(4);
   });
 
-  it('merged schedules run_release; retry_release schedules it again', () => {
-    expect(applied(transition(task('integrating', { current_stage_id: null }), undefined, sample('merged'), ctx())).effects).toEqual([{ kind: 'run_release', task_id: 'task-1' }]);
-    expect(applied(transition(task('release_failed', { current_stage_id: null }), undefined, sample('retry_release'), ctx())).effects).toEqual([{ kind: 'run_release', task_id: 'task-1' }]);
+  it('merged ends the integrating Stage and schedules run_release; retry_release edits the notice and schedules it again', () => {
+    const merged = applied(transition(task('integrating'), stage('integrating'), sample('merged'), ctx()));
+    expect(merged.stageUpdate).toEqual({ status: 'succeeded', reason: null });
+    expect(merged.effects).toEqual([{ kind: 'run_release', task_id: 'task-1' }]);
+    expect(applied(transition(task('release_failed', { current_stage_id: null }), undefined, sample('retry_release'), ctx())).effects).toEqual([
+      { kind: 'notify', notice_kind: RELEASE_FAILED, task_id: 'task-1', payload: { mode: 'retrying' } },
+      { kind: 'run_release', task_id: 'task-1' },
+    ]);
+  });
+
+  it('a failed integrating attempt (main_moved) re-runs the whole integration with no budget unit (AD-13)', () => {
+    const retry = applied(transition(task('integrating', { budget_used: 2 }), stage('integrating'), { type: 'stage_failed', stage_id: CURRENT, reason: 'main_moved' }, ctx()));
+    expect(retry.next).toBe('integrating');
+    expect(retry.patch.budget_used).toBeUndefined();
+    expect(retry.stageUpdate).toMatchObject({ status: 'failed', reason: 'main_moved' });
+    expect(retry.effects).toEqual([{ kind: 'integrate', stage_id: 'new-1', task_id: 'task-1', attempt: 2 }]);
+    const exhausted = applied(transition(task('integrating'), stage('integrating', { attempt: 3 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'main_moved' }, ctx()));
+    expect(exhausted.derived).toEqual([{ type: 'stage_retries_exhausted', reason: 'validator Stage failed 3 times; last failure: main_moved' }]);
+  });
+
+  it('rebase_or_revalidation_failed ends the integrating Stage and re-enters implementing with one budget unit', () => {
+    const outcome = applied(transition(task('integrating', { budget_used: 2 }), stage('integrating', { status: 'starting' }), sample('rebase_or_revalidation_failed'), ctx()));
+    expect(outcome.next).toBe('implementing');
+    expect(outcome.stageUpdate).toEqual({ status: 'succeeded', reason: null });
+    expect(outcome.patch.budget_used).toBe(3);
+    expect(outcome.effects.map((effect) => effect.kind)).toEqual(['commit_contract', 'start_stage']);
+  });
+
+  it('released from merged edits the Review card, replies silently and removes the worktree (EXPERIENCE Review card)', () => {
+    const base = task('merged', { current_stage_id: null, review_round: 2 });
+    const card = (mode: string, extra: Record<string, unknown> = {}) => ({ kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode, round: 2, ...extra } });
+    const remove = { kind: 'remove_worktree', task_id: 'task-1' };
+    expect(applied(transition(base, undefined, { type: 'release_done', label: '0.4.2' }, ctx())).effects).toEqual([
+      card('released', { label: '0.4.2' }),
+      { kind: 'notify', notice_kind: RELEASED, task_id: 'task-1', payload: { label: '0.4.2' } },
+      remove,
+    ]);
+    expect(applied(transition(base, undefined, { type: 'release_done' }, ctx())).effects).toEqual([
+      card('released'),
+      { kind: 'notify', notice_kind: RELEASED, task_id: 'task-1', payload: {} },
+      remove,
+    ]);
+    expect(applied(transition(base, undefined, sample('no_release_step'), ctx())).effects).toEqual([
+      card('merged'),
+      { kind: 'notify', notice_kind: RELEASED, task_id: 'task-1', payload: { no_release_step: true } },
+      remove,
+    ]);
+    const failed = applied(transition(base, undefined, sample('release_failed'), ctx()));
+    expect(failed.next).toBe('release_failed');
+    expect(failed.effects).toEqual([card('release_failed'), { kind: 'notify', notice_kind: RELEASE_FAILED, task_id: 'task-1', payload: { reason: 'exit 2: upload refused' } }]);
+    const left = applied(transition(task('release_failed', { current_stage_id: null, review_round: 2 }), undefined, sample('leave_it'), ctx()));
+    expect(left.next).toBe('released');
+    expect(left.effects).toEqual([card('left'), { kind: 'notify', notice_kind: RELEASE_FAILED, task_id: 'task-1', payload: { mode: 'left' } }, remove]);
   });
 
   it('deps_unsatisfiable and reason_written write stuck_reason; leaving stuck clears it', () => {

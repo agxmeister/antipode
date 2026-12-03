@@ -14,7 +14,11 @@
       "Bash(git add:*)",
       "Bash(git commit:*)",
       "Bash(git rm:*)",
-      "Bash(git mv:*)"
+      "Bash(git mv:*)",
+      "Bash(git rebase origin/main)",
+      "Bash(git rebase --continue)",
+      "Bash(git rebase --abort)",
+      "Bash(git rebase --skip)"
     ],
     "deny": [
       "Read(/{{ANTIPOD_HOME}}/config.yaml)",
@@ -62,6 +66,9 @@
       "Bash(podman:*)",
       "Bash(docker:*)",
       "Bash(git push:*)",
+      "Bash(git rebase -i:*)",
+      "Bash(git rebase --interactive:*)",
+      "Bash(git rebase --onto:*)",
       "Bash(curl:*)",
       "Bash(wget:*)"
     ]
