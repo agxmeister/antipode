@@ -164,6 +164,22 @@ describe('end-to-end smoke: the openscad example Recipe bootstraps over the fake
     await vi.waitFor(() => expect(s.tg.callsOf('answerCallbackQuery').map((call) => call['text'])).toContain(REVIEW_TOAST.bootstrapAccepted));
     await vi.waitFor(() => expect(reviewCard(s).buttons.map((b) => b.text)).toEqual(['Undo']));
     expect(reviewCard(s).text.endsWith('\n\n✅ Accepted')).toBe(true);
+
+    // Undo within the window: the Review keyboard is back, same round, the Project not yet accepted.
+    const undo = reviewCard(s).buttons.find((b) => b.text === 'Undo')!;
+    s.push((id) => tapUpdate(id, undo.callback_data, { messageId: card.messageId }));
+    await vi.waitFor(() => expect(s.tg.callsOf('answerCallbackQuery').map((call) => call['text'])).toContain(REVIEW_TOAST.undone));
+    await vi.waitFor(() => expect(reviewCard(s).buttons.map((b) => b.text)).toEqual(['Accept', 'Request changes']));
+    expect(stateOf(s)).toBe('in_review');
+    expect(s.bootstrap()?.review_round).toBe(1);
+    expect(s.daemon.store.projectByChat(CHAT_ID)?.bootstrap_accepted_at ?? null).toBeNull();
+
+    // Accept again.
+    const again = reviewCard(s).buttons.find((b) => b.text === 'Accept')!;
+    s.push((id) => tapUpdate(id, again.callback_data, { messageId: card.messageId }));
+    await vi.waitFor(() => expect(s.tg.callsOf('answerCallbackQuery').map((call) => call['text']).filter((t) => t === REVIEW_TOAST.bootstrapAccepted)).toHaveLength(2));
+    await vi.waitFor(() => expect(reviewCard(s).buttons.map((b) => b.text)).toEqual(['Undo']));
+    expect(stateOf(s)).toBe('accept_pending');
     const branch = `antipod/1-bootstrap-recipe-check`;
     expect(git(s.remote.dir, 'branch', '--list', branch)).not.toBe('');
 

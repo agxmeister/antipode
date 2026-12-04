@@ -2,7 +2,7 @@
 title: 'Bootstrap gate and end-to-end smoke test'
 type: 'feature'
 created: '2026-12-04'
-status: 'in-progress'
+status: 'done'
 baseline_commit: '19190dcacb770dbe664bc73fca1f827cc7a8a146'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -119,3 +119,26 @@ context:
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Evidence | Route |
+|---|--------|---------|---------|----------|-------|
+| 1 | edge, gap-other | Bootstrap in `triage` whose Triage Stage exhausts retries goes to `cancelled(onboarding_blocked)` | medium | `generic()` bootstrap branch has no state guard; frozen Never list keeps the Triage Stuck path | patch |
+| 2 | edge | Infra `stage_retries_exhausted` (capability_busy, push) cancels the bootstrap | false | Frozen Boundaries name every bootstrap `stage_retries_exhausted` as `cancelled`; Owner re-registers | reject |
+| 3 | blind | Repeated `last failure:` when the Stage is not `failed` | false | The only emitter is the derived event of a final `stage_failed`, which settles the Stage `failed` with a non-empty reason first | reject |
+| 4 | blind, edge | `test` notice falls back to `(implementer Stage failed)` when no test run exists | false | `test_failed` is only emitted after `steps.run` returned a run (`test-step.ts:170`) | reject |
+| 5 | blind, edge | Log document silently missing when `dataDir` unset or log file absent | low | The daemon always passes `dataDir` and step runs always write `log`; fix adds a branch | reject |
+| 6 | blind, edge | Failed `delete_branch` never reaches the Owner | low | A leftover remote Branch after acceptance is harmless and the effect row records the failure; same as `remove_worktree` | reject |
+| 7 | edge | Blocked bootstraps' Branches stay on origin | false | Frozen Boundaries: "the Branch kept" | reject |
+| 8 | blind, edge | `createTask` throwing after the Project is bound leaves it gated | low | `evidence_kinds` come from a validated Recipe; no reachable throw shown | reject |
+| 9 | blind, edge | Card title `#1 · Bootstrap · Recipe check` vs AC/EXPERIENCE `#1 Bootstrap · Recipe check` | low | Follows DESIGN `review-card.titlePattern` like every feature card; doc wording difference raised with the Owner | reject |
+| 10 | blind | `#hasBootstrap` scans all live Tasks; not atomic with `createTask` | low | Single-Owner daemon, handful of Tasks; concurrent CLI+Telegram register not a shown path | reject |
+| 11 | blind | CLI `· bootstrap running` while the daemon may be down | false | Spec Code Map asks the CLI for the same copy | reject |
+| 12 | blind | `ONBOARDING_BLOCKED` value shared by cancel reason and notice kind | low | Cosmetic coupling; no caller diverges | reject |
+| 13 | blind | `bootstrapReleased` name / `projectPatch` generality | low | Naming only | reject |
+| 14 | blind | Backfill uses `MIN(updated_at)` | low | Approximate time for pre-existing rows only; gate reads non-null | reject |
+| 15 | blind | `deleteTaskBranch` stderr regex redundant / locale-dependent | low | Matches existing stderr parsing in the adapter; English git on the host | reject |
+| 16 | blind | Example Recipe: triple export, headless display note, `hinge` name | low | Example quality only; no defect in the gate | reject |
+| 17 | blind | Smoke test leaves its fake `openscad` temp dir | low | Test-only clutter in tmp | reject |
+| 18 | blind | No Undo test on a bootstrap Review card | medium | Owner decision on Undo has no covering test | patch |
+| 19 | gap | CLI re-register reply without suffix untested | low | One-line branch, trivial to cover | patch |
+| 20 | gap, blind | Notice log document not checked to be the newest run's | medium (unverified) | Needs a multi-lap bootstrap fixture | defer |

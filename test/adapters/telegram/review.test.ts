@@ -360,4 +360,15 @@ describe('the Release notices (EXPERIENCE Review card, State Patterns; Owner dec
     await h.notify('release_failed', { mode: 'left' });
     expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: sent.sent_message_id, text: 'Left unreleased', reply_markup: { inline_keyboard: [] } });
   });
+
+  it('onboarding_blocked for evidence_missing with no evidence run: the Stage form with the last failure, no document', async () => {
+    const h = harness({ kind: 'bootstrap', state: 'cancelled' });
+    await h.notify('onboarding_blocked', { step: 'evidence', stage_id: ulid(), role: 'evidence-producer', reason: 'no Evidence for AC2' });
+    const notice = h.tg.callsOf('sendMessage').at(-1)!;
+    expect(notice).toMatchObject({
+      text: "Training can't start: Recipe produces no visual Evidence (evidence-producer Stage failed).\nlast failure: no Evidence for AC2",
+      disable_notification: false,
+    });
+    expect(h.tg.callsOf('sendDocument')).toEqual([]);
+  });
 });

@@ -65,6 +65,19 @@ describe('antipod register (CLI fallback, AD-10)', () => {
     db.close();
   });
 
+  it('re-registering while the bootstrap is live prints exactly `Training registered` and makes no new Task', async () => {
+    const home = createTempHome();
+    const remote = createTempRemote();
+    remote.commit({ 'antipod.yaml': validRecipe() });
+    const d = deps(home);
+    expect(await main(['register', remote.dir, '--chat-id', String(CHAT_ID)], d.deps)).toBe(0);
+    expect(await main(['register', remote.dir, '--chat-id', String(CHAT_ID)], d.deps)).toBe(0);
+    expect(d.out).toEqual(['antipod register: Training registered · bootstrap running', 'antipod register: Training registered']);
+    const db = new Database(join(home.root, 'data', 'antipod.db'), { readonly: true });
+    expect(db.prepare('SELECT kind, task_no, state FROM tasks').all()).toEqual([{ kind: 'bootstrap', task_no: 1, state: 'queued' }]);
+    db.close();
+  });
+
   it('prints the refusal and exits 1', async () => {
     const home = createTempHome();
     const remote = createTempRemote();

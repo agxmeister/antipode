@@ -499,7 +499,8 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
         cancelled.effects.push(failed);
         return cancelled;
       }
-      if (task.kind === 'bootstrap') {
+      // A bootstrap reached through Triage keeps the Stuck path (spec 1-13).
+      if (task.kind === 'bootstrap' && task.state !== 'triage') {
         // The Stage that kept failing, as the Stuck reason names it (AD-4); no step log to attach.
         const failed = stage.status === 'failed' && stage.reason !== null;
         const payload = { role: stage.role, reason: failed ? stage.reason : reason, detail: failed ? (stage.detail ?? null) : null };

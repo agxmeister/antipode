@@ -164,6 +164,8 @@ const BOOTSTRAP_EXPECTED: Record<TaskState, Partial<Record<EventType, TaskState>
 BOOTSTRAP_EXPECTED.testing.test_failed = 'cancelled';
 BOOTSTRAP_EXPECTED.evidencing.evidence_missing = 'cancelled';
 BOOTSTRAP_EXPECTED.accept_pending.undo_expired = 'released';
+// The Stuck path of a bootstrap reached through Triage is unchanged.
+BOOTSTRAP_EXPECTED.triage.stage_retries_exhausted = 'stuck';
 
 describe('transitions table (AD-3)', () => {
   const pairs = TASK_STATES.flatMap((state) => EVENT_TYPES.map((type) => [state, type] as const));

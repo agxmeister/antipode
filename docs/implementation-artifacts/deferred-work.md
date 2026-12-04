@@ -112,3 +112,6 @@
 - source_spec: `docs/implementation-artifacts/spec-1-12-integration-and-release.md`
   summary: A Task left in `integrating` by a build before 1-12 has no Stage row and no pending effect, so it never progresses (medium, unverified).
   evidence: Before 1-12 `integrate {task_id}` had no handler; settle by checking the Owner's instance for a Task in `integrating` and, if any, pausing and resuming it or adding a boot repair.
+- source_spec: `docs/implementation-artifacts/spec-1-13-bootstrap-gate-and-end-to-end-smoke-test.md`
+  summary: Test that the Onboarding-blocked log document is the newest `test` run's log when a bootstrap fails `test` on a later lap.
+  evidence: `failedRun` relies on `stepRunsOfTask` ordering `id DESC`; every smoke test has one matching run and asserts only the caption, so a flipped order would go unnoticed.
