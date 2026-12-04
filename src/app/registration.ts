@@ -1,8 +1,8 @@
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { RepoUnreachableError } from '../core/domain/errors.ts';
 import { ulid } from '../core/domain/ids.ts';
-import { exclusiveCapabilities, RECIPE_FILE } from '../core/domain/recipe.ts';
-import { projectDisplayName, type Project } from '../core/domain/task.ts';
+import { exclusiveCapabilities, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
+import { projectDisplayName, TASK_STATES, type Project } from '../core/domain/task.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { STAGING_PREFIX, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
@@ -18,7 +18,14 @@ export interface RegisterInput {
   chatId: number;
 }
 
-export type RegisterResult = { ok: true; project: Project; name: string } | { ok: false; reason: string };
+/** `bootstrapCreated`: this registration created the Project's bootstrap Task (AD-13), so the reply says it runs. */
+export type RegisterResult = { ok: true; project: Project; name: string; bootstrapCreated: boolean } | { ok: false; reason: string };
+
+/** A bound Project and the validated Recipe it was bound with, before the bootstrap decision. */
+type Bound = { ok: true; project: Project; name: string; recipe: { sha: string; evidenceKinds: EvidenceKind[] } } | { ok: false; reason: string };
+
+/** Bootstrap states that keep a Project from getting a new bootstrap: every one but `cancelled`. */
+const LIVE_OR_RELEASED = TASK_STATES.filter((state) => state !== 'cancelled');
 
 export interface RegistrationOptions {
   store: Store;
@@ -102,11 +109,29 @@ export class Registration {
       return { ok: false, reason: `${projectDisplayName(known.name)} is already registered in another group` };
     }
 
-    return known === undefined ? this.#registerNew(url, input.chatId) : this.#reregister(known, input.chatId);
+    const bound = known === undefined ? await this.#registerNew(url, input.chatId) : await this.#reregister(known, input.chatId);
+    if (!bound.ok) return bound;
+    // After every git call: a new Project, or one whose bootstrap was cancelled or never made, gets one (AD-13).
+    const bootstrapCreated = known === undefined || !this.#hasBootstrap(bound.project.id);
+    if (bootstrapCreated) {
+      const task = await this.#coordinator.createTask({
+        project_id: bound.project.id,
+        kind: 'bootstrap',
+        config_sha: bound.recipe.sha,
+        evidence_kinds: bound.recipe.evidenceKinds,
+      });
+      this.#log.info({ event: 'bootstrap_created', project_id: bound.project.id, task_id: task.id, task_no: task.task_no }, 'bootstrap_created');
+    }
+    return { ok: true, project: bound.project, name: bound.name, bootstrapCreated };
+  }
+
+  /** Whether the Project has a bootstrap Task that is not cancelled: one still running, or released. */
+  #hasBootstrap(projectId: string): boolean {
+    return this.#store.tasksInStates(LIVE_OR_RELEASED).some((task) => task.project_id === projectId && task.kind === 'bootstrap');
   }
 
   /** A repo seen for the first time: clone into staging, validate, then promote and write the rows. */
-  async #registerNew(url: string, chatId: number): Promise<RegisterResult> {
+  async #registerNew(url: string, chatId: number): Promise<Bound> {
     const staging = `${STAGING_PREFIX}${ulid()}`;
     try {
       await this.#repo.ensureClone(url, staging);
@@ -128,7 +153,7 @@ export class Registration {
       const project = await this.#coordinator.createProject(name, url, recipe.exclusiveCapabilities);
       this.#store.bindProjectChat(project.id, chatId);
       promoted = undefined;
-      return { ok: true, project: { ...project, telegram_chat_id: chatId }, name: projectDisplayName(name) };
+      return { ok: true, project: { ...project, telegram_chat_id: chatId }, name: projectDisplayName(name), recipe };
     } finally {
       await this.#repo.discard(staging);
       if (promoted !== undefined) await this.#repo.discard(promoted);
@@ -136,7 +161,7 @@ export class Registration {
   }
 
   /** A repo with a Project row (same chat, or not bound yet): fetch, re-validate, bind. */
-  async #reregister(project: Project, chatId: number): Promise<RegisterResult> {
+  async #reregister(project: Project, chatId: number): Promise<Bound> {
     try {
       await this.#repo.fetch(project.name);
     } catch (error) {
@@ -164,11 +189,12 @@ export class Registration {
       ok: true,
       project: { ...project, telegram_chat_id: chatId, exclusive_capabilities: recipe.exclusiveCapabilities },
       name: projectDisplayName(project.name),
+      recipe,
     };
   }
 
   /** Replaces the Project's clone with a fresh one; resolves a refusal only when that clone fails too. */
-  async #reclone(project: Project): Promise<RegisterResult | undefined> {
+  async #reclone(project: Project): Promise<Bound | undefined> {
     const staging = `${STAGING_PREFIX}${ulid()}`;
     try {
       await this.#repo.ensureClone(project.repo_url ?? '', staging);
@@ -182,14 +208,25 @@ export class Registration {
     }
   }
 
-  /** The Recipe at `origin/main` of clone `name`, validated (AD-22): its name and exclusive capabilities (AD-11). */
-  async #readRecipe(name: string): Promise<{ ok: true; name: string; exclusiveCapabilities: string[] } | { ok: false; reason: string }> {
+  /**
+   * The Recipe at `origin/main` of clone `name`, validated (AD-22): the commit it was read at, its name,
+   * exclusive capabilities (AD-11) and declared Evidence kinds in Recipe order (AD-13).
+   */
+  async #readRecipe(
+    name: string,
+  ): Promise<{ ok: true; sha: string; name: string; exclusiveCapabilities: string[]; evidenceKinds: EvidenceKind[] } | { ok: false; reason: string }> {
     const sha = await this.#repo.mainSha(name);
     if (sha === undefined) return { ok: false, reason: NO_MAIN };
     const text = await this.#repo.readFile(name, sha, RECIPE_FILE);
     if (text === undefined) return { ok: false, reason: NO_RECIPE };
     const validation = validateRecipeText(text);
     if (!validation.ok) return validation;
-    return { ok: true, name: validation.recipe.name, exclusiveCapabilities: exclusiveCapabilities(validation.recipe) };
+    return {
+      ok: true,
+      sha,
+      name: validation.recipe.name,
+      exclusiveCapabilities: exclusiveCapabilities(validation.recipe),
+      evidenceKinds: [...validation.recipe.evidence_kinds],
+    };
   }
 }

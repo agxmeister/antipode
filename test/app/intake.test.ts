@@ -9,6 +9,7 @@ import { projectContract } from '../../src/core/domain/contract.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import { UNHANDLED_OUTPUT } from '../../src/app/stages.ts';
+import { holdBootstrap } from '../helpers/daemon.ts';
 import { fakeCalls, fakeClaudeDir, pathWithFakeClaude, setFakeRuns, type FakeRun } from '../helpers/claude.ts';
 import { fakeClock, type FakeClock } from '../helpers/clock.ts';
 import { createTempRemote, git, validRecipe, type TempRemote } from '../helpers/git.ts';
@@ -85,6 +86,7 @@ async function harness(runs: FakeRun[], inbox: Record<string, string> = {}, conf
   running.push(daemon);
   const registered = await daemon.registration.register({ repo: remote.dir, chatId: CHAT_ID });
   if (!registered.ok) throw new Error(registered.reason);
+  await holdBootstrap(daemon, registered.project.id);
   let updateId = 0;
   const isCard = (payload: Record<string, unknown>) => String(payload['text']).includes('Goal: ');
   const h: Harness = {
@@ -143,7 +145,7 @@ async function textToDraftCard(h: Harness, text = 'add a rest timer after each s
 }
 
 describe('Intake drafts from Owner text (CAP-7, CAP-8, CAP-9)', () => {
-  it('text, quick answer, Approve: #1 with Branch and worktree, the card edited in place, no budget unit (AC 1)', async () => {
+  it('text, quick answer, Approve: #2 (after the bootstrap #1) with Branch and worktree, the card edited in place, no budget unit (AC 1)', async () => {
     const h = await harness([output(newDraft({ questions: [Q1] }))]);
     const task = await textToDraftCard(h);
 
@@ -196,15 +198,15 @@ describe('Intake drafts from Owner text (CAP-7, CAP-8, CAP-9)', () => {
     await vi.waitFor(() => expect(h.edits()).toHaveLength(3));
     expect(toasts(h)[2]).toBe(TOAST.queued);
     const approved = h.daemon.store.getTask(task.id)!;
-    expect(approved).toMatchObject({ task_no: 1, budget_used: 0, config_sha: h.remote.sha('main') });
+    expect(approved).toMatchObject({ task_no: 2, budget_used: 0, config_sha: h.remote.sha('main') });
     expect(h.card()['text']).toBe(
-      ['<b>#1 · Rest timer after each set</b>', 'Goal: Add a rest timer after each set, 90 seconds by default.', '', '<b>AC1</b> timer starts after a set · screencast', '<b>AC2</b> default is 90 s · screenshot', '', '⏳ Queued · starts next'].join('\n'),
+      ['<b>#2 · Rest timer after each set</b>', 'Goal: Add a rest timer after each set, 90 seconds by default.', '', '<b>AC1</b> timer starts after a set · screencast', '<b>AC2</b> default is 90 s · screenshot', '', '⏳ Queued · starts next'].join('\n'),
     );
     expect(rows(h)).toEqual([]);
     expect(h.cardSends()).toHaveLength(1);
-    const worktree = join(h.daemon.paths.data, 'worktrees', 'training', '1');
+    const worktree = join(h.daemon.paths.data, 'worktrees', 'training', '2');
     await vi.waitFor(() => expect(existsSync(join(worktree, 'antipod.yaml'))).toBe(true));
-    expect(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('antipod/1-rest-timer-after-each-set');
+    expect(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('antipod/2-rest-timer-after-each-set');
     expect(fakeCalls(h.fake)).toHaveLength(1);
   });
 

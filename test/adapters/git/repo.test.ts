@@ -212,6 +212,34 @@ describe('GitRepo (temporary local remote, AD-24)', () => {
     expect(git(path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('antipod/12-rest-timer');
   });
 
+  it('deleteTaskBranch removes the worktree, the local Branch and the remote Branch, leaves other Tasks alone, and is repeatable (AD-13)', async () => {
+    const remote = createTempRemote();
+    const base = remote.commit({ 'antipod.yaml': validRecipe() });
+    const { repo, data } = setup();
+    await repo.ensureClone(remote.dir, 'p');
+    const path = await repo.addTaskWorktree('p', 1, 'bootstrap-recipe-check', base);
+    await repo.addTaskWorktree('p', 12, 'rest-timer', base);
+    await repo.pushBranch('p', 'antipod/1-bootstrap-recipe-check');
+    await repo.pushBranch('p', 'antipod/12-rest-timer');
+    await repo.deleteTaskBranch('p', 1);
+    const clone = join(data, 'repos', 'p.git');
+    expect(existsSync(path)).toBe(false);
+    expect(git(clone, 'for-each-ref', '--format=%(refname)', 'refs/heads/antipod', 'refs/remotes/origin/antipod').split('\n')).toEqual([
+      'refs/heads/antipod/12-rest-timer',
+      'refs/remotes/origin/antipod/12-rest-timer',
+    ]);
+    expect(git(remote.dir, 'branch', '--list', 'antipod/*')).toBe('antipod/12-rest-timer');
+    expect(git(remote.dir, 'rev-parse', 'main')).toBe(base);
+    // Already gone everywhere: nothing to do, no error.
+    await repo.deleteTaskBranch('p', 1);
+    // Gone on the remote only (someone deleted it there): the local Branch still goes.
+    await repo.addTaskWorktree('p', 3, 'x', base);
+    await repo.pushBranch('p', 'antipod/3-x');
+    git(remote.dir, 'branch', '-D', 'antipod/3-x');
+    await repo.deleteTaskBranch('p', 3);
+    expect(git(clone, 'for-each-ref', '--format=%(refname)', 'refs/heads/antipod/3-x', 'refs/remotes/origin/antipod/3-x')).toBe('');
+  });
+
   it('listTree lists the files under a directory at a SHA with their blob SHAs, symlinks excluded', async () => {
     const { repo } = setup();
     const remote = createTempRemote();

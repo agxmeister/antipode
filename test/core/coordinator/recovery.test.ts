@@ -94,7 +94,7 @@ describe('boot recovery (AD-18)', () => {
     expect(report).toEqual({ stages_restarted: 1, effects_orphaned: 0, effects_replayed: 2 });
   });
 
-  it('a third restart exhausts the retries and the Task is stuck', async () => {
+  it('a third restart exhausts the retries: a bootstrap Task is cancelled(onboarding_blocked) (AD-13)', async () => {
     const ts = openTestStore();
     open.push(ts);
     const clock = fakeClock();
@@ -105,7 +105,9 @@ describe('boot recovery (AD-18)', () => {
     for (let i = 0; i < 3; i++) {
       await recover({ store: ts.store, coordinator, executor, clock });
     }
-    expect(ts.store.getTask(task.id)).toMatchObject({ state: 'stuck', budget_used: 1, stuck_reason: `implementer Stage failed 3 times; last failure: ${RESTART}` });
+    expect(ts.store.getTask(task.id)).toMatchObject({ state: 'cancelled', budget_used: 1, cancel_reason: 'onboarding_blocked', stuck_reason: null });
+    const notice = ts.store.effectsOfTask(task.id).find((row) => row.effect.kind === 'notify')?.effect;
+    expect(notice).toEqual({ kind: 'notify', notice_kind: 'onboarding_blocked', task_id: task.id, payload: { role: 'implementer', reason: RESTART, detail: null } });
     expect(ts.store.stagesInStatus(['starting', 'running'])).toEqual([]);
   });
 

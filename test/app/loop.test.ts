@@ -8,23 +8,19 @@ import { bootDaemon, type BootOptions, type Daemon } from '../../src/app/daemon.
 import { STUCK_TOAST } from '../../src/app/stuck.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import type { StepResult, StepRunner, StepSpec } from '../../src/core/ports/step-runner.ts';
-import { fakeCalls, fakeClaudeDir, pathWithFakeClaude, setFakeRuns, type FakeRun } from '../helpers/claude.ts';
-import { fakeClock, type FakeClock } from '../helpers/clock.ts';
+import { fakeCalls, setFakeRuns, type FakeRun } from '../helpers/claude.ts';
+import type { FakeClock } from '../helpers/clock.ts';
 import { createTempRemote, git, validRecipe, type TempRemote } from '../helpers/git.ts';
 import { mp4Bytes } from '../helpers/evidence.ts';
-import { createTempHome, OWNER_ID } from '../helpers/home.ts';
-import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate, type FakeTelegram } from '../helpers/telegram.ts';
+import { bootFakeDaemon, holdBootstrap, running, stopDaemons } from '../helpers/daemon.ts';
+import { CHAT_ID, tapUpdate, textUpdate, type FakeTelegram } from '../helpers/telegram.ts';
 import { ACCEPTED_LINE } from '../../src/adapters/telegram/cards/review.ts';
 import { STALE_TAP_TOAST } from '../../src/adapters/telegram/poller.ts';
 import { REVIEW_TOAST } from '../../src/app/review.ts';
 import { correctionTarget } from '../../src/app/intake.ts';
 import type { OutboxRow } from '../../src/core/domain/telegram.ts';
 
-const running: Daemon[] = [];
-
-afterEach(async () => {
-  for (const daemon of running.splice(0)) await daemon.stop('test');
-});
+afterEach(stopDaemons);
 
 const done = (summary: string): FakeRun => ({ structured_output: { status: 'done', summary } });
 const verdict = (value: 'pass' | 'blocking' | 'nonblocking', findings: Array<{ criterion_id: string; blocking: boolean; note: string }> = []): FakeRun => ({
@@ -177,28 +173,13 @@ async function harness(
   runs: FakeRun[],
   options: { budget?: number; tests?: ScriptedRun[]; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript; releases?: ReleaseRun[] } = {},
 ): Promise<Harness> {
-  const home = createTempHome({ owner: { telegram_user_id: OWNER_ID } });
-  const fake = fakeClaudeDir(home.root);
-  setFakeRuns(fake, runs);
   const remote = createTempRemote();
   remote.commit({ 'antipod.yaml': options.recipe ?? validRecipe(), '.antipod/inbox/timer.yaml': contract(options.budget) });
-  const tg = fakeTelegram();
-  tg.respond('getChat', (payload) => ({ id: payload['chat_id'], type: 'supergroup', title: 'Antipode · Training' }));
-  tg.respond('getMe', () => ({ id: 1, is_bot: true, first_name: 'Antipode', username: 'antipode_bot', can_read_all_group_messages: true }));
   const { runner, specs, releaseSpecs } = scriptedRunner(options.tests ?? [{ outcome: 'exited', exit_code: 0 }], options.evidence, options.releases);
-  const clock = fakeClock();
-  const boot: BootOptions = {
-    env: { ...home.env, PATH: pathWithFakeClaude() },
-    clock,
-    telegramApi: tg.api,
-    timeZone: 'UTC',
-    stageKillGraceMs: 300,
-    containerRunner: options.runner ?? runner,
-  };
-  const daemon = await bootDaemon(boot);
-  running.push(daemon);
+  const { daemon, boot, clock, tg, fake } = await bootFakeDaemon({ runs, containerRunner: options.runner ?? runner });
   const registered = await daemon.registration.register({ repo: remote.dir, chatId: CHAT_ID });
   if (!registered.ok) throw new Error(registered.reason);
+  await holdBootstrap(daemon, registered.project.id);
   await daemon.tick();
   await vi.waitFor(() => expect(daemon.store.tasksInStates(['awaiting_approval'])).toHaveLength(1), { timeout: 10_000 });
   const draft = daemon.store.tasksInStates(['awaiting_approval'])[0]!;

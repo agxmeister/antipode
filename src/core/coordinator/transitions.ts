@@ -1,7 +1,7 @@
 import type { Effect } from '../domain/effects.ts';
 import { isStageEvent, type Event, type EventOf, type EventType, type IgnoreReason } from '../domain/events.ts';
 import { isLiveStage, LIVE_STAGE_STATUSES, type Stage, type StageStatus } from '../domain/stage.ts';
-import { ACTIVE_STATES, TERMINAL_STATES, type Task, type TaskPatch, type TaskState } from '../domain/task.ts';
+import { ACTIVE_STATES, ONBOARDING_BLOCKED, TERMINAL_STATES, type Task, type TaskPatch, type TaskState } from '../domain/task.ts';
 
 /** What `transition` needs from the outside world, so the function itself stays pure. */
 export interface TransitionContext {
@@ -67,6 +67,13 @@ export const RELEASED = 'released';
  * `Leave it`; later renders edit it: `{mode: 'retrying' | 'left'}`.
  */
 export const RELEASE_FAILED = 'release_failed';
+/**
+ * The loud Onboarding-blocked notice (EXPERIENCE State Patterns, AD-13), sent when a bootstrap's first
+ * `test_failed`, `evidence_missing` or `stage_retries_exhausted` cancels it. Payload `{step}` for the failed
+ * Recipe step (`test`, or `evidence` with the `stage_id` whose latest run it was), whose log follows as a
+ * document; or `{role, reason, detail}` of the Stage failure when no step run failed.
+ */
+export const ONBOARDING_BLOCKED_NOTICE = ONBOARDING_BLOCKED;
 /** The Stuck card's state line by the event that ended its visit (DESIGN `stuck-card` item 6). */
 export const STUCK_CLOSES: Readonly<Record<string, string>> = { budget_raised: 'raised', cancel: 'cancelled', pause: 'paused', amended: 'amended' };
 /** `stuck_reason` of a spent budget whose Triage gave no reason. */
@@ -109,6 +116,8 @@ export interface Applied {
   startStage?: StageStart;
   /** Applied by the Coordinator in the same transaction, after this outcome is written. */
   derived: Event[];
+  /** A change to the Task's Project row, written in the same transaction (a released bootstrap, AD-13). */
+  projectPatch?: { bootstrap_accepted_at: string };
 }
 
 export interface Ignored {
@@ -189,6 +198,7 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
   const patch: TaskPatch = { ...opts.patch };
   const effects: Effect[] = [];
   const derived: Event[] = [];
+  let projectPatch: Applied['projectPatch'];
   let stageUpdate = opts.stageUpdate;
   if (stageUpdate === undefined && isLiveStage(stage) && stage.id === task.current_stage_id) {
     stageUpdate = { status: 'cancelled', reason: opts.cause };
@@ -289,13 +299,27 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
       effects.push({ kind: 'notify', notice_kind: RELEASE_FAILED, task_id: task.id, payload: { reason: opts.reason ?? '' } });
       break;
     case 'released':
-      // A bootstrap never merges (AD-13); only a released feature reports and drops its worktree.
+      // A bootstrap never merges (AD-13): accepted, it activates the Project and its Branch goes.
       if (task.state === 'merged' || task.state === 'release_failed') effects.push(...releasedEffects(task, opts));
+      if (task.kind === 'bootstrap' && task.state === 'accept_pending') {
+        effects.push({ kind: 'delete_branch', task_id: task.id });
+        projectPatch = { bootstrap_accepted_at: ctx.now.toISOString() };
+      }
       break;
     default:
       break;
   }
-  return { next, patch, effects, stageUpdate, derived };
+  return { next, patch, effects, stageUpdate, derived, ...(projectPatch === undefined ? {} : { projectPatch }) };
+}
+
+/**
+ * A bootstrap's first test, Evidence or Stage failure (AD-13): `cancelled(onboarding_blocked)` with no
+ * budget unit, the Branch kept, and the loud Onboarding-blocked notice with `payload`.
+ */
+function onboardingBlocked(task: Task, stage: Stage | undefined, ctx: TransitionContext, cause: EventType, payload: Record<string, unknown>, stageUpdate?: StageUpdate): Applied {
+  const cancelled = enter('cancelled', task, stage, ctx, { cause, patch: { cancel_reason: ONBOARDING_BLOCKED }, ...(stageUpdate === undefined ? {} : { stageUpdate }) });
+  cancelled.effects.push({ kind: 'notify', notice_kind: ONBOARDING_BLOCKED_NOTICE, task_id: task.id, payload });
+  return cancelled;
 }
 
 const SUCCEEDED: StageUpdate = { status: 'succeeded', reason: null };
@@ -369,7 +393,10 @@ const TABLE: RuleTable = {
     budget_spent: go('triage'),
   },
   testing: {
-    test_failed: stageDone('implementing'),
+    test_failed: (task, stage, event, ctx) =>
+      task.kind === 'bootstrap'
+        ? onboardingBlocked(task, stage, ctx, event.type, { step: 'test' }, SUCCEEDED)
+        : enter('implementing', task, stage, ctx, { cause: event.type, stageUpdate: SUCCEEDED }),
     test_passed: stageDone('validating'),
   },
   validating: {
@@ -387,7 +414,17 @@ const TABLE: RuleTable = {
   },
   evidencing: {
     evidence_produced: stageDone('verifying'),
-    evidence_missing: stageDone('implementing'),
+    evidence_missing: (task, stage, event, ctx) =>
+      task.kind === 'bootstrap'
+        ? onboardingBlocked(
+            task,
+            stage,
+            ctx,
+            event.type,
+            { step: 'evidence', stage_id: event.stage_id, role: stage?.role ?? 'evidence-producer', reason: event.reason ?? 'no Evidence' },
+            SUCCEEDED,
+          )
+        : enter('implementing', task, stage, ctx, { cause: event.type, stageUpdate: SUCCEEDED }),
   },
   verifying: {
     evidence_rejected: stageDone('implementing'),
@@ -461,6 +498,12 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
         const cancelled = enter('cancelled', task, stage, ctx, { cause: event.type });
         cancelled.effects.push(failed);
         return cancelled;
+      }
+      if (task.kind === 'bootstrap') {
+        // The Stage that kept failing, as the Stuck reason names it (AD-4); no step log to attach.
+        const failed = stage.status === 'failed' && stage.reason !== null;
+        const payload = { role: stage.role, reason: failed ? stage.reason : reason, detail: failed ? (stage.detail ?? null) : null };
+        return onboardingBlocked(task, stage, ctx, event.type, payload);
       }
       return enter('stuck', task, stage, ctx, { cause: event.type, patch: { stuck_reason: reason } });
     }

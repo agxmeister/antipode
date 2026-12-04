@@ -22,6 +22,8 @@ export const effectSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('run_release'), task_id: id }),
   /** Remove the Task worktree after `released`; the Branch is kept (AD-5). */
   z.strictObject({ kind: z.literal('remove_worktree'), task_id: id }),
+  /** Remove a released bootstrap's worktree, its local Branch and the Branch on `origin` (AD-13). */
+  z.strictObject({ kind: z.literal('delete_branch'), task_id: id }),
   /** Create the Task's Branch `antipod/<task_no>-<slug>` and worktree from `config_sha` (AD-5); on `approved`. */
   z.strictObject({ kind: z.literal('prepare_branch'), task_id: id }),
   /**

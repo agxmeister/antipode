@@ -5,6 +5,8 @@ import type { Coordinator } from '../core/coordinator/coordinator.ts';
 /** Toasts of the Review card buttons (EXPERIENCE Voice and Tone, Flow 2). */
 export const REVIEW_TOAST = {
   accepted: 'Accepted. Integrating.',
+  /** A bootstrap is never integrated (Owner decision 2026-12-04). */
+  bootstrapAccepted: 'Accepted.',
   undone: 'Undone.',
 } as const;
 
@@ -23,7 +25,8 @@ export function reviewCallbacks(coordinator: Pick<Coordinator, 'accept' | 'undoA
       ACCEPT,
       {
         states: ['in_review'],
-        handle: async ({ task }) => ((await coordinator.accept(task!.id)).applied ? { toast: REVIEW_TOAST.accepted } : stale),
+        handle: async ({ task }) =>
+          (await coordinator.accept(task!.id)).applied ? { toast: task!.kind === 'bootstrap' ? REVIEW_TOAST.bootstrapAccepted : REVIEW_TOAST.accepted } : stale,
       },
     ],
     [

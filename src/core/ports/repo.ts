@@ -42,6 +42,11 @@ export interface Repo {
   pushBranch(name: string, branch: string): Promise<void>;
   /** Removes the Task worktree (its untracked files with it); the Branch is kept. */
   removeTaskWorktree(name: string, taskNo: number): Promise<void>;
+  /**
+   * Removes the Task worktree, then deletes Branch `antipod/<taskNo>-*` from the clone and from `origin`
+   * (a released bootstrap, AD-13). A Branch already gone, locally or on the remote, is fine.
+   */
+  deleteTaskBranch(name: string, taskNo: number): Promise<void>;
   /** Whether commit-ish `ancestor` is an ancestor of (or equal to) `descendant` in the clone `name`. */
   isAncestor(name: string, ancestor: string, descendant: string): Promise<boolean>;
   /**

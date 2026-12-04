@@ -23,6 +23,9 @@ export const REQUEST_CHANGES = 'request_changes';
 
 /** The state line after `Accept` (DESIGN `review-card`, EXPERIENCE Flow 2). */
 export const ACCEPTED_LINE = '✅ Accepted · integrating';
+/** A bootstrap's state lines (Owner decisions 2026-12-04): accepted with `[Undo]`, then the Project is active. */
+export const BOOTSTRAP_ACCEPTED_LINE = '✅ Accepted';
+export const PROJECT_ACTIVE_LINE = '✅ Project active';
 /** The line under the title of a Review that follows Integration rework (EXPERIENCE State Patterns, FR-29). */
 export const REREVIEW_LINE = 'Re-review: rebase needed changes after your Accept.';
 /** Prose lines beyond the labels (DESIGN `review-card.maxProseLines`, FR-26). */
@@ -169,11 +172,13 @@ export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[
   const text = String(sent.payload.params['text'] ?? '');
   let html = text;
   let markup: InlineKeyboard = NO_KEYBOARD;
+  // A bootstrap is never integrated: Accept reads `✅ Accepted`, and once released `✅ Project active` (AD-13).
+  const bootstrap = task.kind === 'bootstrap';
   if (mode === 'accepted') {
-    html = `${text}\n\n${ACCEPTED_LINE}`;
+    html = `${text}\n\n${bootstrap ? BOOTSTRAP_ACCEPTED_LINE : ACCEPTED_LINE}`;
     markup = keyboard(env, [[{ text: 'Undo', command: UNDO_ACCEPT, task_id: task.id, round, expires_at: task.undo_expires_at }]]);
   } else if (mode === 'settled') {
-    html = `${text}\n\n${ACCEPTED_LINE}`;
+    html = `${text}\n\n${bootstrap ? PROJECT_ACTIVE_LINE : ACCEPTED_LINE}`;
   } else if (mode === 'restore') {
     markup = reviewKeyboard(task, round, env);
   } else if (mode === 'released' || mode === 'merged' || mode === 'release_failed' || mode === 'left') {

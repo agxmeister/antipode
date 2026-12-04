@@ -113,6 +113,7 @@ function setup(limits: Partial<SchedulerPolicy['limits']> = {}, usage: Partial<S
   const bootstrapped = (name: string): Project => {
     const p = project(name);
     task(p.id, { kind: 'bootstrap', state: 'released' });
+    ts.store.setBootstrapAccepted(p.id, clock.now().toISOString());
     return p;
   };
   const bootstrapOf = (projectId: string): Task => ts.store.tasksInStates(['released']).find((t) => t.project_id === projectId && t.kind === 'bootstrap')!;
@@ -267,6 +268,7 @@ describe('Scheduler (AD-11)', () => {
     const s = setup();
     const p = s.project('alpha', true);
     s.task(p.id, { kind: 'bootstrap', state: 'released' });
+    s.store.setBootstrapAccepted(p.id, s.clock.now().toISOString());
     const t = s.task(p.id);
     s.window.value = reading(99);
     await s.tick();

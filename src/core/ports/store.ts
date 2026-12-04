@@ -25,6 +25,8 @@ export interface Store {
   activeProjects(): Project[];
   /** Replaces the Project's exclusive capability names (registration, from the validated Recipe; AD-11). */
   setProjectExclusiveCapabilities(projectId: string, names: readonly string[]): void;
+  /** Records that the Project's bootstrap was released at `at` (AD-13); a Project already accepted keeps its first time. */
+  setBootstrapAccepted(projectId: string, at: string): void;
 
   insertTask(task: Task): void;
   getTask(id: string): Task | undefined;
@@ -36,7 +38,7 @@ export interface Store {
   countTasksInStates(states: readonly TaskState[]): number;
   /** `queued` Tasks, oldest first (`created_at`, `id`), the order the scheduler evaluates them (AD-11). */
   queuedTasks(): Task[];
-  /** Whether the Project has a `bootstrap` Task in `released` (the bootstrap gate, AD-11). */
+  /** Whether the Project's bootstrap was accepted: `projects.bootstrap_accepted_at` is set (the bootstrap gate, AD-11). */
   bootstrapReleased(projectId: string): boolean;
 
   /** The Task numbered `taskNo` in the Project (AD-16). */

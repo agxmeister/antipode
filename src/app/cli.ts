@@ -8,6 +8,7 @@ import { GitRepo } from '../adapters/git/repo.ts';
 import { openDatabase } from '../adapters/sqlite/db.ts';
 import { migrate } from '../adapters/sqlite/migrate.ts';
 import { SqliteStore } from '../adapters/sqlite/store.ts';
+import { BOOTSTRAP_RUNNING } from '../adapters/telegram/cards/registration.ts';
 import { checkChat } from '../adapters/telegram/messenger.ts';
 import { Coordinator } from '../core/coordinator/coordinator.ts';
 import { systemClock } from './clock.ts';
@@ -199,7 +200,7 @@ async function registerCommand(repo: string, chatId: number, deps: CliDeps): Pro
       });
       const result = await registration.register({ repo, chatId });
       if (result.ok) {
-        deps.out(`antipod register: ${result.name} registered`);
+        deps.out(`antipod register: ${result.name} registered${result.bootstrapCreated ? BOOTSTRAP_RUNNING : ''}`);
         return 0;
       }
       deps.out(`antipod register: Can't register: ${result.reason}`);

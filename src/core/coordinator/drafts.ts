@@ -74,6 +74,22 @@ export function writeDraft(store: Store, taskId: string, input: DraftInput, evid
   store.updateTask(taskId, { title, slug: task.task_no === null ? slugOf(title) : (task.slug ?? slugOf(title)), updated_at: at });
 }
 
+/** The title of every bootstrap contract (EXPERIENCE State Patterns: `#1 Bootstrap · Recipe check`). */
+export const BOOTSTRAP_TITLE = 'Bootstrap · Recipe check';
+
+/**
+ * The bootstrap's contract v1 (AD-13, FR-3): one criterion per declared Evidence kind, in Recipe order,
+ * each requiring that kind. Never committed as a file: the bootstrap is never merged.
+ */
+export function bootstrapDraft(evidenceKinds: readonly EvidenceKind[]): DraftInput {
+  return {
+    title: BOOTSTRAP_TITLE,
+    goal: 'Check that the Recipe produces every Evidence kind it declares.',
+    criteria: evidenceKinds.map((kind) => ({ text: `The Recipe produces ${kind} Evidence of the change`, required_evidence: kind })),
+    questions: [],
+  };
+}
+
 /** Records `answers` on the draft's open questions, in question order. Returns how many it recorded. */
 export function recordAnswers(store: Store, taskId: string, answers: readonly string[]): number {
   let recorded = 0;

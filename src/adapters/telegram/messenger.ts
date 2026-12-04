@@ -17,6 +17,7 @@ import { INTAKE_REPLY, renderIntakeReply } from './cards/intake-reply.ts';
 import { renderReview, renderReviewCard, REVIEW, REVIEW_CARD } from './cards/review.ts';
 import { renderStuckCard, STUCK_CARD } from './cards/stuck-card.ts';
 import { RELEASED, RELEASE_FAILED, renderReleased, renderReleaseFailed } from './cards/release.ts';
+import { ONBOARDING_BLOCKED, renderOnboardingBlocked } from './cards/onboarding.ts';
 import { Poller, type CallbackCommand, type CommandHandler, type TextHandler } from './poller.ts';
 import { OutboxSender } from './sender.ts';
 
@@ -99,7 +100,7 @@ export async function checkChat(api: Api, chatId: number): Promise<string | unde
 }
 
 /** How a registration ended, as the reply shows it. */
-export type RegistrationOutcome = { ok: true; name: string } | { ok: false; reason: string };
+export type RegistrationOutcome = { ok: true; name: string; bootstrapCreated?: boolean } | { ok: false; reason: string };
 
 /**
  * The `telegram` adapter (AD-10) behind the `Messenger` port: an outbox sender, a long-polling
@@ -146,6 +147,7 @@ export class TelegramMessenger implements Messenger {
     this.registerNotice(INTAKE_REPLY, renderIntakeReply);
     this.registerNotice(RELEASED, renderReleased);
     this.registerNotice(RELEASE_FAILED, renderReleaseFailed);
+    this.registerNotice(ONBOARDING_BLOCKED, renderOnboardingBlocked);
   }
 
   /** The env templates render with: callbacks rows, clock and time zone. */
@@ -281,7 +283,7 @@ export class TelegramMessenger implements Messenger {
   /** The Registration reply to a `/register` message: silent on success, loud `registration_failed` otherwise. */
   replyRegistration(chatId: number, messageId: number | undefined, outcome: RegistrationOutcome): void {
     const drafts = outcome.ok
-      ? registrationReplyCard.render({ name: outcome.name, reply_to: messageId }, this.#env)
+      ? registrationReplyCard.render({ name: outcome.name, bootstrap: outcome.bootstrapCreated === true, reply_to: messageId }, this.#env)
       : registrationFailedCard.render({ reason: outcome.reason, reply_to: messageId }, this.#env);
     this.enqueue(chatId, drafts, null);
   }

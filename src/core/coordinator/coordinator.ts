@@ -8,7 +8,7 @@ import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
 import { projectSchema, taskSchema, waitingReasonSchema, type Project, type Task, type TaskKind, type TaskState, type WaitingReason } from '../domain/task.ts';
-import { approvalRefusal, bumpContract, resolveDependencies } from './drafts.ts';
+import { approvalRefusal, bootstrapDraft, bumpContract, resolveDependencies, writeDraft } from './drafts.ts';
 import { DEFAULT_STAGE_RETRIES, DRAFT_CARD, transition, type TransitionContext } from './transitions.ts';
 
 /** The Intake Role, whose Stage a draft runs in state `draft` (AD-9). */
@@ -47,6 +47,11 @@ export interface CreateTaskInput {
   ready?: boolean;
   /** Rows written with the Task, inside its creation transaction (contract, source, Owner message). */
   rows?: (task: Task) => void;
+  /**
+   * A bootstrap's declared Evidence kinds, in Recipe order (AD-13): its contract v1 gets one criterion per
+   * kind and its Branch is prepared. Registration always passes them; a bootstrap made without them has neither.
+   */
+  evidence_kinds?: readonly EvidenceKind[];
 }
 
 /** Writes rows that belong to an event, inside its transaction, only when the event is applied. */
@@ -185,6 +190,12 @@ export class Coordinator {
         let effects = 0;
         if (stageId !== null) {
           this.#insertEffect(task.id, { kind: 'start_stage', stage_id: stageId, task_id: task.id, role: INTAKE_ROLE, attempt: 1 });
+          effects++;
+        }
+        if (bootstrap && input.evidence_kinds !== undefined) {
+          // Contract v1 and its Branch, in the `bootstrap_created` transaction; no contract file is committed (AD-13).
+          writeDraft(this.#store, task.id, bootstrapDraft(input.evidence_kinds), input.evidence_kinds, now);
+          this.#insertEffect(task.id, { kind: 'prepare_branch', task_id: task.id });
           effects++;
         }
         input.rows?.(task);
@@ -511,6 +522,9 @@ export class Coordinator {
       });
     }
     this.#store.updateTask(task.id, { ...outcome.patch, state: outcome.next, updated_at: now });
+    if (outcome.projectPatch !== undefined) {
+      this.#store.setBootstrapAccepted(task.project_id, outcome.projectPatch.bootstrap_accepted_at);
+    }
     this.#store.appendStageEvent({
       id: this.#newId(),
       task_id: task.id,

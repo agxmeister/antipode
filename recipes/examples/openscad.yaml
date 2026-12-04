@@ -1,0 +1,30 @@
+# Recipe for an OpenSCAD Project (spine AD-7, AD-19): the model is `main.scad` at the repo root.
+# Every step runs on the host through the `openscad` capability; `config.yaml` maps it to this host's
+# OpenSCAD binary (`capabilities: { openscad: /Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD }`),
+# which each step calls as "$ANTIPOD_CAPABILITY". Outputs go to "$ANTIPOD_OUT".
+name: hinge
+evidence_kinds: [render, file]
+demo: { kind: file, step: demo }
+fixtures: null
+steps:
+  # The model compiles and exports: a syntax or CGAL error fails the test.
+  test:
+    runner: host
+    capability: openscad
+    cmd: '"$ANTIPOD_CAPABILITY" --export-format binstl -o "$ANTIPOD_OUT/main.stl" main.scad'
+    timeout: 10m
+  # Two PNG views (render Evidence) and the STL (file Evidence).
+  evidence:
+    runner: host
+    capability: openscad
+    cmd: >-
+      "$ANTIPOD_CAPABILITY" --render --autocenter --viewall --imgsize=1280,960 --camera=0,0,0,55,0,25,0 -o "$ANTIPOD_OUT/iso.png" main.scad &&
+      "$ANTIPOD_CAPABILITY" --render --autocenter --viewall --imgsize=1280,960 --projection=ortho --camera=0,0,0,0,0,0,0 -o "$ANTIPOD_OUT/top.png" main.scad &&
+      "$ANTIPOD_CAPABILITY" --export-format binstl -o "$ANTIPOD_OUT/main.stl" main.scad
+    timeout: 15m
+  # The STL the Owner can open in a slicer.
+  demo:
+    runner: host
+    capability: openscad
+    cmd: '"$ANTIPOD_CAPABILITY" --export-format binstl -o "$ANTIPOD_OUT/main.stl" main.scad'
+    timeout: 10m

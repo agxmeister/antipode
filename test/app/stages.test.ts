@@ -34,7 +34,7 @@ interface Harness {
   home: TempHome;
   daemon: Daemon;
   fake: string;
-  /** Creates a Project `training` and a queued bootstrap Task (task_no assigned) with its worktree. */
+  /** Creates a Project `training` (its bootstrap accepted) and a queued feature Task (task_no assigned) with its worktree. */
   queuedTask(): Promise<Task>;
 }
 
@@ -55,11 +55,23 @@ async function harness(runs: FakeRun[], config: Record<string, unknown> = {}, op
     fake,
     async queuedTask() {
       project ??= await daemon.coordinator.createProject('training');
-      const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+      const task = await queuedFeature(daemon, project.id);
       mkdirSync(join(home.root, 'data', 'worktrees', 'training', String(task.task_no)), { recursive: true });
       return task;
     },
   };
+}
+
+/**
+ * A queued feature Task with its number, in a Project whose bootstrap is accepted, so the scheduler starts
+ * it and a Stage that keeps failing ends at the Stuck card (a bootstrap would be cancelled, AD-13).
+ */
+async function queuedFeature(daemon: Daemon, projectId: string, configSha: string | null = null): Promise<Task> {
+  const draft = await daemon.coordinator.createTask({ project_id: projectId, kind: 'feature', config_sha: configSha });
+  const now = new Date().toISOString();
+  daemon.store.updateTask(draft.id, { state: 'queued', task_no: daemon.store.nextTaskNo(projectId), updated_at: now });
+  daemon.store.setBootstrapAccepted(projectId, now);
+  return daemon.store.getTask(draft.id)!;
 }
 
 /** Output no event maps: an Implementer whose home role.yaml asks for `EvidenceOutput` (AD-15 layering). */
@@ -100,7 +112,7 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     expect(stage).toMatchObject({ role: 'implementer', attempt: 1, status: 'succeeded', retries: 2, output: DONE });
     expect(stage?.started_at).not.toBeNull();
     const events = appliedEvents(daemon, task);
-    expect(events.slice(0, 4).map((event) => event.type)).toEqual(['bootstrap_created', 'scheduler_start', 'stage_started', 'implementer_done']);
+    expect(events.slice(0, 4).map((event) => event.type)).toEqual(['new_draft', 'scheduler_start', 'stage_started', 'implementer_done']);
     expect(daemon.store.stageEventsOfTask(task.id)[3]).toMatchObject({ from_state: 'implementing', to_state: 'testing' });
     expect(events[3]?.payload).toEqual({ type: 'implementer_done', stage_id: stage?.id, usage: USAGE });
     const transcript = join(home.root, 'data', 'stages', `${stage?.id}.jsonl`);
@@ -261,7 +273,7 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     await vi.waitFor(() => expect(daemon.stages.running()).toEqual([]));
     expect(stateOf(daemon, task)).toBe('cancelled');
     expect(fakeCalls(fake)).toHaveLength(1);
-    expect(appliedEvents(daemon, task).map((event) => event.type)).toEqual(['bootstrap_created', 'scheduler_start', 'stage_started', 'cancel']);
+    expect(appliedEvents(daemon, task).map((event) => event.type)).toEqual(['new_draft', 'scheduler_start', 'stage_started', 'cancel']);
     expect(daemon.store.stageEventsOfTask(task.id).filter((row) => row.status === 'ignored')).toEqual([]);
   });
 
@@ -387,7 +399,7 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     try {
       const [stage] = ts.store.stagesOfTask(task.id);
       expect(stage?.status).toBe('running');
-      expect(ts.store.stageEventsOfTask(task.id).map((row) => row.event_type)).toEqual(['bootstrap_created', 'scheduler_start', 'stage_started']);
+      expect(ts.store.stageEventsOfTask(task.id).map((row) => row.event_type)).toEqual(['new_draft', 'scheduler_start', 'stage_started']);
     } finally {
       ts.close();
     }
@@ -416,7 +428,7 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     const sha = remote.commit({ '.antipod/roles/implementer/role.yaml': 'output_schema: implementer\npermission_mode: dontAsk\nretries: 0\nmax_turns: 7\n' });
     await new GitRepo({ dataDir: join(home.root, 'data'), secretsDir: join(home.root, 'secrets') }).ensureClone(remote.dir, 'training');
     const project = await daemon.coordinator.createProject('training');
-    const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap', config_sha: sha });
+    const task = await queuedFeature(daemon, project.id, sha);
     mkdirSync(join(home.root, 'data', 'worktrees', 'training', String(task.task_no)), { recursive: true });
     await daemon.tick();
     await vi.waitFor(() => expect(stateOf(daemon, task)).toBe('stuck'));

@@ -6,6 +6,7 @@ import { GitRepo } from '../../src/adapters/git/repo.ts';
 import { bootDaemon, type Daemon } from '../../src/app/daemon.ts';
 import { Registration } from '../../src/app/registration.ts';
 import { Coordinator } from '../../src/core/coordinator/coordinator.ts';
+import { fakeClaudeDir, pathWithFakeClaude, setFakeRuns } from '../helpers/claude.ts';
 import { fakeClock } from '../helpers/clock.ts';
 import { createTempRemote, validRecipe } from '../helpers/git.ts';
 import { createTempHome } from '../helpers/home.ts';
@@ -54,6 +55,60 @@ describe('Registration', () => {
     expect(h.ts.store.projectByChat(CHAT_ID)).toMatchObject({ name: 'training', repo_url: remote.dir });
     expect(h.repos()).toEqual(['training.git']);
     expect(existsSync(join(h.data, 'worktrees', 'training', '_main', 'antipod.yaml'))).toBe(true);
+  });
+
+  it('creates the bootstrap Task #1: queued, contract v1 with one criterion per Evidence kind in Recipe order, prepare_branch (AD-13)', async () => {
+    const h = harness();
+    const remote = remoteWith(validRecipe());
+    const result = await h.registration.register({ repo: remote.dir, chatId: CHAT_ID });
+    expect(result).toMatchObject({ ok: true, bootstrapCreated: true });
+    const [boot] = h.ts.store.tasksInStates(['queued']);
+    expect(boot).toMatchObject({ kind: 'bootstrap', task_no: 1, title: 'Bootstrap · Recipe check', slug: 'bootstrap-recipe-check', config_sha: remote.sha('main') });
+    expect(h.ts.store.latestContract(boot!.id)).toMatchObject({ version: 1 });
+    expect(h.ts.store.criteriaOf(boot!.id).map((c) => [c.ac_no, c.text, c.required_evidence, c.status])).toEqual([
+      [1, 'The Recipe produces screenshot Evidence of the change', 'screenshot', 'active'],
+      [2, 'The Recipe produces screencast Evidence of the change', 'screencast', 'active'],
+      [3, 'The Recipe produces file Evidence of the change', 'file', 'active'],
+    ]);
+    expect(h.ts.store.effectsOfTask(boot!.id).map((row) => row.effect)).toEqual([{ kind: 'prepare_branch', task_id: boot!.id }]);
+    expect(h.ts.store.stageEventsOfTask(boot!.id).map((row) => row.event_type)).toEqual(['bootstrap_created']);
+  });
+
+  it('re-register makes a new bootstrap only when the last one is cancelled or there is none; numbers continue (AD-13)', async () => {
+    const h = harness();
+    const remote = remoteWith(validRecipe());
+    const first = await h.registration.register({ repo: remote.dir, chatId: CHAT_ID });
+    if (!first.ok) throw new Error(first.reason);
+    const bootstraps = () => h.ts.store.tasksInStates(['queued', 'cancelled', 'released']).filter((task) => task.kind === 'bootstrap');
+    // Active: none made.
+    expect(await h.registration.register({ repo: remote.dir, chatId: CHAT_ID })).toMatchObject({ ok: true, bootstrapCreated: false });
+    expect(bootstraps()).toHaveLength(1);
+    // Blocked: a new one, numbered after it.
+    h.ts.store.updateTask(bootstraps()[0]!.id, { state: 'cancelled', cancel_reason: 'onboarding_blocked', updated_at: '2026-11-08T12:00:00.000Z' });
+    expect(await h.registration.register({ repo: remote.dir, chatId: CHAT_ID })).toMatchObject({ ok: true, bootstrapCreated: true });
+    expect(bootstraps().map((task) => [task.task_no, task.state])).toEqual([
+      [1, 'cancelled'],
+      [2, 'queued'],
+    ]);
+    // Released: none made.
+    h.ts.store.updateTask(bootstraps()[1]!.id, { state: 'released', updated_at: '2026-11-08T12:00:00.000Z' });
+    expect(await h.registration.register({ repo: remote.dir, chatId: CHAT_ID })).toMatchObject({ ok: true, bootstrapCreated: false });
+    expect(bootstraps()).toHaveLength(2);
+  });
+
+  it('a Project registered before bootstraps existed gets one on re-register', async () => {
+    const h = harness();
+    const remote = remoteWith(validRecipe());
+    const first = await h.registration.register({ repo: remote.dir, chatId: CHAT_ID });
+    if (!first.ok) throw new Error(first.reason);
+    // As if registered by an earlier version: the Project row with no bootstrap Task.
+    h.ts.db.prepare("DELETE FROM effects").run();
+    h.ts.db.prepare("DELETE FROM stage_events").run();
+    h.ts.db.prepare("DELETE FROM criteria").run();
+    h.ts.db.prepare("DELETE FROM contracts").run();
+    h.ts.db.prepare("DELETE FROM tasks").run();
+    expect(await h.registration.register({ repo: remote.dir, chatId: CHAT_ID })).toMatchObject({ ok: true, bootstrapCreated: true });
+    expect(h.ts.store.tasksInStates(['queued'])).toEqual([expect.objectContaining({ kind: 'bootstrap', task_no: 1 })]);
   });
 
   it('refuses without a repo argument', async () => {
@@ -241,7 +296,9 @@ describe('/register through the daemon (fake Api, AD-24)', () => {
     const tg = fakeTelegram();
     tg.respond('getChat', (payload) => ({ id: payload['chat_id'], type: 'supergroup', title: 'Antipode · Training' }));
     tg.respond('getMe', () => ({ id: 1, is_bot: true, first_name: 'Antipode', username: 'antipode_bot', can_read_all_group_messages: true }));
-    const daemon = await bootDaemon({ env: home.env, telegramApi: tg.api });
+    // The bootstrap /register creates runs on the fake claude, held so it sends nothing (AD-24).
+    setFakeRuns(fakeClaudeDir(home.root), [{ structured_output: { status: 'done', summary: 'held' }, sleepMs: 60_000 }]);
+    const daemon = await bootDaemon({ env: { ...home.env, PATH: pathWithFakeClaude() }, telegramApi: tg.api });
     return { daemon, tg };
   }
 
@@ -264,7 +321,7 @@ describe('/register through the daemon (fake Api, AD-24)', () => {
     const rows = daemon.store.outboxOfChat(CHAT_ID);
     expect(rows.map((r) => r.kind)).toEqual(['registration_reply']);
     expect(tg.callsOf('sendMessage')).toEqual([
-      expect.objectContaining({ chat_id: CHAT_ID, text: 'Training registered', disable_notification: true, reply_parameters: { message_id: 77, allow_sending_without_reply: true } }),
+      expect.objectContaining({ chat_id: CHAT_ID, text: 'Training registered · bootstrap running', disable_notification: true, reply_parameters: { message_id: 77, allow_sending_without_reply: true } }),
     ]);
     await daemon.stop('test');
   });

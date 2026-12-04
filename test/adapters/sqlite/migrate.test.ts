@@ -33,10 +33,31 @@ describe('sqlite migrations', () => {
     migrate(db, migrations.slice(0, 11));
     db.pragma('foreign_keys = OFF');
     db.prepare("INSERT INTO stages (id, task_id, role, attempt, status, created_at) VALUES ('s', 't', 'implementer', 1, 'failed', 'now')").run();
-    expect(migrate(db).applied).toEqual([12]);
+    expect(migrate(db, migrations.slice(0, 12)).applied).toEqual([12]);
     expect(db.prepare("SELECT detail FROM stages WHERE id = 's'").get()).toEqual({ detail: null });
     const columns = db.prepare("SELECT name, \"notnull\" AS required FROM pragma_table_info('stages')").all() as Array<{ name: string; required: number }>;
     expect(columns.find((c) => c.name === 'detail')).toEqual({ name: 'detail', required: 0 });
+    db.close();
+  });
+
+  it('0013 adds bootstrap_accepted_at, backfilled from a released bootstrap, and a nullable tasks.cancel_reason (AD-13, AD-23)', () => {
+    const db = freshDb();
+    migrate(db, migrations.slice(0, 12));
+    const project = db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, '2026-11-01T00:00:00.000Z')");
+    for (const id of ['released', 'running', 'none']) project.run(id, id);
+    const task = db.prepare(
+      "INSERT INTO tasks (id, project_id, kind, state, budget_used, budget_limit, review_round, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 5, 0, '2026-11-01T00:00:00.000Z', ?)",
+    );
+    task.run('t1', 'released', 'bootstrap', 'released', '2026-11-02T10:00:00.000Z');
+    task.run('t2', 'running', 'bootstrap', 'in_review', '2026-11-02T11:00:00.000Z');
+    task.run('t3', 'none', 'feature', 'released', '2026-11-02T12:00:00.000Z');
+    expect(migrate(db).applied).toEqual([13]);
+    expect(db.prepare('SELECT id, bootstrap_accepted_at FROM projects ORDER BY id').all()).toEqual([
+      { id: 'none', bootstrap_accepted_at: null },
+      { id: 'released', bootstrap_accepted_at: '2026-11-02T10:00:00.000Z' },
+      { id: 'running', bootstrap_accepted_at: null },
+    ]);
+    expect(db.prepare("SELECT cancel_reason FROM tasks WHERE id = 't1'").get()).toEqual({ cancel_reason: null });
     db.close();
   });
 

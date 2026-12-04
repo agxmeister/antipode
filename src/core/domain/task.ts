@@ -56,6 +56,12 @@ export type TaskKind = z.infer<typeof taskKindSchema>;
 
 const isoTimestamp = z.iso.datetime();
 
+/**
+ * `tasks.cancel_reason` of a bootstrap whose first `test_failed`, `evidence_missing` or
+ * `stage_retries_exhausted` ended it: the Recipe produces no Evidence, the Project stays gated (AD-13).
+ */
+export const ONBOARDING_BLOCKED = 'onboarding_blocked';
+
 export const projectSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -66,6 +72,8 @@ export const projectSchema = z.object({
   repo_url: z.string().min(1).nullable(),
   /** Exclusive host capabilities the validated Recipe names, set at registration (AD-11 hint gate). */
   exclusive_capabilities: z.array(z.string().min(1)),
+  /** When the Project's bootstrap Task was released (AD-13); feature Tasks wait at the gate until then (AD-11). */
+  bootstrap_accepted_at: isoTimestamp.nullish(),
   created_at: isoTimestamp,
 });
 export type Project = z.infer<typeof projectSchema>;
@@ -96,6 +104,8 @@ export const taskSchema = z.object({
   title: z.string().nullish(),
   /** The Branch slug, `antipod/<task_no>-<slug>` (AD-5); set with the title. */
   slug: z.string().nullish(),
+  /** Why a transition cancelled the Task on its own (`onboarding_blocked`); null for every other end. */
+  cancel_reason: z.string().nullish(),
   created_at: isoTimestamp,
   updated_at: isoTimestamp,
 });

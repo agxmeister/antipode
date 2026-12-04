@@ -21,7 +21,7 @@ function setup() {
 }
 
 function project(name: string): Project {
-  return { id: ulid(), name, paused_at: null, telegram_chat_id: null, repo_url: null, exclusive_capabilities: [], created_at: NOW };
+  return { id: ulid(), name, paused_at: null, telegram_chat_id: null, repo_url: null, exclusive_capabilities: [], bootstrap_accepted_at: null, created_at: NOW };
 }
 
 function task(projectId: string, overrides: Partial<Task> = {}): Task {
@@ -96,7 +96,7 @@ describe('SqliteStore', () => {
 
     const t = task(p.id);
     ts.store.insertTask(t);
-    expect(ts.store.getTask(t.id)).toEqual({ ...t, title: null, slug: null });
+    expect(ts.store.getTask(t.id)).toEqual({ ...t, title: null, slug: null, cancel_reason: null });
     expect(ts.store.nextTaskNo(p.id)).toBe(1);
     ts.store.updateTask(t.id, { title: 'Rest timer', slug: 'rest-timer', updated_at: t.updated_at });
     expect(ts.store.getTask(t.id)).toMatchObject({ title: 'Rest timer', slug: 'rest-timer' });
@@ -295,8 +295,15 @@ describe('SqliteStore', () => {
     expect(ts.store.countTasksInStates(['implementing', 'in_review'])).toBe(3);
     expect(ts.store.countTasksInStates(['queued'])).toBe(2);
     expect(ts.store.countTasksInStates([])).toBe(0);
+    // The gate reads projects.bootstrap_accepted_at (AD-13), not the bootstrap Task's state.
+    expect(ts.store.bootstrapReleased(a.id)).toBe(false);
+    expect(ts.store.bootstrapReleased(b.id)).toBe(false);
+    ts.store.setBootstrapAccepted(b.id, '2026-11-08T12:00:03.000Z');
+    ts.store.setBootstrapAccepted(b.id, '2026-11-08T12:00:09.000Z');
     expect(ts.store.bootstrapReleased(a.id)).toBe(false);
     expect(ts.store.bootstrapReleased(b.id)).toBe(true);
+    expect(ts.store.getProject(b.id)?.bootstrap_accepted_at).toBe('2026-11-08T12:00:03.000Z');
+    expect(() => ts.store.setBootstrapAccepted('missing', NOW)).toThrow(/not found/);
   });
 
   it('dependencies: insert is idempotent, dependenciesOf returns the Tasks, foreign keys hold', () => {

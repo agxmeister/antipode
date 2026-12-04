@@ -68,7 +68,7 @@ export interface Daemon {
   readonly stages: Stages;
   /** The Coordinator-run `testing` Stage: push, then the Recipe `test` step (AD-13); the `run_test_step` handler. */
   readonly testStep: TestStep;
-  /** The `integrating` Stage, the release and the worktree removal (AD-13); the `integrate`, `run_release` and `remove_worktree` handlers. */
+  /** The `integrating` Stage, the release and the worktree removal (AD-13); the `integrate`, `run_release`, `remove_worktree` and `delete_branch` handlers. */
   readonly integration: Integration;
   /** Drafts from Owner text and the inbox, the Draft card's commands and the Branch effects (CAP-6..9). */
   readonly intake: Intake;
@@ -302,6 +302,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     executor.register('integrate', (effect) => integrations.integrate(effect));
     executor.register('run_release', (effect) => integrations.release(effect));
     executor.register('remove_worktree', (effect) => integrations.removeWorktree(effect));
+    executor.register('delete_branch', (effect) => integrations.deleteBranch(effect));
     executor.register('cancel_stage', (effect) => {
       stages.cancelStage(effect);
       tests.cancel(effect);

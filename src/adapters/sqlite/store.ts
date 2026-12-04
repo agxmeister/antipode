@@ -53,6 +53,7 @@ const TASK_COLUMNS = [
   'config_sha',
   'title',
   'slug',
+  'cancel_reason',
   'created_at',
   'updated_at',
 ] as const;
@@ -271,6 +272,7 @@ export class SqliteStore implements Store {
     getTelegramMessage: Statement;
     latestCardOfTask: Statement;
     setExclusiveCapabilities: Statement;
+    setBootstrapAccepted: Statement;
     insertStepRun: Statement;
     getStepRun: Statement;
     finishStepRun: Statement;
@@ -298,7 +300,7 @@ export class SqliteStore implements Store {
       getTask: db.prepare('SELECT * FROM tasks WHERE id = ?'),
       nextTaskNo: db.prepare('SELECT COALESCE(MAX(task_no), 0) + 1 AS next FROM tasks WHERE project_id = ?'),
       queuedTasks: db.prepare("SELECT * FROM tasks WHERE state = 'queued' ORDER BY created_at, id"),
-      bootstrapReleased: db.prepare("SELECT 1 FROM tasks WHERE project_id = ? AND kind = 'bootstrap' AND state = 'released' LIMIT 1"),
+      bootstrapReleased: db.prepare('SELECT 1 FROM projects WHERE id = ? AND bootstrap_accepted_at IS NOT NULL'),
       insertDependency: db.prepare('INSERT INTO task_dependencies (task_id, depends_on_task_id) VALUES (?, ?) ON CONFLICT DO NOTHING'),
       dependenciesOf: db.prepare(
         `SELECT t.* FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_task_id
@@ -398,6 +400,7 @@ export class SqliteStore implements Store {
         `SELECT * FROM telegram_messages WHERE task_id = ? AND kind GLOB '*_card' ORDER BY message_id DESC LIMIT 1`,
       ),
       setExclusiveCapabilities: db.prepare('UPDATE projects SET exclusive_capabilities = ? WHERE id = ?'),
+      setBootstrapAccepted: db.prepare('UPDATE projects SET bootstrap_accepted_at = COALESCE(bootstrap_accepted_at, ?) WHERE id = ?'),
       insertStepRun: db.prepare(insertSql('step_runs', STEP_RUN_COLUMNS)),
       getStepRun: db.prepare('SELECT * FROM step_runs WHERE id = ?'),
       finishStepRun: db.prepare(
@@ -454,8 +457,14 @@ export class SqliteStore implements Store {
     }
   }
 
+  setBootstrapAccepted(projectId: string, at: string): void {
+    if (this.#stmt.setBootstrapAccepted.run(at, projectId).changes !== 1) {
+      throw new Error(`projects row ${projectId} not found`);
+    }
+  }
+
   insertTask(task: Task): void {
-    this.#stmt.insertTask.run({ ...task, title: task.title ?? null, slug: task.slug ?? null });
+    this.#stmt.insertTask.run({ ...task, title: task.title ?? null, slug: task.slug ?? null, cancel_reason: task.cancel_reason ?? null });
   }
 
   getTask(id: string): Task | undefined {

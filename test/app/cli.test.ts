@@ -55,11 +55,13 @@ describe('antipod register (CLI fallback, AD-10)', () => {
     remote.commit({ 'antipod.yaml': validRecipe() });
     const d = deps(home);
     expect(await main(['register', remote.dir, '--chat-id', String(CHAT_ID)], d.deps)).toBe(0);
-    expect(d.out).toEqual(['antipod register: Training registered']);
+    expect(d.out).toEqual(['antipod register: Training registered · bootstrap running']);
     expect(d.tg.callsOf('sendMessage')).toEqual([]);
     expect(d.tg.callsOf('getChat')).toEqual([{ chat_id: CHAT_ID }]);
     const db = new Database(join(home.root, 'data', 'antipod.db'), { readonly: true });
     expect(db.prepare('SELECT name, repo_url, telegram_chat_id FROM projects').all()).toEqual([{ name: 'training', repo_url: remote.dir, telegram_chat_id: CHAT_ID }]);
+    // The bootstrap waits in the database; the daemon's next boot prepares its Branch and starts it (AD-13).
+    expect(db.prepare('SELECT kind, task_no, state, title FROM tasks').all()).toEqual([{ kind: 'bootstrap', task_no: 1, state: 'queued', title: 'Bootstrap · Recipe check' }]);
     db.close();
   });
 

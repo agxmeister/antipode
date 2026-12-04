@@ -295,6 +295,36 @@ export class GitRepo implements Repo {
     await this.#git(['--git-dir', dir, 'worktree', 'prune']);
   }
 
+  async deleteTaskBranch(name: string, taskNo: number): Promise<void> {
+    const dir = this.cloneDir(name);
+    await this.removeTaskWorktree(name, taskNo);
+    const local = await this.#branchesOf(name, 'refs/heads/', taskNo);
+    const tracked = await this.#branchesOf(name, 'refs/remotes/origin/', taskNo);
+    for (const branch of local) {
+      await this.#git(['--git-dir', dir, 'branch', '--quiet', '-D', branch]);
+    }
+    for (const branch of new Set([...local, ...tracked])) {
+      try {
+        await this.#git(['--git-dir', dir, 'push', '--quiet', 'origin', '--delete', `refs/heads/${branch}`]);
+      } catch (error) {
+        // Already gone on the remote: nothing left to delete.
+        if (!(error instanceof GitError && /remote ref does not exist|unable to delete .*: remote ref does not exist/i.test(error.stderr))) throw error;
+      }
+      await this.#git(['--git-dir', dir, 'update-ref', '-d', `refs/remotes/origin/${branch}`]);
+    }
+    this.#log.info({ event: 'task_branch_deleted', project: name, task_no: taskNo, branches: [...new Set([...local, ...tracked])] }, 'task_branch_deleted');
+  }
+
+  /** Branch names `antipod/<taskNo>-*` under `prefix` (`refs/heads/` or `refs/remotes/origin/`) of the clone `name`. */
+  async #branchesOf(name: string, prefix: string, taskNo: number): Promise<string[]> {
+    const out = await this.#git(['--git-dir', this.cloneDir(name), 'for-each-ref', '--format=%(refname)', `${prefix}antipod/${taskNo}-*`]);
+    return out
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith(prefix))
+      .map((line) => line.slice(prefix.length));
+  }
+
   async isAncestor(name: string, ancestor: string, descendant: string): Promise<boolean> {
     try {
       await this.#git(['--git-dir', this.cloneDir(name), 'merge-base', '--is-ancestor', ancestor, descendant]);

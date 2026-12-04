@@ -479,6 +479,7 @@ export class Stages {
       budgetSpent: cause === 'budget_spent',
       blocked: cause === 'implementer_blocked',
       ...(demoStep === undefined ? {} : { demoStep }),
+      ...(task.kind === 'bootstrap' ? { bootstrap: true } : {}),
     };
   }
 
@@ -664,6 +665,8 @@ export interface LoopBrief {
   rejected?: readonly RejectedEvidence[];
   /** For the Evidence Producer: the Recipe's `demo` step, or null when the Recipe declares no Demo. */
   demoStep?: string | null;
+  /** A bootstrap Task (AD-13): the Implementer makes one small visible change and nothing else. */
+  bootstrap?: boolean;
 }
 
 /** One current Evidence row as the Evidence-mode brief lists it. */
@@ -782,6 +785,22 @@ function priorLines(brief: LoopBrief): string[] {
   ];
 }
 
+/**
+ * The bootstrap's ask (AD-13): it checks the Recipe, not a feature, so the Implementer makes one small change
+ * that every declared Evidence kind will show, and nothing else.
+ */
+function bootstrapLines(criteria: readonly CriterionRow[]): string[] {
+  const kinds = [...new Set(criteria.map((criterion) => criterion.required_evidence))].join(', ');
+  return [
+    '### Bootstrap',
+    '',
+    `This Task checks that the Project's Recipe produces Evidence (${kinds}); it is never merged.`,
+    'Make one small, visible change that every one of those Evidence kinds will show, and nothing else:',
+    'no refactoring, no new features, no other files touched.',
+    '',
+  ];
+}
+
 /** What the Evidence Producer is told about the Demo (Owner decision 2026-11-30). */
 function demoLines(step: string | null | undefined): string[] {
   if (step === undefined) return [];
@@ -804,6 +823,7 @@ export function renderLoopBrief(brief: LoopBrief): string {
   const lap = brief.lastLap;
   switch (brief.role) {
     case 'implementer': {
+      if (brief.bootstrap === true) lines.push(...bootstrapLines(brief.criteria));
       const blocked = lap?.implementer.status === 'blocked';
       const evidence = lap === undefined ? [] : evidenceLines(lap, brief.rejected);
       const corrected = lap?.correction !== undefined || lap?.integration !== undefined;

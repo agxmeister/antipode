@@ -2,7 +2,7 @@
 title: 'Bootstrap gate and end-to-end smoke test'
 type: 'feature'
 created: '2026-12-04'
-status: 'ready-for-dev'
+status: 'in-progress'
 baseline_commit: '19190dcacb770dbe664bc73fca1f827cc7a8a146'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -86,13 +86,13 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] migration 0013, `store.ts`, `task.ts`, `effects.ts` -- columns, backfill, gate read, `delete_branch` -- AD-23, AD-12
-- [ ] `coordinator.ts`, `transitions.ts` + table test -- bootstrap contract, cancel arrows, release effects, copy modes -- AD-3, AD-13
-- [ ] `ports/repo.ts`, `adapters/git/repo.ts` + git test -- `deleteTaskBranch` -- AD-5
-- [ ] `registration.ts`, `cli.ts`, `cards/registration.ts` + registration tests -- create/re-create bootstrap, reply copy -- FR-1, FR-3
-- [ ] `stages.ts`, `integration.ts`, `daemon.ts` -- brief, `delete_branch` handler
-- [ ] `cards/onboarding.ts`, `cards/review.ts`, `messenger.ts`, `app/review.ts` -- notice + log document, bootstrap card copy -- AD-10
-- [ ] `recipes/examples/openscad.yaml`, `test/helpers/daemon.ts`, `test/app/smoke.test.ts` -- smoke test plus one loop test per matrix row -- AD-24
+- [x] migration 0013, `store.ts`, `task.ts`, `effects.ts` -- columns, backfill, gate read, `delete_branch` -- AD-23, AD-12
+- [x] `coordinator.ts`, `transitions.ts` + table test -- bootstrap contract, cancel arrows, release effects, copy modes -- AD-3, AD-13
+- [x] `ports/repo.ts`, `adapters/git/repo.ts` + git test -- `deleteTaskBranch` -- AD-5
+- [x] `registration.ts`, `cli.ts`, `cards/registration.ts` + registration tests -- create/re-create bootstrap, reply copy -- FR-1, FR-3
+- [x] `stages.ts`, `integration.ts`, `daemon.ts` -- brief, `delete_branch` handler
+- [x] `cards/onboarding.ts`, `cards/review.ts`, `messenger.ts`, `app/review.ts` -- notice + log document, bootstrap card copy -- AD-10
+- [x] `recipes/examples/openscad.yaml`, `test/helpers/daemon.ts`, `test/app/smoke.test.ts` -- smoke test plus one loop test per matrix row -- AD-24
 
 **Acceptance Criteria:**
 - Given a temp remote holding `openscad.yaml` as `antipod.yaml` and `main.scad`, a fake `openscad` capability script and the fake `claude`, when `/register` arrives as a Telegram update and the Owner taps Accept and 10 s pass, then the transformer has recorded the reply, two Evidence messages, the `#1 Bootstrap · Recipe check` card and `✅ Project active`; the Task is `released`; the remote has no `antipod/1-*` Branch; and remote `main` is unchanged.
@@ -109,6 +109,12 @@ context:
 - `pnpm build && pnpm typecheck && pnpm lint && pnpm test` -- expected: all exit 0
 
 ## Implementation Notes
+
+- `createTask({kind: 'bootstrap'})` writes contract v1 and emits `prepare_branch` only when `evidence_kinds` is passed. Registration always passes it; core and daemon tests still use a bare bootstrap as a cheap queued fixture.
+- The `settled` Review-card edit doubles as the `released` line for a bootstrap: the card template picks `✅ Accepted` / `✅ Project active` by `tasks.kind`, and the toast is `Accepted.`.
+- Registration creates the bootstrap after its last git call. Feature-Task daemon tests (`loop`, `intake`) pause that bootstrap right after `register` (`holdBootstrap` in `test/helpers/daemon.ts`), so it never runs a Stage and features stay gated; the helper asserts no `scheduler_start` slipped in.
+- Tests that rode on a bootstrap reaching `stuck` (`stages`, `daemon`, `recovery`) now use a queued feature or expect `cancelled(onboarding_blocked)`; `registration.test`'s daemon boots with the fake `claude` on `PATH`, since `/register` now starts a Stage.
+- The Review card title follows DESIGN `review-card.titlePattern`: `#1 · Bootstrap · Recipe check`.
 
 ## Spec Change Log
 

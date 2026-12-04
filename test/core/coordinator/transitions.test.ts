@@ -5,6 +5,7 @@ import {
   BUDGET_SPENT_REASON,
   DRAFT_CARD,
   INTAKE_FAILED,
+  ONBOARDING_BLOCKED_NOTICE,
   RELEASE_FAILED,
   RELEASED,
   REVIEW,
@@ -152,6 +153,18 @@ for (const state of TASK_STATES) {
   }
 }
 
+/** A bootstrap Task differs only on its three failure arrows and on `undo_expired` (AD-13). */
+const BOOTSTRAP_EXPECTED: Record<TaskState, Partial<Record<EventType, TaskState>>> = Object.fromEntries(
+  TASK_STATES.map((state) => {
+    const row = { ...EXPECTED[state] };
+    if (row.stage_retries_exhausted !== undefined) row.stage_retries_exhausted = 'cancelled';
+    return [state, row];
+  }),
+) as Record<TaskState, Partial<Record<EventType, TaskState>>>;
+BOOTSTRAP_EXPECTED.testing.test_failed = 'cancelled';
+BOOTSTRAP_EXPECTED.evidencing.evidence_missing = 'cancelled';
+BOOTSTRAP_EXPECTED.accept_pending.undo_expired = 'released';
+
 describe('transitions table (AD-3)', () => {
   const pairs = TASK_STATES.flatMap((state) => EVENT_TYPES.map((type) => [state, type] as const));
 
@@ -166,6 +179,17 @@ describe('transitions table (AD-3)', () => {
     const f = fixture(state, type);
     const outcome = transition(f.task, f.stage, sample(type), ctx());
     const expected = EXPECTED[state][type];
+    if (expected === undefined) {
+      expect(outcome).toEqual({ ignored: 'invalid' });
+    } else {
+      expect(applied(outcome).next).toBe(expected);
+    }
+  });
+
+  it.each(pairs)('bootstrap: %s + %s', (state, type) => {
+    const f = fixture(state, type);
+    const outcome = transition({ ...f.task, kind: 'bootstrap' }, f.stage, sample(type), ctx());
+    const expected = BOOTSTRAP_EXPECTED[state][type];
     if (expected === undefined) {
       expect(outcome).toEqual({ ignored: 'invalid' });
     } else {
@@ -553,7 +577,55 @@ describe('undo windows (AD-3)', () => {
 
     const bootstrap = applied(transition(task('accept_pending', { current_stage_id: null, kind: 'bootstrap', undo_expires_at: closed }), undefined, sample('undo_expired'), ctx()));
     expect(bootstrap.next).toBe('released');
-    expect(bootstrap.effects).toEqual([settled]);
+    // Never integrated (AD-13): the card settles to `✅ Project active`, the Branch goes and the Project is accepted.
+    expect(bootstrap.effects).toEqual([settled, { kind: 'delete_branch', task_id: 'task-1' }]);
+    expect(bootstrap.projectPatch).toEqual({ bootstrap_accepted_at: NOW.toISOString() });
+    expect(feature.projectPatch).toBeUndefined();
+  });
+});
+
+describe('bootstrap onboarding (AD-13, CAP-3)', () => {
+  const boot = (state: TaskState, overrides: Partial<Task> = {}) => task(state, { kind: 'bootstrap', task_no: 1, ...overrides });
+  const blocked = (payload: Record<string, unknown>) => ({ kind: 'notify', notice_kind: ONBOARDING_BLOCKED_NOTICE, task_id: 'task-1', payload });
+
+  it('a first test_failed cancels with onboarding_blocked: no budget unit, no Implementer, the Branch kept, the loud notice', () => {
+    const outcome = applied(transition(boot('testing', { budget_used: 1 }), stage('testing'), sample('test_failed'), ctx()));
+    expect(outcome.next).toBe('cancelled');
+    expect(outcome.stageUpdate).toEqual({ status: 'succeeded', reason: null });
+    expect(outcome.patch).toMatchObject({ cancel_reason: 'onboarding_blocked', current_stage_id: null });
+    expect(outcome.patch.budget_used).toBeUndefined();
+    expect(outcome.startStage).toBeUndefined();
+    expect(outcome.effects).toEqual([blocked({ step: 'test' })]);
+  });
+
+  it('evidence_missing names the evidence step of the reporting Stage, with the Stage failure for when it never ran', () => {
+    const outcome = applied(transition(boot('evidencing'), stage('evidencing'), { type: 'evidence_missing', stage_id: CURRENT, reason: 'no Evidence for AC2' }, ctx()));
+    expect(outcome.next).toBe('cancelled');
+    expect(outcome.patch.cancel_reason).toBe('onboarding_blocked');
+    expect(outcome.effects).toEqual([blocked({ step: 'evidence', stage_id: CURRENT, role: 'evidence-producer', reason: 'no Evidence for AC2' })]);
+  });
+
+  it('stage_retries_exhausted after the last stage_failed carries that failure; a feature still goes to stuck', () => {
+    const failed = stage('implementing', { status: 'failed', attempt: 3, reason: 'launch', detail: 'no Role reviewer' });
+    const outcome = applied(transition(boot('implementing'), failed, { type: 'stage_retries_exhausted', reason: 'implementer Stage failed 3 times; last failure: launch (no Role reviewer)' }, ctx()));
+    expect(outcome.next).toBe('cancelled');
+    expect(outcome.patch).toMatchObject({ cancel_reason: 'onboarding_blocked', stuck_reason: null });
+    expect(outcome.effects).toEqual([blocked({ role: 'implementer', reason: 'launch', detail: 'no Role reviewer' })]);
+
+    const derived = applied(transition(boot('implementing'), stage('implementing', { attempt: 3 }), sample('stage_failed'), ctx()));
+    expect(derived.derived).toEqual([{ type: 'stage_retries_exhausted', reason: 'implementer Stage failed 3 times; last failure: timeout' }]);
+    expect(applied(transition(task('implementing'), failed, { type: 'stage_retries_exhausted' }, ctx())).next).toBe('stuck');
+  });
+
+  it('a bootstrap reaching Triage still ends at the Stuck card; blocking findings and rejected Evidence loop as for features', () => {
+    expect(applied(transition(boot('triage'), stage('triage'), { type: 'reason_written', stage_id: CURRENT, reason: 'needs a model' }, ctx())).next).toBe('stuck');
+    expect(applied(transition(boot('validating'), stage('validating'), sample('blocking_findings'), ctx())).next).toBe('implementing');
+    expect(applied(transition(boot('verifying'), stage('verifying'), sample('evidence_rejected'), ctx())).next).toBe('implementing');
+  });
+
+  it('a feature Task keeps its arrows: test_failed and evidence_missing re-enter implementing with a unit', () => {
+    expect(applied(transition(task('testing'), stage('testing'), sample('test_failed'), ctx())).patch).toMatchObject({ budget_used: 2 });
+    expect(applied(transition(task('evidencing'), stage('evidencing'), sample('evidence_missing'), ctx())).next).toBe('implementing');
   });
 });
 

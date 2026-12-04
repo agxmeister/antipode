@@ -105,13 +105,15 @@ describe('daemon', () => {
     await daemon.coordinator.applyEvent(task.id, { type: 'scheduler_start' });
     expect(daemon.store.getTask(task.id)).toMatchObject({ state: 'implementing', budget_used: 1 });
     // The commit hook drains without anyone calling drain(). The Task has no worktree, so every launch
-    // fails `launch` and is retried, never left pending, until the Task is stuck (AD-4).
-    await vi.waitFor(() => expect(daemon.store.getTask(task.id)?.state).toBe('stuck'));
+    // fails `launch` and is retried, never left pending, until its retries run out (AD-4); a bootstrap
+    // then ends `cancelled(onboarding_blocked)` (AD-13).
+    await vi.waitFor(() => expect(daemon.store.getTask(task.id)?.state).toBe('cancelled'));
+    expect(daemon.store.getTask(task.id)?.cancel_reason).toBe('onboarding_blocked');
     expect(daemon.store.effectsOfTask(task.id).map((row) => [row.kind, row.status])).toEqual([
       ['start_stage', 'done'],
       ['start_stage', 'done'],
       ['start_stage', 'done'],
-      // Every entry to stuck tells the Owner (CAP-13); without Telegram the notice is logged.
+      // The Onboarding-blocked notice; without Telegram it is logged.
       ['notify', 'done'],
     ]);
     expect(daemon.store.stagesOfTask(task.id).map((stage) => [stage.status, stage.reason])).toEqual([

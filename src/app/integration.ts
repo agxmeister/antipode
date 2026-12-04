@@ -30,7 +30,7 @@ export const VALIDATOR_ROLE = 'validator';
 export interface IntegrationOptions {
   store: Store;
   coordinator: Pick<Coordinator, 'applyEvent'>;
-  repo: Pick<Repo, 'fetch' | 'readFile' | 'isAncestor' | 'rebaseWorktree' | 'pushBranch' | 'fastForwardMain' | 'removeTaskWorktree'>;
+  repo: Pick<Repo, 'fetch' | 'readFile' | 'isAncestor' | 'rebaseWorktree' | 'pushBranch' | 'fastForwardMain' | 'removeTaskWorktree' | 'deleteTaskBranch'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
   stages: Pick<Stages, 'startStage'>;
   /** `$ANTIPOD_HOME/data`: a step run's `out/` is `data/steps/<id>/out/`. */
@@ -167,6 +167,19 @@ export class Integration {
     if (task === undefined || project === undefined || task.task_no === null) return;
     await repo.removeTaskWorktree(project.name, task.task_no);
     this.#log.info({ event: 'worktree_removed', task_id: task.id, task_no: task.task_no }, 'worktree_removed');
+  }
+
+  /**
+   * The `delete_branch` handler: a released bootstrap's worktree, local Branch and remote Branch go; it is
+   * never merged (AD-13).
+   */
+  async deleteBranch(effect: EffectOf<'delete_branch'>): Promise<void> {
+    const { store, repo } = this.#options;
+    const task = store.getTask(effect.task_id);
+    const project = task === undefined ? undefined : store.getProject(task.project_id);
+    if (task === undefined || project === undefined || task.task_no === null) return;
+    await repo.deleteTaskBranch(project.name, task.task_no);
+    this.#log.info({ event: 'branch_deleted', task_id: task.id, task_no: task.task_no }, 'branch_deleted');
   }
 
   /**
