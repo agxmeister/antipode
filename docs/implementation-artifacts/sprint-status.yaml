@@ -47,7 +47,7 @@ development_status:
   1-9-implement-validate-and-triage-loop: done
   1-10-evidence-production-ingest-and-rendering: done
   1-11-review-sequence-accept-and-correction: done
-  1-12-integration-and-release: review
+  1-12-integration-and-release: done
   1-13-bootstrap-gate-and-end-to-end-smoke-test: backlog
   1-14-owner-messages-and-controls: backlog
   1-15-read-only-commands: backlog
