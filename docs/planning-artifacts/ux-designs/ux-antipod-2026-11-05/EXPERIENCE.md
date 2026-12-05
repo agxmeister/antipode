@@ -149,7 +149,7 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 | Stuck | Stuck card (loud) | See Component Patterns. |
 | Release failed | Loud notice | `❌ #12 merged · release failed: ${reason}. Main not rolled back.` Buttons: `Retry release` · `Leave it`. |
 | Onboarding blocked | Loud notice in the Project group | `Training can't start: Recipe produces no visual Evidence (${step} failed).` Followed by the step log as a file. |
-| Bootstrap Review | Review | Same shape as any Review, with the title `#1 Bootstrap · Recipe check`. One criterion per Evidence kind the Recipe declares (FR-3). |
+| Bootstrap Review | Review | Same shape as any Review, with the title `#1 · Bootstrap · Recipe check`. One criterion per Evidence kind the Recipe declares (FR-3). |
 | Cancelled | Card edit | `Cancelled · branch kept`. The buttons are removed. |
 | Mac asleep / bot offline | Nothing can be sent while offline | NFR-6 can't be met while offline. On wake: queued updates are processed in order. Taps the Owner made while offline are answered with a short reply to their card, not a toast (the toast has expired). `/peek` requests older than 5 min are dropped. Then one silent notice per affected Project: `Back online · 2 Tasks resumed.` `[ASSUMPTION]` |
 | Intake or transcription failure | Owner's message | After the retry limit, `👀` is replaced by `👎` with a reply: `Couldn't read that voice note — send it again or type it.` or `Couldn't process that — send it again.` |
@@ -203,7 +203,7 @@ Protagonist: **agxmeister**, the Owner, on the phone in short gaps. The flows fo
 3. `👀`. The bot validates the Recipe.
    - If it fails: a loud `❌ Can't register: no Recipe at repo root`. The group stays unbound, and agxmeister fixes the Recipe and sends `/register` again.
 4. On success: `Training registered · bootstrap running`. The bot creates Task #1, the bootstrap.
-5. The bootstrap Review arrives: one Evidence message per Evidence kind the Recipe declares (a screencast, screenshots, the APK), then the card `#1 Bootstrap · Recipe check`.
+5. The bootstrap Review arrives: one Evidence message per Evidence kind the Recipe declares (a screencast, screenshots, the APK), then the card `#1 · Bootstrap · Recipe check`.
    - If the Recipe produces no visual Evidence, a loud Onboarding-blocked notice arrives instead, with the step log attached.
 6. **Climax:** agxmeister taps **Accept**. The card shows `✅ Project active`, and feature Tasks can now start.
 

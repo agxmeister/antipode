@@ -35,7 +35,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 
 - **CAP-3** Bootstrap Evidence gate (FR-3)
   - **intent:** Every new Project starts with a bootstrap Task that proves the Recipe can produce Evidence; feature Tasks cannot start until the Owner accepts its Review.
-  - **success:** The bootstrap Review shows at least one artifact per declared Evidence kind and is titled `#1 Bootstrap · Recipe check`; a Recipe that produces no visual or measurable Evidence leaves the Project in onboarding with a loud notice naming the failed step and its log; a bootstrap is never merged or released.
+  - **success:** The bootstrap Review shows at least one artifact per declared Evidence kind and is titled `#1 · Bootstrap · Recipe check`; a Recipe that produces no visual or measurable Evidence leaves the Project in onboarding with a loud notice naming the failed step and its log; a bootstrap is never merged or released.
 
 - **CAP-4** Recipe-declared Evidence kinds (FR-4)
   - **intent:** The Recipe declares which Evidence kinds the Project can produce, and Intake proposes Required Evidence only from that set.
