@@ -668,6 +668,14 @@ describe('other columns', () => {
     expect(applied(transition(pausedElsewhere, undefined, sample('cancel'), ctx())).effects).toEqual([]);
   });
 
+  it.each(['accept_pending', 'integrating', 'release_failed'] as const)('cancel from %s (or paused from it) strips the Review card too', (state) => {
+    const cancelled = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'cancelled', round: 2 } };
+    const direct = applied(transition(task(state, { current_stage_id: null, review_round: 2 }), undefined, sample('cancel'), ctx()));
+    expect(direct.effects.filter((e) => e.kind === 'notify')).toEqual([cancelled]);
+    const paused = applied(transition(task('paused', { current_stage_id: null, resume_state: state, review_round: 2 }), undefined, sample('cancel'), ctx()));
+    expect(paused.effects).toEqual([cancelled]);
+  });
+
   it('the first Review retires no card and sends the Review group; undone back to in_review restores the card, retiring none (AD-10)', () => {
     const first = applied(transition(task('verifying', { review_round: 0 }), stage('verifying'), sample('evidence_verified'), ctx()));
     expect(first.patch.review_round).toBe(1);

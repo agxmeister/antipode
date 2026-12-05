@@ -45,6 +45,38 @@ async function toImplementing(c: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe('Coordinator (AD-3)', () => {
+  it('pauseProject and resumeProject wake the executor once each and leave other Projects alone (spec 1-14)', async () => {
+    const c = await setup();
+    const task = await toImplementing(c);
+    const stageId = task.current_stage_id!;
+    const other = await c.coordinator.createProject('other');
+    const otherActive = await c.coordinator.createTask({ project_id: other.id, kind: 'bootstrap' });
+    const otherPaused = await c.coordinator.createTask({ project_id: other.id, kind: 'bootstrap' });
+    await c.coordinator.pauseProject(other.id);
+    expect([c.store.getTask(otherActive.id)!.state, c.store.getTask(otherPaused.id)!.state]).toEqual(['paused', 'paused']);
+    await c.coordinator.resumeTask(otherActive.id);
+    const otherEvents = (id: string) => c.store.stageEventsOfTask(id).length;
+    const before = [otherEvents(otherActive.id), otherEvents(otherPaused.id)];
+
+    const woken = c.committed.length;
+    expect(await c.coordinator.pauseProject(c.project.id)).toBe(1);
+    expect(c.committed).toHaveLength(woken + 1);
+    expect(c.store.getTask(task.id)).toMatchObject({ state: 'paused', resume_state: 'implementing' });
+    expect(c.store.effectsOfTask(task.id).at(-1)).toMatchObject({ kind: 'cancel_stage', status: 'pending', effect: { stage_id: stageId } });
+
+    expect(await c.coordinator.resumeProject(c.project.id)).toBe(1);
+    expect(c.committed).toHaveLength(woken + 2);
+    const resumed = c.store.getTask(task.id)!;
+    expect(resumed.state).toBe('implementing');
+    expect(c.store.effectsOfTask(task.id).at(-1)).toMatchObject({ kind: 'start_stage', status: 'pending', effect: { stage_id: resumed.current_stage_id } });
+
+    // The second Project: its active Task stays active, its Project-paused Task stays paused, no events added.
+    expect(c.store.getTask(otherActive.id)!.state).toBe('queued');
+    expect(c.store.getTask(otherPaused.id)!.state).toBe('paused');
+    expect([otherEvents(otherActive.id), otherEvents(otherPaused.id)]).toEqual(before);
+    expect(c.store.getProject(other.id)!.paused_at).not.toBeNull();
+  });
+
   it('creates a draft Task with a creation event in the log and ULID ids', async () => {
     const c = await setup();
     expect(c.task).toMatchObject({ state: 'draft', kind: 'feature', task_no: null, budget_used: 0, budget_limit: 5, review_round: 0 });

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CONTROL_REPLY } from '../../src/adapters/telegram/cards/controls.ts';
 import { CANCELLED_LINE, PAUSED_LINE } from '../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
-import { Controls, resolveTarget } from '../../src/app/controls.ts';
+import { Controls, resolveTarget, type ControlsOptions } from '../../src/app/controls.ts';
 import { Coordinator, type CoordinatorPolicy } from '../../src/core/coordinator/coordinator.ts';
 import { EffectExecutor } from '../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../src/core/domain/effects.ts';
@@ -31,7 +31,7 @@ afterEach(async () => {
 type Markup = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
 
 /** Real store, Coordinator, EffectExecutor and TelegramMessenger over the fake Telegram; Stage effects are stubbed. */
-function harness() {
+function harness(wrap?: (coordinator: Coordinator, store: TestStore['store']) => ControlsOptions['coordinator']) {
   const ts = openTestStore();
   open.push(ts);
   const tg: FakeTelegram = fakeTelegram();
@@ -58,7 +58,7 @@ function harness() {
     executor.register(kind, () => {});
   }
   coordinator.onEffectsCommitted(() => executor.notify());
-  const controls = new Controls({ store: ts.store, coordinator, reply: (chatId, render) => messenger.replyControl(chatId, render) });
+  const controls = new Controls({ store: ts.store, coordinator: wrap === undefined ? coordinator : wrap(coordinator, ts.store), reply: (chatId, render) => messenger.replyControl(chatId, render) });
   for (const [command, handler] of controls.commands()) messenger.registerCommand(command, handler);
   for (const [command, definition] of controls.callbacks()) messenger.registerCallback(command, definition);
   const project = insertProject(ts.store, CHAT_ID, 'training');
@@ -389,6 +389,70 @@ describe('Owner controls: edges (spec 1-14 Tasks)', () => {
     await h.tap(which, '#12 Task 12');
     expect(h.lastToast()).toBe('#12 is cancelled now.');
     expect(h.buttonsOf(which)).toEqual([]);
+  });
+
+  it('refused events: /pause and /resume reply with the re-read state; a refused Cancel Task gets the state toast and no Cancelled edit', async () => {
+    const refused = { applied: false as const, ignored: 'invalid' as const };
+    const h = harness((coordinator, store) => ({
+      pauseProject: (id) => coordinator.pauseProject(id),
+      resumeProject: (id) => coordinator.resumeProject(id),
+      // The Task moved on before the Coordinator saw the command.
+      pauseTask: async (id) => {
+        store.updateTask(id, { state: 'testing', updated_at: NOW });
+        return refused;
+      },
+      resumeTask: async (id) => {
+        store.updateTask(id, { state: 'in_review', updated_at: NOW });
+        return refused;
+      },
+      cancelTask: async () => refused,
+    }));
+    const a = h.task(12, 'implementing');
+    const pause = await h.say('/pause 12');
+    h.expectReply('#12 is being tested now.', pause);
+    const b = h.task(14, 'paused', { resume_state: 'queued' });
+    const resume = await h.say('/resume 14');
+    h.expectReply('#14 is ready for review now.', resume);
+
+    await h.say('/cancel 12');
+    const confirm = h.lastSent().messageId;
+    const edits = h.tg.callsOf('editMessageText').length;
+    await h.tap(confirm, 'Cancel Task');
+    expect(h.lastToast()).toBe('#12 is being tested now.');
+    expect(h.tg.callsOf('editMessageText').slice(edits).map((e) => e['text'])).not.toContain('Cancelled');
+    expect([h.get(a.id).state, h.get(b.id).state]).toEqual(['testing', 'in_review']);
+  });
+
+  it('Project /pause edits an in_review Task card to ⏸ Paused by you and Project /resume restores its buttons', async () => {
+    const h = harness();
+    const t = h.task(12, 'in_review', { review_round: 1 });
+    const card = await h.reviewCard(t);
+    await h.say('/pause');
+    expect(h.get(t.id).state).toBe('paused');
+    expect(h.lastEdit()).toMatchObject({ message_id: card, reply_markup: { inline_keyboard: [] } });
+    expect(String(h.lastEdit()['text']).endsWith(`\n\n${PAUSED_LINE}`)).toBe(true);
+    await h.say('/resume');
+    expect(h.get(t.id).state).toBe('in_review');
+    expect(h.lastEdit()).toMatchObject({ message_id: card });
+    expect(String(h.lastEdit()['text'])).not.toContain(PAUSED_LINE);
+    expect(h.buttonsOf(card).map((b) => b.text)).toEqual(['Accept', 'Request changes']);
+  });
+
+  it('Project /pause closes a stuck Task Stuck card and Project /resume sends a new one', async () => {
+    const h = harness();
+    const t = h.task(12, 'stuck', { stuck_reason: 'needs the Owner' });
+    await h.notify(t, 'stuck_card', { reason: 'needs the Owner' });
+    const card = h.store.outboxOfChat(CHAT_ID).find((r) => r.kind === 'stuck_card')!.sent_message_id!;
+    await h.say('/pause');
+    expect(h.get(t.id).state).toBe('paused');
+    expect(h.lastEdit()).toMatchObject({ message_id: card, reply_markup: { inline_keyboard: [] } });
+    expect(String(h.lastEdit()['text']).endsWith('⏸ Paused by you')).toBe(true);
+    await h.say('/resume');
+    expect(h.get(t.id).state).toBe('stuck');
+    const sends = h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'stuck_card' && r.payload.method === 'sendMessage');
+    expect(sends).toHaveLength(2);
+    expect(sends[1]!.sent_message_id).not.toBe(card);
+    expect(String(sends[1]!.payload.params['text'])).toContain('needs the Owner');
   });
 
   it('a command never runs Intake (AD-9): no Stage is started by a control', async () => {

@@ -77,6 +77,8 @@ export const RELEASE_FAILED = 'release_failed';
 export const ONBOARDING_BLOCKED_NOTICE = ONBOARDING_BLOCKED;
 /** The Stuck card's state line by the event that ended its visit (DESIGN `stuck-card` item 6). */
 export const STUCK_CLOSES: Readonly<Record<string, string>> = { budget_raised: 'raised', cancel: 'cancelled', pause: 'paused', amended: 'amended' };
+/** States whose Review card may still carry buttons (`Accept`, `[Undo]`, `Retry release`); `cancel` strips them. */
+const CARDED_REVIEW_STATES: readonly TaskState[] = ['in_review', 'accept_pending', 'integrating', 'release_failed'];
 /** `stuck_reason` of a spent budget whose Triage gave no reason. */
 export const BUDGET_SPENT_REASON = 'Iteration Budget spent';
 
@@ -283,7 +285,7 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
     case 'cancelled':
       if (task.state === 'discard_pending') effects.push(draftCard(task.id, { closed: 'discarded' }));
       // A cancelled Review keeps no live buttons: `Cancelled · branch kept` (EXPERIENCE State Patterns).
-      if (task.state === 'in_review' || (task.state === 'paused' && task.resume_state === 'in_review')) {
+      if (CARDED_REVIEW_STATES.includes(task.state) || (task.state === 'paused' && task.resume_state !== null && CARDED_REVIEW_STATES.includes(task.resume_state))) {
         effects.push(reviewCard(task.id, 'cancelled', task.review_round));
       }
       break;
