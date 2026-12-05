@@ -107,8 +107,10 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('budget_raised'), amount: z.int().positive() }),
   // Generic Owner events. A `cancel` naming a Stage is Intake's `not_actionable`: that Stage succeeded.
   z.strictObject({ type: z.literal('cancel'), stage_id: stageId.optional(), usage }),
-  plain('pause'),
-  plain('resume'),
+  /** `by: 'project'` only from a Project `/pause` (AD-3): Project `/resume` resumes exactly those Tasks. */
+  z.strictObject({ type: z.literal('pause'), by: z.literal('project').optional() }),
+  /** `by: 'project'` only from a Project `/resume`; an individual `/resume` lets the Task past the Project hold (AD-11). */
+  z.strictObject({ type: z.literal('resume'), by: z.literal('project').optional() }),
   plain('amended'),
 ]);
 

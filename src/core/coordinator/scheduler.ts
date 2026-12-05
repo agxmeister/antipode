@@ -1,5 +1,6 @@
 import type { Task, TaskState, WaitingReason } from '../domain/task.ts';
 import { ACTIVE_STATES } from '../domain/task.ts';
+import { resumedIndividuallySince } from '../domain/loop.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
@@ -279,7 +280,8 @@ export class Scheduler {
       const project = this.#store.getProject(task.project_id);
       const gate = evaluateGates({
         kind: task.kind,
-        projectPaused: project?.paused_at != null,
+        // An individual `/resume` wins over the Project hold for that Task (spec 1-14 Design Notes).
+        projectPaused: project?.paused_at != null && !resumedIndividuallySince(this.#store.stageEventsOfTask(task.id), project.paused_at),
         usageHeld: hold !== null,
         running: this.#store.countTasksInStates(RUNNING_STATES),
         concurrency: policy.limits.concurrency,

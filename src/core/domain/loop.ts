@@ -263,3 +263,34 @@ function enteredBy(events: readonly StageEventRow[], state: string): string | un
   }
   return undefined;
 }
+
+/** The newest applied event of `type`, or undefined. */
+function latestApplied(events: readonly StageEventRow[], type: string): StageEventRow | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const row = events[i]!;
+    if (row.status === 'applied' && row.event_type === type) return row;
+  }
+  return undefined;
+}
+
+function byProject(row: StageEventRow): boolean {
+  return (JSON.parse(row.payload) as { by?: unknown }).by === 'project';
+}
+
+/**
+ * Whether a Project pause paused the Task (AD-3): its newest applied `pause` carries `by: 'project'`.
+ * A Task paused one by one, before or after the Project pause, stays paused on Project `/resume`.
+ */
+export function pausedByProject(events: readonly StageEventRow[]): boolean {
+  const pause = latestApplied(events, 'pause');
+  return pause !== undefined && byProject(pause);
+}
+
+/**
+ * Whether the Owner resumed the Task one by one while its Project is paused (AD-11): its newest applied
+ * `resume` is individual (no `by`) and at or after `pausedAt`. Such a Task passes the Project-pause gate.
+ */
+export function resumedIndividuallySince(events: readonly StageEventRow[], pausedAt: string): boolean {
+  const resume = latestApplied(events, 'resume');
+  return resume !== undefined && !byProject(resume) && resume.created_at >= pausedAt;
+}

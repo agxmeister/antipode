@@ -54,7 +54,8 @@ export const REVIEW = 'review';
 /**
  * An in-place edit of a round's Review card, payload `{mode, round}`: `accepted` (state line and `[Undo]`),
  * `restore` (Row 1 back), `settled` (state line, no keyboard), `changes` (no keyboard, then the
- * Correction prompt).
+ * Correction prompt), `paused` (`⏸ Paused by you`, no keyboard), `cancelled` (`Cancelled · branch kept`,
+ * no keyboard).
  */
 export const REVIEW_CARD = 'review_card';
 /**
@@ -83,7 +84,7 @@ function draftCard(taskId: string, payload?: Record<string, unknown>): Effect {
   return { kind: 'notify', notice_kind: DRAFT_CARD, task_id: taskId, ...(payload === undefined ? {} : { payload }) };
 }
 
-type ReviewCardMode = 'accepted' | 'restore' | 'settled' | 'released' | 'merged' | 'release_failed' | 'left';
+type ReviewCardMode = 'accepted' | 'restore' | 'settled' | 'released' | 'merged' | 'release_failed' | 'left' | 'paused' | 'cancelled';
 
 function reviewCard(taskId: string, mode: ReviewCardMode, round: number, extra: Record<string, unknown> = {}): Effect {
   return { kind: 'notify', notice_kind: REVIEW_CARD, task_id: taskId, payload: { mode, round, ...extra } };
@@ -281,9 +282,15 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
       break;
     case 'cancelled':
       if (task.state === 'discard_pending') effects.push(draftCard(task.id, { closed: 'discarded' }));
+      // A cancelled Review keeps no live buttons: `Cancelled · branch kept` (EXPERIENCE State Patterns).
+      if (task.state === 'in_review' || (task.state === 'paused' && task.resume_state === 'in_review')) {
+        effects.push(reviewCard(task.id, 'cancelled', task.review_round));
+      }
       break;
     case 'paused':
       patch.resume_state = task.state;
+      // `⏸ Paused by you` on the Review card, no buttons; `resume` restores them (EXPERIENCE State Patterns).
+      if (task.state === 'in_review') effects.push(reviewCard(task.id, 'paused', task.review_round));
       break;
     case 'stuck':
       // Every entry to `stuck` tells the Owner, whichever arrow it came by (CAP-13).

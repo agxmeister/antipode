@@ -273,6 +273,7 @@ export class SqliteStore implements Store {
     latestCardOfTask: Statement;
     setExclusiveCapabilities: Statement;
     setBootstrapAccepted: Statement;
+    setProjectPaused: Statement;
     insertStepRun: Statement;
     getStepRun: Statement;
     finishStepRun: Statement;
@@ -401,6 +402,7 @@ export class SqliteStore implements Store {
       ),
       setExclusiveCapabilities: db.prepare('UPDATE projects SET exclusive_capabilities = ? WHERE id = ?'),
       setBootstrapAccepted: db.prepare('UPDATE projects SET bootstrap_accepted_at = COALESCE(bootstrap_accepted_at, ?) WHERE id = ?'),
+      setProjectPaused: db.prepare('UPDATE projects SET paused_at = ? WHERE id = ?'),
       insertStepRun: db.prepare(insertSql('step_runs', STEP_RUN_COLUMNS)),
       getStepRun: db.prepare('SELECT * FROM step_runs WHERE id = ?'),
       finishStepRun: db.prepare(
@@ -459,6 +461,12 @@ export class SqliteStore implements Store {
 
   setBootstrapAccepted(projectId: string, at: string): void {
     if (this.#stmt.setBootstrapAccepted.run(at, projectId).changes !== 1) {
+      throw new Error(`projects row ${projectId} not found`);
+    }
+  }
+
+  setProjectPaused(projectId: string, at: string | null): void {
+    if (this.#stmt.setProjectPaused.run(at, projectId).changes !== 1) {
       throw new Error(`projects row ${projectId} not found`);
     }
   }

@@ -288,6 +288,18 @@ export class TelegramMessenger implements Messenger {
     this.enqueue(chatId, drafts, null);
   }
 
+  /**
+   * A reply of the Owner controls (`/pause`, `/resume`, `/cancel` and their buttons): `render` builds the
+   * outbox rows, inserting their `callbacks` rows, inside the same transaction that queues them; then the
+   * sender wakes. Queued directly, never as a Coordinator notice.
+   */
+  replyControl(chatId: number, render: (env: CardEnv) => OutboxDraft[]): void {
+    this.#store.transaction(() => {
+      this.#store.enqueueOutbox(chatId, render(this.#env), null, this.#clock.now().toISOString());
+    });
+    this.sender.wake();
+  }
+
   /** `effectId` makes the reply idempotent when an effect replays it (AD-3). */
   async failAck(chatId: number, messageId: number, text: string, effectId: string | null = null): Promise<void> {
     try {

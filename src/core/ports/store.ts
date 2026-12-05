@@ -27,6 +27,8 @@ export interface Store {
   setProjectExclusiveCapabilities(projectId: string, names: readonly string[]): void;
   /** Records that the Project's bootstrap was released at `at` (AD-13); a Project already accepted keeps its first time. */
   setBootstrapAccepted(projectId: string, at: string): void;
+  /** Sets `projects.paused_at` (Project `/pause`), or clears it with null (Project `/resume`) (AD-3, AD-11). */
+  setProjectPaused(projectId: string, at: string | null): void;
 
   insertTask(task: Task): void;
   getTask(id: string): Task | undefined;

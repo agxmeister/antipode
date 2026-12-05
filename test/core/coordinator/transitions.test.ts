@@ -651,6 +651,23 @@ describe('other columns', () => {
     expect(resumed.effects).toEqual([{ kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'restore', round: 2 } }]);
   });
 
+  it('pause from in_review shows ⏸ Paused by you on the Review card; a pause marked by: project does the same (spec 1-14)', () => {
+    const review = task('in_review', { current_stage_id: null, review_round: 2 });
+    const paused = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'paused', round: 2 } };
+    expect(applied(transition(review, undefined, sample('pause'), ctx())).effects).toEqual([paused]);
+    expect(applied(transition(review, undefined, { type: 'pause', by: 'project' }, ctx())).effects).toEqual([paused]);
+    expect(applied(transition(task('implementing'), stage('implementing'), sample('pause'), ctx())).effects.some((e) => e.kind === 'notify')).toBe(false);
+  });
+
+  it('cancel from in_review, or from paused out of in_review, edits the Review card to Cancelled · branch kept (EXPERIENCE State Patterns)', () => {
+    const cancelled = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'cancelled', round: 2 } };
+    expect(applied(transition(task('in_review', { current_stage_id: null, review_round: 2 }), undefined, sample('cancel'), ctx())).effects).toEqual([cancelled]);
+    const pausedReview = task('paused', { current_stage_id: null, resume_state: 'in_review', review_round: 2 });
+    expect(applied(transition(pausedReview, undefined, sample('cancel'), ctx())).effects).toEqual([cancelled]);
+    const pausedElsewhere = task('paused', { current_stage_id: null, resume_state: 'queued', review_round: 2 });
+    expect(applied(transition(pausedElsewhere, undefined, sample('cancel'), ctx())).effects).toEqual([]);
+  });
+
   it('the first Review retires no card and sends the Review group; undone back to in_review restores the card, retiring none (AD-10)', () => {
     const first = applied(transition(task('verifying', { review_round: 0 }), stage('verifying'), sample('evidence_verified'), ctx()));
     expect(first.patch.review_round).toBe(1);

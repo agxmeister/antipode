@@ -26,6 +26,10 @@ export const ACCEPTED_LINE = '✅ Accepted · integrating';
 /** A bootstrap's state lines (Owner decisions 2026-12-04): accepted with `[Undo]`, then the Project is active. */
 export const BOOTSTRAP_ACCEPTED_LINE = '✅ Accepted';
 export const PROJECT_ACTIVE_LINE = '✅ Project active';
+/** The state line of a Review the Owner paused (EXPERIENCE State Patterns `Paused by Owner`). */
+export const PAUSED_LINE = '⏸ Paused by you';
+/** The state line of a Review whose Task was cancelled (EXPERIENCE State Patterns `Cancelled`). */
+export const CANCELLED_LINE = 'Cancelled · branch kept';
 /** The line under the title of a Review that follows Integration rework (EXPERIENCE State Patterns, FR-29). */
 export const REREVIEW_LINE = 'Re-review: rebase needed changes after your Accept.';
 /** Prose lines beyond the labels (DESIGN `review-card.maxProseLines`, FR-26). */
@@ -160,8 +164,9 @@ function releaseLine(mode: 'released' | 'merged' | 'release_failed' | 'left', la
  * shows `[Undo]` until `undo_expires_at`; `restore` brings back the card as sent with Row 1; `settled` keeps
  * the state line with no keyboard; `changes` removes the keyboard and sends the Correction prompt;
  * `released` (`📦 Released <label>`), `merged` (no release step), `release_failed` and `left` (`Leave it`)
- * replace the Accepted state line with the Release outcome. Nothing is rendered when the round's card was
- * never sent.
+ * replace the Accepted state line with the Release outcome; `paused` (`⏸ Paused by you`) and `cancelled`
+ * (`Cancelled · branch kept`) append their state line with no keyboard. Nothing is rendered when the round's
+ * card was never sent.
  */
 export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   const { task, taskNo } = numbered(input, REVIEW_CARD);
@@ -183,6 +188,10 @@ export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[
     markup = reviewKeyboard(task, round, env);
   } else if (mode === 'released' || mode === 'merged' || mode === 'release_failed' || mode === 'left') {
     html = `${text}\n\n${releaseLine(mode, labelOf(input.effect.payload))}`;
+  } else if (mode === 'paused') {
+    html = `${text}\n\n${PAUSED_LINE}`;
+  } else if (mode === 'cancelled') {
+    html = `${text}\n\n${CANCELLED_LINE}`;
   } else if (mode !== 'changes') {
     throw new Error(`notice ${REVIEW_CARD} has no known payload.mode`);
   }

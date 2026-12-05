@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteEvidenceStore } from '../../../src/adapters/sqlite/evidence-store.ts';
 import { CORRECTION_PROMPT } from '../../../src/adapters/telegram/cards/correction-prompt.ts';
 import { evidenceCaption } from '../../../src/adapters/telegram/cards/evidence-media.ts';
-import { ACCEPTED_LINE, REREVIEW_LINE } from '../../../src/adapters/telegram/cards/review.ts';
+import { ACCEPTED_LINE, CANCELLED_LINE, PAUSED_LINE, REREVIEW_LINE } from '../../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
 import { EffectExecutor } from '../../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../../src/core/domain/effects.ts';
@@ -254,6 +254,29 @@ describe('Review card edits (DESIGN review-card)', () => {
       await h.notify('review_card', { ...payload, round: 1 });
       expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: card.message, text: `${card.text}\n\n${line}`, reply_markup: { inline_keyboard: [] } });
     }
+  });
+
+  it('paused: ⏸ Paused by you, no keyboard; cancelled (also after a pause): Cancelled · branch kept, no keyboard', async () => {
+    const h = harness();
+    const card = await sentCard(h);
+    const cases: Array<[string, string]> = [
+      ['paused', PAUSED_LINE],
+      ['restore', ''],
+      ['paused', PAUSED_LINE],
+      ['cancelled', CANCELLED_LINE],
+    ];
+    for (const [mode, line] of cases) {
+      await h.notify('review_card', { mode, round: 1 });
+      const edit = h.tg.callsOf('editMessageText').at(-1)!;
+      if (mode === 'restore') {
+        expect(edit['text']).toBe(card.text);
+        expect(buttons(edit)).toEqual(['Accept', 'Request changes']);
+      } else {
+        expect(edit).toMatchObject({ message_id: card.message, text: `${card.text}\n\n${line}`, reply_markup: { inline_keyboard: [] } });
+      }
+    }
+    expect(PAUSED_LINE).toBe('⏸ Paused by you');
+    expect(CANCELLED_LINE).toBe('Cancelled · branch kept');
   });
 
   it('a Review after Integration rework carries the Re-review line under the title (FR-29)', async () => {

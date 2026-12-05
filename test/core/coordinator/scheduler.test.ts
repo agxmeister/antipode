@@ -276,6 +276,33 @@ describe('Scheduler (AD-11)', () => {
     expect(s.notices).toEqual([]);
   });
 
+  it('Project pause: a queued Task resumed one by one at or after paused_at starts; an older or Project resume is held (spec 1-14)', async () => {
+    const s = setup({ concurrency: 3 });
+    const p = s.bootstrapped('alpha');
+    const pauseResume = async (id: string, resume: { type: 'resume'; by?: 'project' }) => {
+      await s.coordinator.applyEvent(id, { type: 'pause' });
+      await s.coordinator.applyEvent(id, resume);
+    };
+    const held = s.task(p.id);
+    await pauseResume(held.id, { type: 'resume' });
+    s.clock.advance(1_000);
+    s.store.setProjectPaused(p.id, s.clock.now().toISOString());
+    // Same millisecond as paused_at: "at or after" lets it through.
+    const fresh = s.task(p.id);
+    await pauseResume(fresh.id, { type: 'resume' });
+    s.clock.advance(1_000);
+    const byProject = s.task(p.id);
+    await pauseResume(byProject.id, { type: 'resume', by: 'project' });
+    const untouched = s.task(p.id);
+    expect([held, fresh, byProject].map((t) => s.get(t.id).state)).toEqual(['queued', 'queued', 'queued']);
+    await s.tick();
+    expect(s.get(held.id)).toMatchObject({ state: 'queued', waiting_reason: 'paused' });
+    expect(s.get(fresh.id).state).toBe('implementing');
+    expect(s.get(byProject.id)).toMatchObject({ state: 'queued', waiting_reason: 'paused' });
+    expect(s.get(untouched.id)).toMatchObject({ state: 'queued', waiting_reason: 'paused' });
+    expect(s.launched).toEqual([fresh.id]);
+  });
+
   it('Dependency: unmerged → waiting_on_dependencies; merged → queued (and started); cancelled → stuck naming the Task', async () => {
     const s = setup();
     const p = s.bootstrapped('alpha');

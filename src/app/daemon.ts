@@ -37,6 +37,7 @@ import { stuckCallbacks } from './stuck.ts';
 import { TestStep } from './test-step.ts';
 import { Integration, VALIDATOR_ROLE } from './integration.ts';
 import { releaseCallbacks } from './release.ts';
+import { Controls } from './controls.ts';
 
 export type StopSignal = 'SIGTERM' | 'SIGINT';
 
@@ -231,6 +232,10 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       for (const [command, definition] of stuckCallbacks(coordinator, store)) telegram.registerCallback(command, definition);
       for (const [command, definition] of reviewCallbacks(coordinator)) telegram.registerCallback(command, definition);
       for (const [command, definition] of releaseCallbacks(coordinator)) telegram.registerCallback(command, definition);
+      // `/pause`, `/resume`, `/cancel` and their buttons: Coordinator commands over one Task resolver, no Intake (AD-9).
+      const controls = new Controls({ store, coordinator, reply: (chatId, render) => telegram.replyControl(chatId, render) });
+      for (const [command, handler] of controls.commands()) telegram.registerCommand(command, handler);
+      for (const [command, definition] of controls.callbacks()) telegram.registerCallback(command, definition);
       executor.register('notify', (effect, row) => telegram.notify(effect, row));
       executor.register('back_online', (effect, row) => telegram.backOnline(effect, row));
       executor.register('retire_card', (effect, row) => telegram.retireCard(effect, row));

@@ -1,13 +1,13 @@
 import type { Effect, EffectRow } from '../domain/effects.ts';
 import { AntipodError } from '../domain/errors.ts';
 import { stageIdOf, type CreationEventType, type Event, type IgnoreReason } from '../domain/events.ts';
-import { stuckCause, triageCause } from '../domain/loop.ts';
+import { pausedByProject, stuckCause, triageCause } from '../domain/loop.ts';
 import type { EvidenceKind } from '../domain/recipe.ts';
 import { ulid } from '../domain/ids.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
-import { projectSchema, taskSchema, waitingReasonSchema, type Project, type Task, type TaskKind, type TaskState, type WaitingReason } from '../domain/task.ts';
+import { ACTIVE_STATES, projectSchema, taskSchema, waitingReasonSchema, type Project, type Task, type TaskKind, type TaskState, type WaitingReason } from '../domain/task.ts';
 import { approvalRefusal, bootstrapDraft, bumpContract, resolveDependencies, writeDraft } from './drafts.ts';
 import { DEFAULT_STAGE_RETRIES, DRAFT_CARD, transition, type TransitionContext } from './transitions.ts';
 
@@ -283,6 +283,68 @@ export class Coordinator {
   /** `Confirm cancel` (CAP-13): `cancel` from any non-terminal state; the current Stage is cancelled, the Branch kept (AD-3). */
   cancelTask(taskId: string): Promise<ApplyResult> {
     return this.applyEvent(taskId, { type: 'cancel' });
+  }
+
+  /** `/pause` on one Task (CAP-14): `pause` from `ACTIVE` minus `paused`, storing `resume_state` (AD-3). */
+  pauseTask(taskId: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'pause' });
+  }
+
+  /** `/resume` on one Task (CAP-14): `resume` back to `resume_state` (AD-3); it also passes a Project hold (AD-11). */
+  resumeTask(taskId: string): Promise<ApplyResult> {
+    return this.applyEvent(taskId, { type: 'resume' });
+  }
+
+  /**
+   * Project `/pause` (AD-3): sets `projects.paused_at` (an already paused Project keeps its first time) and
+   * applies `pause{by: 'project'}` to every Task of the Project in `ACTIVE` minus `paused`, in one
+   * transaction. Resolves the number of Tasks paused.
+   */
+  pauseProject(projectId: string): Promise<number> {
+    return this.#enqueue(() => {
+      const result = this.#store.transaction(() => {
+        const project = this.#store.getProject(projectId);
+        if (project === undefined) throw new ProjectNotFoundError(projectId);
+        if (project.paused_at === null) this.#store.setProjectPaused(projectId, this.#now());
+        let paused = 0;
+        let effects = 0;
+        for (const task of this.#store.tasksInStates(ACTIVE_STATES.filter((state) => state !== 'paused'))) {
+          if (task.project_id !== projectId) continue;
+          const applied = this.#applyNow(task.id, { type: 'pause', by: 'project' });
+          if (!applied.applied) continue;
+          paused++;
+          effects += applied.effects;
+        }
+        return { paused, effects };
+      });
+      if (result.effects > 0) this.#onEffectsCommitted();
+      return result.paused;
+    });
+  }
+
+  /**
+   * Project `/resume` (AD-3): clears `projects.paused_at` and applies `resume{by: 'project'}` to the Tasks
+   * Project pause paused (`pausedByProject`), never to a Task paused one by one. Resolves the number resumed.
+   */
+  resumeProject(projectId: string): Promise<number> {
+    return this.#enqueue(() => {
+      const result = this.#store.transaction(() => {
+        if (this.#store.getProject(projectId) === undefined) throw new ProjectNotFoundError(projectId);
+        this.#store.setProjectPaused(projectId, null);
+        let resumed = 0;
+        let effects = 0;
+        for (const task of this.#store.tasksInStates(['paused'])) {
+          if (task.project_id !== projectId || !pausedByProject(this.#store.stageEventsOfTask(task.id))) continue;
+          const applied = this.#applyNow(task.id, { type: 'resume', by: 'project' });
+          if (!applied.applied) continue;
+          resumed++;
+          effects += applied.effects;
+        }
+        return { resumed, effects };
+      });
+      if (result.effects > 0) this.#onEffectsCommitted();
+      return result.resumed;
+    });
   }
 
   /** `Accept` on the Review card (CAP-27): `accepted`, opening the undo window (AD-3). */

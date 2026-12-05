@@ -1,0 +1,413 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { CONTROL_REPLY } from '../../src/adapters/telegram/cards/controls.ts';
+import { CANCELLED_LINE, PAUSED_LINE } from '../../src/adapters/telegram/cards/review.ts';
+import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
+import { Controls, resolveTarget } from '../../src/app/controls.ts';
+import { Coordinator, type CoordinatorPolicy } from '../../src/core/coordinator/coordinator.ts';
+import { EffectExecutor } from '../../src/core/coordinator/effects.ts';
+import type { EffectRow } from '../../src/core/domain/effects.ts';
+import { ulid } from '../../src/core/domain/ids.ts';
+import type { Task } from '../../src/core/domain/task.ts';
+import { fakeClock } from '../helpers/clock.ts';
+import { OWNER_ID } from '../helpers/home.ts';
+import { openTestStore, type TestStore } from '../helpers/store.ts';
+import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate, type FakeTelegram } from '../helpers/telegram.ts';
+import { insertProject, insertTask, NOW } from '../adapters/telegram/fixtures.ts';
+
+const POLICY: CoordinatorPolicy = {
+  limits: { iteration_budget: 5, undo_accept_ms: 10_000, undo_discard_ms: 60_000 },
+  roles: {},
+};
+
+let open: TestStore[] = [];
+let messengers: TelegramMessenger[] = [];
+afterEach(async () => {
+  for (const m of messengers) await m.stop();
+  for (const s of open) s.close();
+  open = [];
+  messengers = [];
+});
+
+type Markup = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+
+/** Real store, Coordinator, EffectExecutor and TelegramMessenger over the fake Telegram; Stage effects are stubbed. */
+function harness() {
+  const ts = openTestStore();
+  open.push(ts);
+  const tg: FakeTelegram = fakeTelegram();
+  const clock = fakeClock();
+  const messenger = new TelegramMessenger({
+    api: tg.api,
+    store: ts.store,
+    clock,
+    config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2 }),
+    timeZone: 'UTC',
+    setTimer: () => ({ cancel() {} }),
+  });
+  messengers.push(messenger);
+  messenger.sender.start();
+  const coordinator = new Coordinator({ store: ts.store, clock, policy: () => POLICY });
+  const executor = new EffectExecutor(ts.store, clock);
+  const cancelledStages: string[] = [];
+  executor.register('notify', (effect, row) => messenger.notify(effect, row));
+  executor.register('retire_card', (effect, row) => messenger.retireCard(effect, row));
+  executor.register('cancel_stage', (effect) => {
+    cancelledStages.push(effect.stage_id);
+  });
+  for (const kind of ['start_stage', 'run_test_step', 'integrate', 'remove_worktree', 'delete_branch', 'commit_contract', 'prepare_branch', 'run_release'] as const) {
+    executor.register(kind, () => {});
+  }
+  coordinator.onEffectsCommitted(() => executor.notify());
+  const controls = new Controls({ store: ts.store, coordinator, reply: (chatId, render) => messenger.replyControl(chatId, render) });
+  for (const [command, handler] of controls.commands()) messenger.registerCommand(command, handler);
+  for (const [command, definition] of controls.callbacks()) messenger.registerCallback(command, definition);
+  const project = insertProject(ts.store, CHAT_ID, 'training');
+  let updateId = 100;
+
+  const settle = async (): Promise<void> => {
+    await coordinator.idle();
+    await executor.drain();
+    await messenger.sender.idle();
+  };
+
+  const h = {
+    ts,
+    store: ts.store,
+    tg,
+    clock,
+    coordinator,
+    project,
+    cancelledStages,
+    settle,
+    task(taskNo: number, state: Task['state'], overrides: Partial<Task> = {}): Task {
+      return insertTask(ts.store, project.id, { task_no: taskNo, state, review_round: 0, title: `Task ${taskNo}`, ...overrides });
+    },
+    get: (id: string): Task => ts.store.getTask(id)!,
+    /** Sends Owner text (a command), waits for everything it caused, and returns the command's message id. */
+    async say(text: string, replyTo?: number): Promise<number> {
+      updateId++;
+      await messenger.poller.handleUpdate(textUpdate(updateId, text, { messageId: updateId, ...(replyTo === undefined ? {} : { replyTo }) }));
+      await settle();
+      return updateId;
+    },
+    /** Taps the button labelled `label` on the message `messageId`. */
+    async tap(messageId: number, label: string): Promise<void> {
+      const button = h.buttonsOf(messageId).find((b) => b.text === label);
+      if (button === undefined) throw new Error(`no button ${label} on message ${messageId}`);
+      updateId++;
+      await messenger.poller.handleUpdate(tapUpdate(updateId, button.callback_data, { messageId }));
+      await settle();
+    },
+    /** The current keyboard of a sent message: from its send, or its latest edit. */
+    buttonsOf(messageId: number): Array<{ text: string; callback_data: string }> {
+      const renders = ts.store.rendersOfMessage(CHAT_ID, messageId);
+      const markup = renders.at(-1)?.payload.params['reply_markup'] as Markup | undefined;
+      return (markup?.inline_keyboard ?? []).flat();
+    },
+    /** The last message sent, with its id. */
+    lastSent(): { text: string; params: Record<string, unknown>; messageId: number; rows: string[][] } {
+      const row = ts.store
+        .outboxOfChat(CHAT_ID)
+        .filter((r) => r.payload.method === 'sendMessage')
+        .at(-1)!;
+      const markup = row.payload.params['reply_markup'] as Markup | undefined;
+      return {
+        text: String(row.payload.params['text']),
+        params: h.tg.callsOf('sendMessage').at(-1)!,
+        messageId: row.sent_message_id!,
+        rows: (markup?.inline_keyboard ?? []).map((r) => r.map((b) => b.text)),
+      };
+    },
+    lastEdit: (): Record<string, unknown> => h.tg.callsOf('editMessageText').at(-1)!,
+    lastToast: (): unknown => h.tg.callsOf('answerCallbackQuery').at(-1)?.['text'],
+    /** Sends a Task's Review card (round 1) as the Coordinator's `review` notice would. */
+    async reviewCard(task: Task): Promise<number> {
+      ts.store.insertContract({ task_id: task.id, version: 1, goal: 'Add a rest timer.', depends_on: [], created_at: NOW });
+      await h.notify(task, 'review', { round: 1 });
+      return ts.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'review_card').at(-1)!.sent_message_id!;
+    },
+    async notify(task: Task, noticeKind: string, payload: Record<string, unknown>): Promise<void> {
+      const effect = { kind: 'notify', notice_kind: noticeKind, task_id: task.id, payload } as const;
+      const row: EffectRow = { effect_id: ulid(), task_id: task.id, kind: 'notify', effect, status: 'pending', error: null, created_at: NOW, finished_at: null };
+      await messenger.notify(effect, row);
+      await messenger.sender.idle();
+    },
+    /** A reply to `messageId`, silent. */
+    expectReply(text: string, messageId: number): void {
+      const row = ts.store
+        .outboxOfChat(CHAT_ID)
+        .filter((r) => r.kind === CONTROL_REPLY)
+        .at(-1)!;
+      expect(row.payload.params['text']).toBe(text);
+      const sent = h.tg.callsOf('sendMessage').filter((call) => call['text'] === text).at(-1);
+      expect(sent).toMatchObject({ reply_parameters: { message_id: messageId }, disable_notification: true });
+    },
+  };
+  return h;
+}
+
+describe('Owner controls: the I/O matrix (spec 1-14)', () => {
+  it('Pause by reply: /pause replying to #12 Review card pauses it, the card reads ⏸ Paused by you without buttons', async () => {
+    const h = harness();
+    const t = h.task(12, 'in_review', { review_round: 1 });
+    const card = await h.reviewCard(t);
+    const cmd = await h.say('/pause', card);
+    expect(h.get(t.id)).toMatchObject({ state: 'paused', resume_state: 'in_review' });
+    expect(h.lastEdit()).toMatchObject({ message_id: card, reply_markup: { inline_keyboard: [] } });
+    expect(String(h.lastEdit()['text']).endsWith(`\n\n${PAUSED_LINE}`)).toBe(true);
+    h.expectReply('⏸ #12 paused', cmd);
+    expect(h.project.paused_at).toBeNull();
+    expect(h.store.getProject(h.project.id)!.paused_at).toBeNull();
+
+    // `/resume` as a reply to the same card restores it (existing `restore`).
+    const resume = await h.say('/resume', card);
+    expect(h.get(t.id).state).toBe('in_review');
+    expect(h.lastEdit()).toMatchObject({ message_id: card });
+    expect(h.buttonsOf(card).map((b) => b.text)).toEqual(['Accept', 'Request changes']);
+    h.expectReply('▶️ #12 resumed', resume);
+  });
+
+  it('Pause by id: /pause 12 on an implementing Task cancels its Stage and pauses it', async () => {
+    const h = harness();
+    const stageId = ulid();
+    const t = h.task(12, 'implementing');
+    h.store.insertStage({ id: stageId, task_id: t.id, role: 'implementer', attempt: 1, status: 'running', reason: null, created_at: NOW, started_at: NOW, ended_at: null });
+    h.store.updateTask(t.id, { current_stage_id: stageId, updated_at: NOW });
+    const cmd = await h.say('/pause 12');
+    expect(h.get(t.id)).toMatchObject({ state: 'paused', resume_state: 'implementing', current_stage_id: null });
+    expect(h.store.getStage(stageId)).toMatchObject({ status: 'cancelled', reason: 'pause' });
+    expect(h.cancelledStages).toEqual([stageId]);
+    h.expectReply('⏸ #12 paused', cmd);
+    // `#12` is accepted too, and the event is a plain pause (no `by`).
+    const pause = h.store.stageEventsOfTask(t.id).find((e) => e.event_type === 'pause')!;
+    expect(JSON.parse(pause.payload)).toEqual({ type: 'pause' });
+  });
+
+  it('Resume single: /resume 12 on a Task paused from stuck sends a new Stuck card', async () => {
+    const h = harness();
+    const t = h.task(12, 'paused', { resume_state: 'stuck', stuck_reason: 'criterion 2 contradicts jump height' });
+    const cmd = await h.say('/resume #12');
+    expect(h.get(t.id).state).toBe('stuck');
+    const stuck = h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'stuck_card');
+    expect(stuck).toHaveLength(1);
+    expect(String(stuck[0]!.payload.params['text'])).toContain('criterion 2 contradicts jump height');
+    h.expectReply('▶️ #12 resumed', cmd);
+  });
+
+  it('Cancel: /cancel 12 → Cancel Task cancels it, keeps the Branch, edits the message to Cancelled', async () => {
+    const h = harness();
+    const t = h.task(12, 'queued');
+    const cmd = await h.say('/cancel 12');
+    const confirm = h.lastSent();
+    expect(confirm.text).toBe('Cancel #12? The Branch is kept.');
+    expect(confirm.rows).toEqual([['Cancel Task', 'Keep']]);
+    expect(confirm.params).toMatchObject({ reply_parameters: { message_id: cmd }, disable_notification: true });
+    expect(h.get(t.id).state).toBe('queued');
+    await h.tap(confirm.messageId, 'Cancel Task');
+    expect(h.get(t.id).state).toBe('cancelled');
+    expect(h.lastEdit()).toMatchObject({ message_id: confirm.messageId, text: 'Cancelled', reply_markup: { inline_keyboard: [] } });
+    expect(h.lastToast()).toBe('Cancelled.');
+    expect(h.store.effectsOfTask(t.id).map((r) => r.kind)).not.toContain('delete_branch');
+  });
+
+  it('Cancel single: /cancel with one non-terminal numbered Task asks to confirm it; drafts and terminal Tasks never match', async () => {
+    const h = harness();
+    h.task(10, 'released');
+    h.task(11, 'cancelled');
+    insertTask(h.store, h.project.id, { task_no: null, state: 'awaiting_approval' });
+    h.task(12, 'stuck', { stuck_reason: 'x' });
+    const cmd = await h.say('/cancel');
+    expect(h.lastSent().text).toBe('Cancel #12? The Branch is kept.');
+    expect(h.lastSent().params).toMatchObject({ reply_parameters: { message_id: cmd } });
+  });
+
+  it('Cancel candidates: Which Task? with #14 then #12, one per row; a tap turns it into the confirmation in place', async () => {
+    const h = harness();
+    const t12 = h.task(12, 'implementing', { title: 'Rest timer' });
+    const t14 = h.task(14, 'queued', { title: 'Dark mode' });
+    const cmd = await h.say('/cancel');
+    const which = h.lastSent();
+    expect(which.text).toBe('Which Task?');
+    expect(which.rows).toEqual([['#14 Dark mode'], ['#12 Rest timer']]);
+    expect(which.params).toMatchObject({ reply_parameters: { message_id: cmd }, disable_notification: true });
+    await h.tap(which.messageId, '#14 Dark mode');
+    expect(h.lastEdit()).toMatchObject({ message_id: which.messageId, text: 'Cancel #14? The Branch is kept.' });
+    expect(h.buttonsOf(which.messageId).map((b) => b.text)).toEqual(['Cancel Task', 'Keep']);
+    await h.tap(which.messageId, 'Cancel Task');
+    expect(h.get(t14.id).state).toBe('cancelled');
+    expect(h.get(t12.id).state).toBe('implementing');
+    expect(h.lastEdit()).toMatchObject({ message_id: which.messageId, text: 'Cancelled' });
+  });
+
+  it('Unknown id: /pause 99 replies No #99 in Training.', async () => {
+    const h = harness();
+    h.task(12, 'implementing');
+    const cmd = await h.say('/pause 99');
+    h.expectReply('No #99 in Training.', cmd);
+    expect(h.store.getProject(h.project.id)!.paused_at).toBeNull();
+  });
+
+  it('Wrong state: /resume 12 on a running Task replies #12 is being implemented now.', async () => {
+    const h = harness();
+    const t = h.task(12, 'implementing');
+    const cmd = await h.say('/resume 12');
+    h.expectReply('#12 is being implemented now.', cmd);
+    expect(h.store.stageEventsOfTask(t.id)).toEqual([]);
+  });
+
+  it('Nothing matches: /cancel with no non-terminal Task replies Nothing to cancel.', async () => {
+    const h = harness();
+    h.task(12, 'released');
+    const cmd = await h.say('/cancel');
+    h.expectReply('Nothing to cancel.', cmd);
+  });
+
+  it('Project pause: /pause with no reply or argument sets paused_at and pauses every active Task; again, the same reply', async () => {
+    const h = harness();
+    const t12 = h.task(12, 'implementing');
+    const t14 = h.task(14, 'queued');
+    const done = h.task(9, 'released');
+    const cmd = await h.say('/pause');
+    const pausedAt = h.store.getProject(h.project.id)!.paused_at;
+    expect(pausedAt).toBe(h.clock.now().toISOString());
+    expect([h.get(t12.id).state, h.get(t14.id).state, h.get(done.id).state]).toEqual(['paused', 'paused', 'released']);
+    expect(JSON.parse(h.store.stageEventsOfTask(t12.id).at(-1)!.payload)).toEqual({ type: 'pause', by: 'project' });
+    h.expectReply('⏸ Training paused', cmd);
+    h.clock.advance(5_000);
+    const again = await h.say('/pause');
+    h.expectReply('⏸ Training paused', again);
+    expect(h.store.getProject(h.project.id)!.paused_at).toBe(pausedAt);
+  });
+
+  it('Project resume: clears paused_at, resumes the Tasks Project pause paused, not one paused before it', async () => {
+    const h = harness();
+    const t9 = h.task(9, 'queued');
+    const t12 = h.task(12, 'implementing');
+    const t14 = h.task(14, 'queued');
+    await h.say('/pause 9');
+    h.clock.advance(1_000);
+    await h.say('/pause');
+    expect([t9, t12, t14].map((t) => h.get(t.id).state)).toEqual(['paused', 'paused', 'paused']);
+    h.clock.advance(1_000);
+    const cmd = await h.say('/resume');
+    expect(h.store.getProject(h.project.id)!.paused_at).toBeNull();
+    expect(h.get(t9.id).state).toBe('paused');
+    expect(h.get(t12.id).state).toBe('implementing');
+    expect(h.get(t14.id).state).toBe('queued');
+    expect(JSON.parse(h.store.stageEventsOfTask(t12.id).at(-1)!.payload)).toEqual({ type: 'resume', by: 'project' });
+    h.expectReply('▶️ Training resumed', cmd);
+  });
+});
+
+describe('Owner controls: edges (spec 1-14 Tasks)', () => {
+  it('/pause foo names no Task: No #foo in Training., and the Project is not paused', async () => {
+    const h = harness();
+    const t = h.task(12, 'implementing');
+    const cmd = await h.say('/pause foo');
+    h.expectReply('No #foo in Training.', cmd);
+    expect(h.store.getProject(h.project.id)!.paused_at).toBeNull();
+    expect(h.get(t.id).state).toBe('implementing');
+  });
+
+  it('nine cancellable Tasks show eight candidates, newest first', async () => {
+    const h = harness();
+    for (let n = 1; n <= 9; n++) h.task(n, 'queued', { title: `Task ${n}` });
+    await h.say('/cancel');
+    expect(h.lastSent().rows).toEqual([9, 8, 7, 6, 5, 4, 3, 2].map((n) => [`#${n} Task ${n}`]));
+  });
+
+  it('pausing a stuck Task closes its Stuck card with ⏸ Paused by you', async () => {
+    const h = harness();
+    const t = h.task(12, 'stuck', { stuck_reason: 'needs the Owner' });
+    await h.notify(t, 'stuck_card', { reason: 'needs the Owner' });
+    const card = h.store.outboxOfChat(CHAT_ID).find((r) => r.kind === 'stuck_card')!.sent_message_id!;
+    const cmd = await h.say('/pause', card);
+    expect(h.get(t.id).state).toBe('paused');
+    expect(h.lastEdit()).toMatchObject({ message_id: card, reply_markup: { inline_keyboard: [] } });
+    expect(String(h.lastEdit()['text']).endsWith('⏸ Paused by you')).toBe(true);
+    h.expectReply('⏸ #12 paused', cmd);
+  });
+
+  it('a Task paused one by one after a Project pause stays paused on Project /resume', async () => {
+    const h = harness();
+    const t12 = h.task(12, 'implementing');
+    await h.say('/pause');
+    h.clock.advance(1_000);
+    // Queued after the Project pause (approved later), then paused one by one.
+    const t15 = h.task(15, 'queued');
+    await h.say('/pause 15');
+    h.clock.advance(1_000);
+    await h.say('/resume');
+    expect(h.get(t12.id).state).toBe('implementing');
+    expect(h.get(t15.id).state).toBe('paused');
+  });
+
+  it('cancelling a Task in review, and one paused from review, edits its Review card to Cancelled · branch kept', async () => {
+    for (const pausedFirst of [false, true]) {
+      const h = harness();
+      const t = h.task(12, 'in_review', { review_round: 1 });
+      const card = await h.reviewCard(t);
+      if (pausedFirst) await h.say('/pause 12');
+      await h.say('/cancel', card);
+      await h.tap(h.lastSent().messageId, 'Cancel Task');
+      expect(h.get(t.id).state).toBe('cancelled');
+      const edit = h.tg.callsOf('editMessageText').filter((e) => e['message_id'] === card).at(-1)!;
+      expect(edit).toMatchObject({ reply_markup: { inline_keyboard: [] } });
+      expect(String(edit['text']).endsWith(`\n\n${CANCELLED_LINE}`)).toBe(true);
+      expect(String(edit['text'])).not.toContain(PAUSED_LINE);
+    }
+  });
+
+  it('Keep edits the confirmation to Kept; a later tap on a stale button gets where the Task is now and loses its buttons', async () => {
+    const h = harness();
+    const t = h.task(12, 'queued');
+    await h.say('/cancel 12');
+    const first = h.lastSent().messageId;
+    const firstButtons = h.buttonsOf(first);
+    await h.tap(first, 'Keep');
+    expect(h.lastEdit()).toMatchObject({ message_id: first, text: 'Kept', reply_markup: { inline_keyboard: [] } });
+    expect(h.get(t.id).state).toBe('queued');
+
+    // A second confirmation is cancelled; the first's old `Keep` (bound to the /cancel states) is stale now.
+    await h.say('/cancel 12');
+    await h.tap(h.lastSent().messageId, 'Cancel Task');
+    expect(h.get(t.id).state).toBe('cancelled');
+    const keep = firstButtons.find((b) => b.text === 'Keep')!;
+    await messengers[0]!.poller.handleUpdate(tapUpdate(999, keep.callback_data, { messageId: first }));
+    await h.settle();
+    expect(h.lastToast()).toBe('#12 is cancelled now.');
+  });
+
+  it('a candidate tap on a Task cancelled meanwhile gets the state toast', async () => {
+    const h = harness();
+    const t12 = h.task(12, 'queued');
+    h.task(14, 'queued');
+    await h.say('/cancel');
+    const which = h.lastSent().messageId;
+    await h.coordinator.cancelTask(t12.id);
+    await h.settle();
+    await h.tap(which, '#12 Task 12');
+    expect(h.lastToast()).toBe('#12 is cancelled now.');
+    expect(h.buttonsOf(which)).toEqual([]);
+  });
+
+  it('a command never runs Intake (AD-9): no Stage is started by a control', async () => {
+    const h = harness();
+    const t = h.task(12, 'queued');
+    await h.say('/pause 12');
+    await h.say('/resume 12');
+    await h.say('/cancel 12');
+    expect(h.store.stagesOfTask(t.id)).toEqual([]);
+  });
+
+  it('resolveTarget: a reply to a bot message about a Task of another Project is not a target', () => {
+    const h = harness();
+    const other = insertProject(h.store, null, 'other');
+    const foreign = insertTask(h.store, other.id, { task_no: 12 });
+    const reply = { chat_id: CHAT_ID, message_id: 1, task_id: foreign.id, round: null, kind: 'review_card' };
+    expect(resolveTarget(h.store, h.project, reply, '')).toEqual({ kind: 'none' });
+    const mine = h.task(12, 'queued');
+    expect(resolveTarget(h.store, h.project, reply, '#12')).toEqual({ kind: 'task', task: h.get(mine.id) });
+    expect(resolveTarget(h.store, h.project, undefined, '#')).toEqual({ kind: 'unknown', label: '' });
+  });
+});

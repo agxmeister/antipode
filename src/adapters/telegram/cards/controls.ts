@@ -1,0 +1,92 @@
+import type { Task } from '../../../core/domain/task.ts';
+import type { OutboxDraft } from '../../../core/domain/telegram.ts';
+import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
+
+/**
+ * Outbox kinds of the Owner controls (`/pause`, `/resume`, `/cancel`). They are replies queued directly,
+ * never Coordinator notices, and none ends in `_card`, so none is ever a Task's card (AD-10). All are silent.
+ */
+export const CONTROL_REPLY = 'control_reply';
+export const TASK_CANDIDATES = 'task_candidates';
+export const CANCEL_CONFIRM = 'cancel_confirm';
+
+/** Callback commands (AD-9: Coordinator commands, never Intake). */
+export const PICK_CANCEL = 'pick_cancel';
+export const CONTROL_CANCEL = 'control_cancel';
+export const CONTROL_KEEP = 'control_keep';
+
+/** At most this many candidate buttons, newest first (EXPERIENCE Task targeting). */
+export const MAX_CANDIDATES = 8;
+const LABEL_MAX = 40;
+
+/** Owner-facing copy of the controls (spec 1-14 I/O matrix). */
+export const CONTROL_COPY = {
+  taskPaused: (taskNo: number) => `⏸ #${taskNo} paused`,
+  taskResumed: (taskNo: number) => `▶️ #${taskNo} resumed`,
+  projectPaused: (name: string) => `⏸ ${name} paused`,
+  projectResumed: (name: string) => `▶️ ${name} resumed`,
+  unknown: (label: string, name: string) => `No #${label} in ${name}.`,
+  nothingToCancel: 'Nothing to cancel.',
+  whichTask: 'Which Task?',
+  cancelConfirm: (taskNo: number) => `Cancel #${taskNo}? The Branch is kept.`,
+  cancelled: 'Cancelled',
+  kept: 'Kept',
+  cancelledToast: 'Cancelled.',
+} as const;
+
+/** A silent reply to the command message. */
+export function controlReply(text: string, replyToMessage: number | undefined, taskId: string | null = null): OutboxDraft[] {
+  return [textMessage(CONTROL_REPLY, escapeHtml(text), { task_id: taskId, reply_to: replyToMessage })];
+}
+
+/** `#12 Rest timer`, clipped. */
+export function candidateLabel(task: Task): string {
+  const title = (task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : '')).trim().replace(/\s+/g, ' ');
+  return clip(title === '' ? `#${task.task_no}` : `#${task.task_no} ${title}`, LABEL_MAX);
+}
+
+/** The candidates shown: numbered Tasks, newest first, at most `MAX_CANDIDATES`. The one place that orders and limits them. */
+export function shownCandidates(tasks: readonly Task[]): Task[] {
+  return tasks
+    .filter((task) => task.task_no !== null)
+    .sort((a, b) => (b.task_no as number) - (a.task_no as number))
+    .slice(0, MAX_CANDIDATES);
+}
+
+/** `Which Task?` with one `pick_cancel` button per candidate, one per row. */
+export function candidatesMessage(tasks: readonly Task[], replyToMessage: number | undefined, env: CardEnv): OutboxDraft[] {
+  const rows = shownCandidates(tasks).map((task) => [{ text: candidateLabel(task), command: PICK_CANCEL, task_id: task.id }]);
+  return [textMessage(TASK_CANDIDATES, escapeHtml(CONTROL_COPY.whichTask), { reply_to: replyToMessage, reply_markup: keyboard(env, rows) })];
+}
+
+function confirmKeyboard(task: Task, env: CardEnv): InlineKeyboard {
+  return keyboard(env, [
+    [
+      { text: 'Cancel Task', command: CONTROL_CANCEL, task_id: task.id },
+      { text: 'Keep', command: CONTROL_KEEP, task_id: task.id },
+    ],
+  ]);
+}
+
+/** `Cancel #12? The Branch is kept.` with `Cancel Task` · `Keep`, as a reply to the command message. */
+export function cancelConfirmMessage(task: Task, replyToMessage: number | undefined, env: CardEnv): OutboxDraft[] {
+  return [textMessage(CANCEL_CONFIRM, escapeHtml(CONTROL_COPY.cancelConfirm(task.task_no as number)), { task_id: task.id, reply_to: replyToMessage, reply_markup: confirmKeyboard(task, env) })];
+}
+
+/** The same confirmation, edited into the tapped `Which Task?` message in place. */
+export function cancelConfirmEdit(task: Task, messageId: number, env: CardEnv): OutboxDraft[] {
+  return [
+    {
+      kind: CANCEL_CONFIRM,
+      task_id: task.id,
+      target_message_id: messageId,
+      payload: { method: 'editMessageText', params: { text: escapeHtml(CONTROL_COPY.cancelConfirm(task.task_no as number)), reply_markup: confirmKeyboard(task, env) } },
+    },
+  ];
+}
+
+/** The confirmation closed: `Cancelled` or `Kept`, no buttons. */
+export function cancelClosedEdit(task: Task, messageId: number, outcome: 'cancelled' | 'kept'): OutboxDraft[] {
+  const text = outcome === 'cancelled' ? CONTROL_COPY.cancelled : CONTROL_COPY.kept;
+  return [{ kind: CANCEL_CONFIRM, task_id: task.id, target_message_id: messageId, payload: { method: 'editMessageText', params: { text, reply_markup: NO_KEYBOARD } } }];
+}

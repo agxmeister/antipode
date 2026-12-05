@@ -16,7 +16,7 @@ import { migrations } from '../../src/adapters/sqlite/migrations/index.ts';
 import { PID_FILE, writePidFile } from '../../src/adapters/host/runner.ts';
 import { fakeClock } from '../helpers/clock.ts';
 import { createTempHome, readLogLines, type TempHome } from '../helpers/home.ts';
-import { CHAT_ID, fakeTelegram, textUpdate } from '../helpers/telegram.ts';
+import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate } from '../helpers/telegram.ts';
 
 function logOf(home: TempHome): Array<Record<string, unknown>> {
   return readLogLines(readFileSync(join(home.root, 'logs', 'antipod.log'), 'utf8'));
@@ -474,6 +474,32 @@ describe('daemon', () => {
       await daemon.stop('test');
       expect(tg.callsOf('setMessageReaction')[0]).toEqual({ chat_id: CHAT_ID, message_id: 9, reaction: [{ type: 'emoji', emoji: '👀' }] });
       expect(tg.callsOf('setMessageReaction').every((call) => call['message_id'] === 9)).toBe(true);
+    });
+
+    it('wires the Owner controls: /pause pauses the Project, /cancel 1 → Cancel Task cancels #1 (spec 1-14)', async () => {
+      const home = createTempHome();
+      const tg = fakeTelegram();
+      const daemon = await bootDaemon({ env: home.env, clock: fakeClock(), telegramApi: tg.api });
+      const project = await daemon.coordinator.createProject('training');
+      daemon.store.bindProjectChat(project.id, CHAT_ID);
+      const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+      tg.pushUpdates(textUpdate(51, '/pause', { messageId: 11 }));
+      await vi.waitFor(() => expect(tg.callsOf('sendMessage').map((call) => call['text'])).toContain('⏸ Training paused'));
+      expect(daemon.store.getProject(project.id)?.paused_at).not.toBeNull();
+      expect(daemon.store.getTask(task.id)?.state).toBe('paused');
+
+      tg.pushUpdates(textUpdate(52, '/cancel 1', { messageId: 12 }));
+      await vi.waitFor(() => expect(tg.callsOf('sendMessage').map((call) => call['text'])).toContain('Cancel #1? The Branch is kept.'));
+      const confirmRow = daemon.store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'cancel_confirm')!;
+      await vi.waitFor(() => expect(daemon.store.outboxOfChat(CHAT_ID).find((row) => row.id === confirmRow.id)?.sent_message_id).toBeTypeOf('number'));
+      const sent = daemon.store.outboxOfChat(CHAT_ID).find((row) => row.id === confirmRow.id)!;
+      const markup = sent.payload.params['reply_markup'] as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+      const cancel = markup.inline_keyboard.flat().find((button) => button.text === 'Cancel Task')!;
+      tg.pushUpdates(tapUpdate(53, cancel.callback_data, { messageId: sent.sent_message_id! }));
+      await vi.waitFor(() => expect(daemon.store.getTask(task.id)?.state).toBe('cancelled'));
+      await vi.waitFor(() => expect(tg.callsOf('editMessageText').map((call) => call['text'])).toContain('Cancelled'));
+      expect(tg.callsOf('answerCallbackQuery').at(-1)).toMatchObject({ text: 'Cancelled.' });
+      await daemon.stop('test');
     });
 
     it('wires back_online and retire_card to the messenger', async () => {
