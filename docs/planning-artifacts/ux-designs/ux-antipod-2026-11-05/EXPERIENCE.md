@@ -140,7 +140,7 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 | Draft discarded | Draft card | `Discarded · undo within 1 min` with `Undo`; after 1 min `Discarded`, no buttons. |
 | Running | Status list | `⏳ #12 Rest timer · implementing (lap 2/5)`. No proactive messages while running. |
 | Paused for usage window | Silent notice, once per pause | `⏸ #12 waiting for usage window · resumes ~14:20`. A silent `Resumed` notice follows. Never shown as a failure (FR-17). |
-| Paused by Owner | Card edit + status | `⏸ Paused by you`. `/resume` or reply `resume`. |
+| Paused by Owner | Card edit + status | `⏸ Paused by you`. `/resume`, also as a reply to the Task's card. |
 | Backpressure | Status list only | `Queued · waiting on 3 open Reviews`. No push: the Owner already has the Reviews in front of them (FR-16). |
 | Waiting on dependency | Status list | `Queued · after #11`. |
 | Re-review after Correction | Evidence messages | Opens with before/after composites against the previous Review (FR-22). The card summary starts with `Changed: …`. |

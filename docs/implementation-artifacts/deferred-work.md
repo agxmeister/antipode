@@ -115,3 +115,6 @@
 - source_spec: `docs/implementation-artifacts/spec-1-13-bootstrap-gate-and-end-to-end-smoke-test.md`
   summary: Test that the Onboarding-blocked log document is the newest `test` run's log when a bootstrap fails `test` on a later lap.
   evidence: `failedRun` relies on `stepRunsOfTask` ordering `id DESC`; every smoke test has one matching run and asserts only the caption, so a flipped order would go unnoticed.
+- source_spec: `docs/implementation-artifacts/spec-1-14-owner-messages-and-controls.md`
+  summary: Messages about existing Tasks: Intake `amendment` and `cancel` with the Interpretation card (Confirm · Edit), amendments as a new contract version with restart, Stuck and Review card replies through Intake, and one clarifying question with Task or criterion buttons (CAP-10, CAP-14 amend, CAP-28 Stuck replies).
+  evidence: Split from story 1-14 by the Owner on 2026-12-05 (spec ~2x the size limit); build it as a follow-up spec under 1-14 after the controls spec.
