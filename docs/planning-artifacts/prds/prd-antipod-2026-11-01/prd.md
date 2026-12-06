@@ -216,7 +216,7 @@ Every Implementer run uses one unit of the Task's Iteration Budget, whatever tri
 - Triage always runs in a clean context. It is never the same session as the Implementer or the Validator.
 
 #### FR-14: Owner controls
-At any time, the Owner can pause, resume, or cancel any Task, and can edit its contract through an Owner Message (FR-10).
+At any time, the Owner can pause or resume any Task, cancel any Task until its Integration starts, and edit its contract through an Owner Message (FR-10).
 - A cancelled Task's Branch is kept but never merged.
 - Editing the contract of a Task that is in progress restarts it from the implementing state.
 

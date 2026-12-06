@@ -49,7 +49,7 @@ components:
     titlePattern: '<b>#${task-id} · ${task-title}</b>'
     maxProseLines: 5
   draft-card:
-    titlePattern: '<b>${task-title}</b> · draft'
+    titlePattern: '<b>#${task-id} · ${task-title}</b> · draft'
     approvedTitlePattern: '<b>#${task-id} · ${task-title}</b>'
   interpretation-card:
     titlePattern: '<b>#${task-id}</b> · understood as:'

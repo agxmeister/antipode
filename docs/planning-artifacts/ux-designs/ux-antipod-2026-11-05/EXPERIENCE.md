@@ -55,6 +55,8 @@ In a chat product, a "surface" is a message type. Every Owner need in the PRD la
 2. An explicit ID: `/peek 12`.
 3. With no reply and no ID: if exactly one Task matches the command's state (for example, one running Task for `/peek`), use it. Otherwise the bot replies with one button per candidate Task (`#12 Rest timer`, `#14 Dark mode`).
 
+`/cancel` on a draft discards it, as `Discard` does (`Discarded · undo within 1 min`). From Integration on (`integrating`, merged, release failed) a Task can no longer be cancelled; `/cancel` answers `#${id} is ${state} now.`
+
 **Free text with no reply target** goes to Intake as a possible new Task request. If Intake reads it as being about an existing Task, it asks one question with Task buttons (FR-10). If it is not actionable (`ok`, `thanks`), the `👀` reaction stays and nothing else is sent.
 
 **Cross-Project view.** `/status` in any group lists that Project's Tasks and ends with one line about the others: `Elsewhere: Unity 1 running · OpenSCAD idle`. `[ASSUMPTION: there is no separate "home" chat in the MVP; revisit if the Owner runs more than three Projects.]`
@@ -111,7 +113,7 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 
 | Component | Behavioral rules |
 |---|---|
-| **Draft card** | Shows the goal, numbered criteria and the Evidence kind of each criterion, and fits one phone screen (FR-7). Up to 2 questions, each with quick-answer buttons when the answer is closed. **Approve** appears only when every question is answered and every criterion has feasible Evidence (FR-8). Until then a line reads `Approve after: answer Q1`. Replying with text or voice revises the draft, and the card is edited in place, not reposted. **Discard** needs no confirmation; the edited card reads `Discarded · undo within 1 min` with a single `Undo` button and becomes `Discarded` with no buttons when the minute is up. `[ASSUMPTION]` The card carries no Task number until approval, when the number is assigned. |
+| **Draft card** | Shows the goal, numbered criteria and the Evidence kind of each criterion, and fits one phone screen (FR-7). Up to 2 questions, each with quick-answer buttons when the answer is closed. **Approve** appears only when every question is answered and every criterion has feasible Evidence (FR-8). Until then a line reads `Approve after: answer Q1`. Replying with text or voice revises the draft, and the card is edited in place, not reposted. **Discard** needs no confirmation; the edited card reads `Discarded · undo within 1 min` with a single `Undo` button and becomes `Discarded` with no buttons when the minute is up. The card carries the Task number from the first draft; a discarded draft keeps its number, so numbers can skip. |
 | **Evidence message** | One message per criterion: a photo, a video (≤60 s) or a before/after composite. If compositing fails, two separately labelled photos (`DESIGN.md` → before-after-composite). Never an album. Caption per `{components.evidence-caption.pattern}`. All Evidence messages are sent silently; only the Review card makes a sound. |
 | **Demo message** | An APK/STL sent as a Telegram file, or a WebGL/preview link, captioned `Demo · ${what to try}`. Files over the upload limit become authenticated links `[POST-MVP]`; in the MVP the caption reads `Demo · ${what to try} · file too large, not sent`. Sent silently, after the Evidence and before the card. |
 | **Review card** | Always the last message of a Review, so the buttons are under the thumb. Rows: 1) `Accept` · `Request changes`; 2) Parking Lot promotion (see below). After any tap the card is **edited in place**. On Accept, the keyboard becomes `[Undo]` for 10 s and is then removed. On Undo, the card is edited back to `Accept` · `Request changes`; it is still the same Review round. On Request changes, the keyboard is removed at once. A state line is appended (`✅ Accepted · integrating` → `📦 Released 0.4.2`, or `✅ Merged · no release step`). Blocks that don't apply (no Demo, empty Parking Lot, no before/after) are omitted without a placeholder. Release confirmation is also sent as a silent reply to the card, so it appears in the chat flow (UJ-2). |
@@ -164,7 +166,7 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 | Demo preview asleep `[POST-MVP]` | Demo link | The link wakes the preview (FR-24). If the wake takes more than a few seconds, the bot replies `Waking preview · ~30 s`. |
 | Evidence send failed | None, then notice | Retried silently. After the retry limit, a loud `❌ #${id} Review couldn't be delivered: ${reason}`, followed by `/evidence ${id}` once it is fixed. |
 | Unanswered Correction prompt | Force-reply | Nothing happens; the Task stays in review. The next free text that replies to the prompt is the Correction. |
-| Stale button | Toast | Tapping a button on an outdated Review card: `This Review was replaced by a newer one.` The bot then replies to the newer card. On any other card, a button that can no longer act answers with where the Task is now, `#${id} is ${state} now.` (`This draft is ${state} now.` before approval), and the tapped card is edited to its current state. `${state}` is written as in Voice and Tone → State words. |
+| Stale button | Toast | Tapping a button on an outdated Review card: `This Review was replaced by a newer one.` The bot then replies to the newer card. On any other card, a button that can no longer act answers with where the Task is now, `#${id} is ${state} now.`, and the tapped card is edited to its current state. `${state}` is written as in Voice and Tone → State words. |
 
 ## Interaction Primitives
 
@@ -211,7 +213,7 @@ Protagonist: **agxmeister**, the Owner, on the phone in short gaps. The flows fo
 
 1. In `Antipode · Training`, agxmeister sends a voice note: "add a rest timer after each set, 90 seconds default."
 2. The bot reacts `👀` within 5 s.
-3. A Draft card arrives (silent): `Rest timer after each set · draft` with 3 criteria and Evidence kinds. Q1: `Can the default be changed per exercise?` [Yes] [Not yet]
+3. A Draft card arrives (silent): `#12 · Rest timer after each set · draft` with 3 criteria and Evidence kinds. Q1: `Can the default be changed per exercise?` [Yes] [Not yet]
 4. agxmeister taps **Not yet**. The card is edited: the answer is folded in and **Approve** appears.
 5. **Climax:** they tap **Approve**. The toast reads `Queued.` and the card is edited to `#12 · Rest timer after each set` with `⏳ Queued · starts next`. The Task is now the factory's job.
 

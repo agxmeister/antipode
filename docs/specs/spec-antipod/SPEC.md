@@ -78,7 +78,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
   - **success:** Blocking findings return the Task to the Implementer; non-blocking findings and a blocked Implementer go to Triage, which reruns, parks or writes the Stuck reason (after a blocked Implementer, a park becomes the Stuck reason; on a spent budget, every decision does); a pass goes to evidencing. Implementer runs caused by findings, Triage, failed tests, missing or rejected Evidence or Integration rework each use one budget unit; Corrections, retries, resumes and amendments never do. A spent budget produces a Stuck card with Triage's one-line reason, up to three attempts and the last Evidence. Triage always runs in a fresh session.
 
 - **CAP-14** Owner controls (FR-14)
-  - **intent:** The Owner can pause, resume or cancel any Task or Project at any time and edit any Task's contract.
+  - **intent:** The Owner can pause or resume any Task or Project at any time, cancel any Task until its Integration starts, and edit any Task's contract.
   - **success:** A cancelled Task's Branch is kept and never merged; `Cancel Task` confirms in place; a confirmed amendment restarts an in-progress Task from implementing with a fresh budget; `/pause` without a Task pauses the Project.
 
 - **CAP-15** Dependencies and concurrency (FR-15)
