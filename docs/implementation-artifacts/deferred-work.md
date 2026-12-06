@@ -122,3 +122,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-14-owner-messages-and-controls.md`
   summary: An `amended` event out of a Task paused from `in_review` leaves its Review card at `⏸ Paused by you`; close the card when the Intake amendment spec lands.
   evidence: `enter()` emits no Review card edit on `paused → implementing` by `amended`; `amended` is applied only by the Intake follow-up of story 1-14.
+
+- source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-06.md`
+  summary: spec-1-14b — `cancel` refused from `integrating`, `merged`, `release_failed`; Task number assigned at the first draft (migration numbers existing drafts); `/cancel` on a draft acts as Discard; unknown-number copy `No Task #${id} in ${Name}.`
+  evidence: Owner-approved correct-course 2026-12-06; build before the Intake messages follow-up of story 1-14, whose Intake `cancel` must refuse the same states.
