@@ -51,6 +51,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - A Stage writes only to its own worktree and receives no secret values.
   - `PROD_` secrets reach only the `release` step, and a Recipe containing a value-looking secret fails validation.
   - No production data is used anywhere.
+- **Owner controls.** The Owner can pause or resume any Task or Project at any time, and edit a Task's contract through an Owner Message. Cancel works only until Integration starts: from `integrating`, `merged` and `release_failed` it is refused, because the code may already be on `main` and `Leave it` already ends a failed release. A cancelled Task's Branch is kept and never merged. `/cancel` on a draft acts as `Discard`, with the same 1-minute Undo.
 - **Bootstrap.** Each Project gets one bootstrap Task with one criterion per Evidence kind, and it gates feature Tasks. The bootstrap is never merged or released. If it fails, onboarding stays blocked until a new `/register`.
 - **Configuration.** All limits, timeouts and retries are configuration, never code. Defaults are in `docs/specs/spec-antipod/config-defaults.md`.
 
@@ -66,10 +67,12 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - A synchronous `applyEvent` writes the state, the `stage_events` row and the `effects` rows in one transaction.
   - Effects run after commit and are idempotent by `effect_id`.
   - A Stage or step event whose `stage_id` is not `tasks.current_stage_id` is recorded as `ignored(stale)`.
+  - `cancel → cancelled` from every non-terminal state except `integrating`, `merged` and `release_failed`, where it is `ignored(invalid)`; the current Stage is cancelled and the Branch kept. `pause → paused` from `ACTIVE` minus `paused`, storing `tasks.resume_state`; `resume` returns there with cause `resume`.
+  - Project pause: `/pause` with no Task sets `projects.paused_at`, applies `pause` to every active, unpaused Task of the Project, and the scheduler holds its queued Tasks. `/resume` with no Task clears `paused_at` and resumes only the Tasks the Project pause paused, not Tasks paused one by one before it.
   - The spine fixes the state diagram, the generic events and the causes that count against the budget, including the two `draft` exits of `stage_retries_exhausted`. `transitions.ts` keeps a table-driven test over every `(state, event)` pair.
 - **Identity.**
   - Internal ids are ULIDs.
-  - The per-Project Task number (`#12`) is assigned at approval or at bootstrap creation.
+  - The per-Project Task number (`#12`) is assigned when Intake first writes the Task's draft, or at bootstrap creation. A first Intake run that fails (no Draft card) assigns none. Numbers are never reused: a discarded or cancelled draft keeps its number, so numbers can skip. Existing unnumbered drafts in non-terminal states get numbers through a forward-only migration.
   - `AC<n>` is fixed per criterion and never reused. A dropped criterion keeps its id and gets `status = dropped`.
   - `tasks.review_round` is the only round number. It increments once per Review delivered, on entry to `in_review` from `verifying`; a return to `in_review` through `undone` or `resume` keeps it. Evidence produced before that entry is stored under `review_round + 1`.
 - **Scheduler gates**, checked in this order:
@@ -101,7 +104,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - `draft_reply`, `correction` and `not_actionable` apply directly. `amendment` and `cancel`, with any `new_draft` that accompanies them, apply after one Confirm.
   - A quick-answer tap updates the draft row without running a Stage.
 - **Git.**
-  - Each Project has a bare clone, a read-only `_main` checkout, and one worktree per Task on `antipod/<task_no>-<slug>`.
+  - Each Project has a bare clone, a read-only `_main` checkout, and one worktree per Task on `antipod/<task_no>-<slug>`. The Branch and worktree are created at approval (the number already exists from the first draft); nothing is committed then.
   - Each Project is fetched at boot and every `git.fetch_interval_ms`. The inbox is scanned after each fetch, keyed by `(path, blob_sha)`.
   - The Recipe, Role Config, inbox and secret names are read only from `main` at `tasks.config_sha`.
   - The Branch is pushed after every Implementer Stage that reports `done`, and then the Recipe `test` step runs. A blocked Implementer goes to Triage.
@@ -141,11 +144,11 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
   - Durations are approximate and times are local.
   - Stages and Roles are named only in `/log` and in a Peek.
 - **Draft card.**
-  - The title is `<b>${title}</b> · draft` with no number; after approval it is `#n · title`.
+  - The title is `<b>#n · ${title}</b> · draft`, carrying the Task number from the first draft; after approval it is `<b>#n · title</b>`.
   - Up to 2 questions, with quick-answer buttons when the answer is closed. `Approve` stays hidden until everything is answered and feasible.
   - An infeasible criterion shows `⚠️` with `Use proposal` / `Drop ACn`.
   - A reply revises the draft, and the card is edited in place.
-  - After Discard the card reads `Discarded · undo within 1 min` with an `Undo` button; when the minute is up it reads `Discarded`.
+  - After Discard (or `/cancel` on the draft) the card reads `Discarded · undo within 1 min` with an `Undo` button; when the minute is up it reads `Discarded`.
 - **Review.** The Review is sent in this order, and only the card makes a sound:
   1. One silent Evidence message per criterion, never an album. Caption `<b>#id · ACn</b> glyph label`; Degraded adds ` · degraded: reason` and `⚠️`, never hidden. After a Correction the Review opens with before/after composites against the previous Review; if compositing fails, two separately labelled photos.
   2. The silent Demo file, captioned `Demo · what to try` (over 50 MB: `Demo · what to try · file too large, not sent`).
@@ -154,26 +157,31 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 - **After a tap.**
   - Cards are edited in place.
   - `Accept` shows `Undo` for 10 s.
-  - A tap on an outdated Review card gets `This Review was replaced by a newer one.` On other cards, a tap that can no longer act gets `#${id} is ${state} now.` and the card is redrawn. `${state}` uses EXPERIENCE.md → State words (`#12 is being tested now.`).
+  - A tap on an outdated Review card gets `This Review was replaced by a newer one.` On any other card, drafts included, a tap that can no longer act gets `#${id} is ${state} now.` and the card is redrawn; there is no separate draft toast. `${state}` uses EXPERIENCE.md → State words (`#12 is being tested now.`).
   - `Request changes` opens a force-reply. A Correction that only adds a note goes straight back to the Implementer, and a change to criteria needs an Interpretation card.
   - The Stuck card's reason line is Triage's one-line reason, or for a Stage that kept failing `${role} Stage failed ${n} times; last failure: ${reason} (${detail})` (e.g. `last failure: launch (no Role reviewer)`); a failure with no detail omits the parenthesis.
   - The Stuck card offers `Raise budget +2` / `Cancel Task` (only `Cancel Task` when stuck on dependencies), and `Cancel Task` asks for confirmation in place. After a blocked Implementer, Triage's `park` ends at the Stuck card. Every exit from `stuck` closes the card (`⏸ Paused by you` on pause); only the newest Stuck card has buttons.
+- **Controls copy.**
+  - `⏸ Paused by you` on pause; resume only by `/resume`, also sent as a reply to the Task's card. There is no reply-word `resume`.
+  - `/cancel` from Integration on answers `#${id} is ${state} now.`; a cancelled Task's card reads `Cancelled · branch kept` with buttons removed.
+  - An unknown number answers `No Task #99 in Training.` (the Project name).
+- **Bootstrap Review** has the same shape as any Review, titled `#1 · Bootstrap · Recipe check` (the Review card pattern, with the dot); Accept shows `✅ Project active`.
 - **Sound** comes only from the Review card, Stuck, Release failed, Onboarding blocked and Registration failed.
 - **Targeting.** A Task is resolved from the replied-to message, then an explicit id, then a single matching Task, then candidate buttons.
 - **Commands:** `/register`, `/status`, `/peek`, `/parked`, `/cost`, `/pause`, `/resume`, `/cancel`, `/evidence`, `/log`. The exact copy is in EXPERIENCE.md, and the visual tokens are in DESIGN.md.
 
 ## Cross-Story Dependencies
 
-- **Done.** Stories 1.1–1.10 are done; 1.11 is in review. They provide the scaffold, the Coordinator, the gates, the Telegram, git and claude-cli adapters, the step runners, Intake drafting, the implement/validate/triage loop with the Stuck card and state-word stale taps, and Evidence production, ingest (with `evidence_rejected` counting against the budget) and the before/after renderer. The remaining stories build on these and do not redo them.
-- **Story 1.11** needs 1.4 (outbox, callbacks, templates) and 1.10 (Evidence rows, renderer). It also takes over sending the last Evidence as media before the Stuck card, moved from 1.10 by Owner decision. Its Correction path applies Intake's `correction` instruction; criteria-changing Corrections need the Interpretation card from 1.14. A follow-up under 1.11, built before 1.12, switches the Intake give-up reaction to `👎` and carries Stage failure `detail` into the Stuck card reason.
-- **Story 1.12** needs 1.11, 1.5 and 1.6. Its Integration and Release failures use the same `👎` reaction and Stage failure detail path.
-- **Story 1.13** needs the full loop.
+- **Done.** Stories 1.1–1.13 are done: the scaffold, Coordinator, gates, Telegram, git and claude-cli adapters, step runners, Intake drafting, the implement/validate/triage loop with the Stuck card and state-word stale taps, Evidence production and rendering, the Review sequence with Accept/Undo and Correction (plus the `👎` give-up reaction and Stage failure detail), Integration and Release, and the bootstrap gate with the end-to-end smoke test. The remaining work builds on these and does not redo them.
+- **Story 1.14** is in progress in three parts, in this order:
+  1. Owner controls (`/pause`, `/resume`, `/cancel`, Project pause, Task targeting): done.
+  2. Cancel states and draft numbers (`spec-1-14b`): number at first draft plus the migration, `cancel` refused from `integrating`/`merged`/`release_failed`, `/cancel` on a draft discards, the numbered Draft card title, no draft branch in the stale-tap toast, `No Task #${id} in ${Name}.`, and the `Cancelled · branch kept` Review card edit no longer covering `integrating`/`release_failed`. Every `task_no === null` check that meant "draft" must be revisited.
+  3. Intake Owner Messages: corrections, amendments, cancels and Interpretation cards extending Intake (1.8). Intake's `cancel` must use the same refused states as `/cancel`.
 - **Stories 1.9, 1.10 and 1.12** read step outcomes from `step_runs`.
-- **Story 1.14** extends Intake (1.8) with corrections, amendments, cancels and Interpretation cards.
 - **Story 1.15** builds on the Evidence and Stage records.
 - **Story 1.16** builds on the usage gate (1.3) and the Stage results (1.7).
 - **Story 1.17** builds on Triage parking (1.9) and drafts (1.8).
-- **Stories 1.14 and 1.17** inherit the draft rules: no number before approval, and the Intake give-up behaviour.
+- **Stories 1.15 and 1.17** show drafts with their numbers (`/status`, Parking Lot promotion to a linked Draft) and inherit the Intake give-up behaviour.
 - **Later epics.**
   - Epic 2 (Android) reuses the Recipe, the Runners and the bootstrap.
   - Epic 3 puts a `Transcriber` in front of Intake.
