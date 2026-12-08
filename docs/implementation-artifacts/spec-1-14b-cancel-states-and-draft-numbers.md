@@ -2,7 +2,7 @@
 title: 'No cancel after Integration starts; Task numbers from the first draft'
 type: 'feature'
 created: '2026-12-07'
-status: 'in-progress'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 1
 baseline_commit: 'd6084822013d92cd18ea5ad4f1d2330b443422db'
@@ -79,12 +79,12 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `transitions.ts`, `drafts.ts`, `stages.ts` -- number at first `draft_ready`, cancel refusal, narrowed card strip, slug rule, Intake env -- AD-3, AD-5, ID rule
-- [ ] `migrations/0014-draft-numbers.ts`, `index.ts` -- number existing drafts -- AD-23
-- [ ] `draft-card.ts`, `poller.ts` -- `#n` title, single `stateToast` form
-- [ ] `controls.ts`, `cards/controls.ts` -- draft discard via `/cancel`, accepted states, unknown copy
-- [ ] Close the `/cancel` reply when the Task leaves `discard_pending` (`Restored` / `Discarded`, no keyboard)
-- [ ] Tests -- one per matrix row, plus: transition table rows for `cancel` from each of the three states (ignored); a `cancel` from `accept_pending` still strips the card; migration test (two Projects, gaps, null for contract-less `draft`); fix the existing expectations that assume unnumbered drafts; the review-loop-1 tests listed in the Spec Change Log
+- [x] `transitions.ts`, `drafts.ts`, `stages.ts` -- number at first `draft_ready`, cancel refusal, narrowed card strip, slug rule, Intake env -- AD-3, AD-5, ID rule
+- [x] `migrations/0014-draft-numbers.ts`, `index.ts` -- number existing drafts -- AD-23
+- [x] `draft-card.ts`, `poller.ts` -- `#n` title, single `stateToast` form
+- [x] `controls.ts`, `cards/controls.ts` -- draft discard via `/cancel`, accepted states, unknown copy
+- [x] Close the `/cancel` reply when the Task leaves `discard_pending` (`Restored` / `Discarded`, no keyboard)
+- [x] Tests -- one per matrix row, plus: transition table rows for `cancel` from each of the three states (ignored); a `cancel` from `accept_pending` still strips the card; migration test (two Projects, gaps, null for contract-less `draft`); fix the existing expectations that assume unnumbered drafts; the review-loop-1 tests listed in the Spec Change Log
 
 **Acceptance Criteria:**
 - Given `pnpm build && pnpm typecheck && pnpm lint && pnpm test`, when run, then every command exits 0.
@@ -122,6 +122,21 @@ context:
 | Old `depends_on` now resolves to migrated drafts (ECH2) | low | reject | Same semantics as ECH1; needs a draft written with a number that did not exist yet. |
 | `PICK_CANCEL` with no chat/message id gives no feedback (ECH4) | low | reject | Callback taps on bot messages always carry the message; the Draft card still edits. |
 | Direct `cancelTask` on `awaiting_approval` skips Undo (ECH6) | false | reject | No caller reaches it: `/cancel` routes drafts to `discarded`; unchanged pre-existing Coordinator behaviour, kept by the spec. |
+| R2: failed close edit counts as closed; comment disagrees with filter (BH, ECH) | low | patch | `closed` set ignores row status; direct filter fix. |
+| R2: close of a reply edited into `Which Task?` depends on the edit row's `sent_message_id` (BH) | low | patch | An edit answered "not modified" records no message id; target the root's `target_message_id` instead. |
+| R2: generic `cancel` from `discard_pending` leaves the reply open (BH) | false | reject | carried ECH6: no caller sends `cancel` to a draft; `/cancel` excludes `discard_pending`. |
+| R2: reply copy (`Restored`, `Discarded`, the reply itself) has no UX-doc source (BH) | medium | defer | Owner chose the copy on 2026-12-08; the UX docs must get it through `bmad-correct-course`, which is the Owner's call. |
+| R2: close query runs on every open-card render (BH) | low | reject | One indexed query per render; keying on cause needs new payload plumbing. |
+| R2: `/pause 12` / `/cancel 12` on a numbered draft untested (BH) | low | patch | Behaviour changed (state toast instead of unknown); add tests. |
+| R2: weak `toBeDefined` assertion; approved case unchecked (BH) | low | patch | `toBeDefined` passes for null. |
+| R2: Intake `EVIDENCE_DIR` on a numbered draft unasserted (BH) | low | patch | Reverting only `EVIDENCE_DIR` passes every test. |
+| R2: Correction first run gets no number untested (BH) | low | patch | Only failed and not-actionable cases tested. |
+| R2: draft-state list in three places; stale `task_no !== null` in `approved` (BH) | low | reject | The migration literal must stay a literal (AD-23); no caller diverges today. |
+| R2: applied discard then immediate Undo reported as "refused" (BH) | low | reject | The reply states the Task's true current state (`#n is waiting for your approval now.`). |
+| R2: renderCard re-parses payload; scheduler keeps a redundant `task_no` check (BH) | low | reject | Cosmetic. |
+| R2: dependency on a numbered draft (ECH) | false | reject | carried ECH1. |
+| R2: candidate tap without chat/message id (ECH) | low | reject | carried ECH4. |
+| R2: migration numbers a `draft` with a contract that never applied `draft_ready` (ECH) | false | reject | The frozen migration rule numbers every unnumbered draft-state Task with a contract; a revising draft (`draft`, contract, pre-1-14b unnumbered) must be numbered. |
 
 ## Verification
 

@@ -126,3 +126,7 @@
 - source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-06.md`
   summary: spec-1-14b — `cancel` refused from `integrating`, `merged`, `release_failed`; Task number assigned at the first draft (migration numbers existing drafts); `/cancel` on a draft acts as Discard; unknown-number copy `No Task #${id} in ${Name}.`
   evidence: Owner-approved correct-course 2026-12-06; build before the Intake messages follow-up of story 1-14, whose Intake `cancel` must refuse the same states.
+
+- source_spec: `docs/implementation-artifacts/spec-1-14b-cancel-states-and-draft-numbers.md`
+  summary: Add the `/cancel`-on-draft reply copy (`Discarded · undo within 1 min` with `Undo`, closing to `Restored` / `Discarded`) to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`.
+  evidence: The Owner chose this copy on 2026-12-08 during the 1-14b review; it lives only in the spec and code, while AGENTS.md says Owner-facing copy comes from the UX docs.
