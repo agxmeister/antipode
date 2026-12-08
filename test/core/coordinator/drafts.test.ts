@@ -172,6 +172,15 @@ describe('Task numbers from the first draft (AD-16, spec 1-14b)', () => {
     expect(c.store.getTask(next.id)?.task_no).toBe(2);
   });
 
+  it('a first run that turns out to be a Correction (Intake ends it with cancel naming its Stage) is cancelled unnumbered', async () => {
+    const c = await setup();
+    const scratch = await intakeDraft(c);
+    expect((await c.coordinator.applyEvent(scratch.id, { type: 'cancel', stage_id: scratch.current_stage_id! })).applied).toBe(true);
+    expect(c.store.getTask(scratch.id)).toMatchObject({ state: 'cancelled', task_no: null });
+    const next = await c.ready();
+    expect(c.store.getTask(next.id)?.task_no).toBe(1);
+  });
+
   it('a draft_ready from Intake numbers the draft; a revision keeps the number and the slug follows the new title until approval', async () => {
     const c = await setup();
     const task = await intakeDraft(c);

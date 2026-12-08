@@ -678,6 +678,8 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     await vi.waitFor(() => expect(h.tg.callsOf('sendMessage').find((call) => call['text'] === `Sent back to #${n}.`)).toMatchObject({ reply_parameters: { message_id: 700 } }));
     const scratch = h.daemon.store.tasksInStates(['cancelled']);
     expect(scratch).toHaveLength(1);
+    // A first run that is a Correction never applies draft_ready, so the scratch draft takes no number (spec 1-14b).
+    expect(scratch[0]!.task_no).toBeNull();
     expect(h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.task_id === scratch[0]!.id && row.kind === 'draft_card')).toEqual([]);
 
     // The second Review: Changed: line; the round-1 card has no buttons; a tap on it is replaced.

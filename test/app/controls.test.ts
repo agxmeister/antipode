@@ -570,6 +570,22 @@ describe('/cancel on drafts and from Integration (spec 1-14b)', () => {
     expect(h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'cancel_confirm')).toEqual([]);
   });
 
+  it('/pause 12 on an open draft names its state; /cancel on a revising or discarded draft replies with the state and applies nothing', async () => {
+    const h = harness();
+    const { task } = await draft(h, 12);
+    const pause = await h.say('/pause 12');
+    h.expectReply('#12 is waiting for your approval now.', pause);
+    expect(h.store.stageEventsOfTask(task.id)).toEqual([]);
+    const revising = h.task(13, 'draft');
+    const cancelRevising = await h.say('/cancel 13');
+    h.expectReply('#13 is being revised now.', cancelRevising);
+    const pending = h.task(14, 'discard_pending', { undo_expires_at: '2026-11-08T12:01:00.000Z' });
+    const cancelPending = await h.say('/cancel 14');
+    h.expectReply('#14 is discarded · undo open now.', cancelPending);
+    expect([revising, pending].map((t) => h.store.stageEventsOfTask(t.id))).toEqual([[], []]);
+    expect(replies(h)).toEqual([]);
+  });
+
   it('a candidate tap on a Task paused from integrating meanwhile gets the state toast and no confirmation', async () => {
     const h = harness();
     const t9 = h.task(9, 'paused', { resume_state: 'implementing', title: 'Task 9' });

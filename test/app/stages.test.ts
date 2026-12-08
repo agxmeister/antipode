@@ -462,6 +462,10 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'feature' });
     const main = join(home.root, 'data', 'worktrees', 'training', '_main');
     mkdirSync(main, { recursive: true });
+    // An Owner-level override of the Intake permissions only, naming both dirs so the test can read them back.
+    const roleDir = join(home.root, 'roles', 'intake');
+    mkdirSync(roleDir, { recursive: true });
+    writeFileSync(join(roleDir, 'permissions.json'), '{"permissions":{"allow":["Read(/{{ANTIPOD_PRIOR}}/**)","Read(/{{EVIDENCE_DIR}}/**)"],"deny":[]}}');
     const stageId = ulid();
     const now = new Date().toISOString();
     daemon.store.insertStage({ id: stageId, task_id: task.id, role: 'intake', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
@@ -476,6 +480,8 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     const permissions = readFileSync(join(home.root, 'data', 'stages', stageId, 'role', 'permissions.json'), 'utf8');
     expect(permissions).toContain(join('prior', 'training', '_draft'));
     expect(permissions).not.toContain(join('prior', 'training', '12'));
+    expect(permissions).toContain(join('evidence', 'training', '_draft'));
+    expect(permissions).not.toContain(join('evidence', 'training', '12'));
   });
 
   it('api-key mode without ANTHROPIC_API_KEY fails launch and never calls claude', async () => {

@@ -90,20 +90,36 @@ function openKeyboard(task: Task, criteria: readonly CriterionRow[], questions: 
 }
 
 /**
- * Edits closing every open `/cancel` discard reply of `task` (sent, not failed, not closed yet) to `text`, with
- * no keyboard. Queued in the Draft card's render transaction, never inside `applyEvent` (AD-3).
+ * Edits closing every open `/cancel` discard reply of `task` to `text`, with no keyboard: every reply row not
+ * `failed` (pending or sent) that no non-failed close edit targets yet, so a failed close is retried by the next
+ * render. A reply sent as its own message is targeted by `target_outbox_id`; one edited into `Which Task?` by that
+ * message's id, since its edit row may have no `sent_message_id`. Queued in the Draft card's render transaction,
+ * never inside `applyEvent` (AD-3).
  */
 function closeDiscardReplies(task: Task, text: string, env: CardEnv): OutboxDraft[] {
   const rows = env.store.outboxOfTask(task.id, DISCARD_REPLY);
-  const closed = new Set(rows.map((row) => row.target_outbox_id).filter((id) => id !== null));
-  return rows
-    .filter((row) => row.target_outbox_id === null && row.status !== 'failed' && !closed.has(row.id))
+  const replies = rows.filter(isReply);
+  const closes = rows.filter((row) => !isReply(row) && row.status !== 'failed');
+  const closed = (reply: (typeof rows)[number]): boolean =>
+    closes.some((close) =>
+      reply.target_message_id !== null
+        ? close.chat_id === reply.chat_id && close.target_message_id === reply.target_message_id && close.sequence > reply.sequence
+        : close.target_outbox_id === reply.id,
+    );
+  return replies
+    .filter((row) => row.status !== 'failed' && !closed(row))
     .map((row) => ({
       kind: DISCARD_REPLY,
       task_id: task.id,
-      target_outbox_id: row.id,
+      ...(row.target_message_id !== null ? { target_message_id: row.target_message_id } : { target_outbox_id: row.id }),
       payload: { method: 'editMessageText', params: { text: escapeHtml(text), reply_markup: NO_KEYBOARD } },
     }));
+}
+
+/** A discard reply row (it carries `Undo`), as opposed to an edit closing one. */
+function isReply(row: { payload: { params: Record<string, unknown> } }): boolean {
+  const markup = row.payload.params['reply_markup'] as { inline_keyboard?: unknown[] } | undefined;
+  return (markup?.inline_keyboard?.length ?? 0) > 0;
 }
 
 /**
