@@ -13,6 +13,8 @@ import {
   STAGE_ROLES,
   STUCK_CARD,
   transition,
+  UNCANCELLABLE_STATES,
+  cancelRefused,
   type Applied,
   type TransitionContext,
 } from '../../../src/core/coordinator/transitions.ts';
@@ -41,7 +43,8 @@ function task(state: TaskState, overrides: Partial<Task> = {}): Task {
     id: 'task-1',
     project_id: 'proj-1',
     kind: 'feature',
-    task_no: state === 'draft' || state === 'awaiting_approval' || state === 'discard_pending' ? null : 3,
+    // A Task is numbered by its first `draft_ready` (spec 1-14b); only a first-run draft has no number.
+    task_no: state === 'draft' ? null : 3,
     state,
     current_stage_id: CURRENT,
     budget_used: 1,
@@ -140,7 +143,8 @@ const EXPECTED: Record<TaskState, Partial<Record<EventType, TaskState>>> = {
 };
 for (const state of TASK_STATES) {
   const row = EXPECTED[state];
-  if (state !== 'released' && state !== 'cancelled') row.cancel = 'cancelled';
+  // No cancel once Integration starts (AD-3, correct-course 2026-12-06).
+  if (state !== 'released' && state !== 'cancelled' && !UNCANCELLABLE_STATES.includes(state)) row.cancel = 'cancelled';
   if (ACTIVE_STATES.includes(state)) {
     row.amended = 'implementing';
     if (state !== 'paused') row.pause = 'paused';
@@ -668,7 +672,7 @@ describe('other columns', () => {
     expect(applied(transition(pausedElsewhere, undefined, sample('cancel'), ctx())).effects).toEqual([]);
   });
 
-  it.each(['accept_pending', 'integrating', 'release_failed'] as const)('cancel from %s (or paused from it) strips the Review card too', (state) => {
+  it.each(['accept_pending'] as const)('cancel from %s (or paused from it) strips the Review card too', (state) => {
     const cancelled = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'cancelled', round: 2 } };
     const direct = applied(transition(task(state, { current_stage_id: null, review_round: 2 }), undefined, sample('cancel'), ctx()));
     expect(direct.effects.filter((e) => e.kind === 'notify')).toEqual([cancelled]);
@@ -761,6 +765,20 @@ describe('other columns', () => {
     expect(applied(transition(task('stuck', { current_stage_id: null, stuck_reason: 'x' }), undefined, sample('cancel'), ctx())).patch.stuck_reason).toBeNull();
   });
 
+  it.each(UNCANCELLABLE_STATES)('cancel from %s, or from paused out of it, is ignored(invalid): the code may be on main', (state) => {
+    expect(transition(task(state, { current_stage_id: null, review_round: 2 }), undefined, sample('cancel'), ctx())).toEqual({ ignored: 'invalid' });
+    const paused = task('paused', { current_stage_id: null, resume_state: state, review_round: 2 });
+    expect(cancelRefused(paused)).toBe(true);
+    expect(transition(paused, undefined, sample('cancel'), ctx())).toEqual({ ignored: 'invalid' });
+  });
+
+  it('cancelRefused holds only from Integration on, directly or paused from there', () => {
+    expect(cancelRefused(task('implementing'))).toBe(false);
+    expect(cancelRefused(task('paused', { resume_state: 'in_review' }))).toBe(false);
+    expect(cancelRefused(task('paused', { resume_state: 'integrating' }))).toBe(true);
+    expect(cancelRefused(task('merged'))).toBe(true);
+  });
+
   it('cancel keeps a non-live Stage row untouched', () => {
     const outcome = applied(transition(task('implementing'), stage('implementing', { status: 'failed' }), sample('cancel'), ctx()));
     expect(outcome.stageUpdate).toBeUndefined();
@@ -777,6 +795,22 @@ describe('drafts (AD-3, AD-9, CAP-8, CAP-9)', () => {
     expect(outcome.stageUpdate).toEqual({ status: 'succeeded', reason: null });
     expect(outcome.effects).toEqual([{ kind: 'notify', notice_kind: DRAFT_CARD, task_id: 'task-1' }]);
     expect(outcome.patch.current_stage_id).toBeNull();
+  });
+
+  it('the first draft_ready numbers the Task; a revision keeps its number (AD-16, spec 1-14b)', () => {
+    const first = applied(transition(draft(), stage('draft'), sample('draft_ready', CURRENT), ctx({ nextTaskNo: () => 12 })));
+    expect(first.patch.task_no).toBe(12);
+    const revision = applied(transition(draft({ task_no: 12 }), stage('draft'), sample('draft_ready', CURRENT), ctx({ nextTaskNo: () => 13 })));
+    expect(revision.patch.task_no).toBe(12);
+    const fromFile = applied(transition(draft({ current_stage_id: null }), undefined, sample('draft_ready'), ctx({ nextTaskNo: () => 4 })));
+    expect(fromFile.patch.task_no).toBe(4);
+  });
+
+  it('a first run that fails or is not actionable is cancelled with no number', () => {
+    const failed = applied(transition(draft(), stage('draft', { status: 'failed', attempt: 3 }), { type: 'stage_retries_exhausted', reason: 'x' }, ctx()));
+    expect(failed.patch.task_no).toBeUndefined();
+    const notActionable = applied(transition(draft(), stage('draft'), sample('cancel', CURRENT), ctx()));
+    expect(notActionable.patch.task_no).toBeUndefined();
   });
 
   it('draft_ready with no Stage (a complete contract file) starts nothing; one naming an old Stage is stale', () => {
@@ -817,10 +851,13 @@ describe('drafts (AD-3, AD-9, CAP-8, CAP-9)', () => {
     expect(outcome.effects).toEqual([{ kind: 'notify', notice_kind: INTAKE_FAILED, task_id: 'task-1', payload: { reason: 'intake failed 3 times' } }]);
   });
 
-  it('approved numbers the Task, pins config_sha, and queues prepare_branch and the card edit', () => {
+  it('approved keeps the draft number, pins config_sha, and queues prepare_branch and the card edit', () => {
     const outcome = applied(transition(task('awaiting_approval', { current_stage_id: null }), undefined, sample('approved'), ctx()));
     expect(outcome.next).toBe('queued');
-    expect(outcome.patch).toMatchObject({ task_no: 7, config_sha: 'abc123' });
+    expect(outcome.patch).toMatchObject({ task_no: 3, config_sha: 'abc123' });
+    // The fallback for a draft numbered by neither draft_ready nor migration 0014.
+    const unnumbered = applied(transition(task('awaiting_approval', { current_stage_id: null, task_no: null }), undefined, sample('approved'), ctx()));
+    expect(unnumbered.patch.task_no).toBe(7);
     expect(outcome.effects).toEqual([
       { kind: 'prepare_branch', task_id: 'task-1' },
       { kind: 'notify', notice_kind: DRAFT_CARD, task_id: 'task-1' },

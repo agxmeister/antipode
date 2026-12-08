@@ -16,6 +16,21 @@ export const APPROVE = 'approve';
 export const DISCARD = 'discard';
 export const UNDO = 'undo';
 
+/** The discard-pending line, on the Draft card and on the `/cancel` reply that discarded the draft. */
+export const DISCARD_PENDING_LINE = 'Discarded · undo within 1 min';
+/**
+ * Outbox kind of the `/cancel` reply that discarded a draft (spec 1-14b), sent or edited into a `Which Task?`
+ * message, with its own `Undo`. Not a card (no `_card` suffix). Closed with the Draft card when the Task leaves
+ * `discard_pending`: `Restored` on `undone`, `Discarded` on `undo_expired`, with no keyboard.
+ */
+export const DISCARD_REPLY = 'discard_reply';
+export const DISCARD_REPLY_CLOSED = { restored: 'Restored', discarded: 'Discarded' } as const;
+
+/** The `Undo` keyboard of a discard-pending draft: `UNDO`, expiring with the undo window. */
+export function undoKeyboard(task: Task, env: CardEnv): InlineKeyboard {
+  return keyboard(env, [[{ text: 'Undo', command: UNDO, task_id: task.id, expires_at: task.undo_expires_at }]]);
+}
+
 /** Field budgets that keep the card within one phone screen (CAP-7). */
 const TITLE_MAX = 80;
 const GOAL_MAX = 240;
@@ -75,21 +90,51 @@ function openKeyboard(task: Task, criteria: readonly CriterionRow[], questions: 
 }
 
 /**
+ * Edits closing every open `/cancel` discard reply of `task` (sent, not failed, not closed yet) to `text`, with
+ * no keyboard. Queued in the Draft card's render transaction, never inside `applyEvent` (AD-3).
+ */
+function closeDiscardReplies(task: Task, text: string, env: CardEnv): OutboxDraft[] {
+  const rows = env.store.outboxOfTask(task.id, DISCARD_REPLY);
+  const closed = new Set(rows.map((row) => row.target_outbox_id).filter((id) => id !== null));
+  return rows
+    .filter((row) => row.target_outbox_id === null && row.status !== 'failed' && !closed.has(row.id))
+    .map((row) => ({
+      kind: DISCARD_REPLY,
+      task_id: task.id,
+      target_outbox_id: row.id,
+      payload: { method: 'editMessageText', params: { text: escapeHtml(text), reply_markup: NO_KEYBOARD } },
+    }));
+}
+
+/**
  * The Draft card (DESIGN `draft-card`), rendered from the rows: title, goal, numbered criteria with
  * their Evidence kind, questions, the `Approve after: …` line, buttons. Sent once, then edited in place
- * on every change (EXPERIENCE: never reposted). Unnumbered until approval, then `#n · title` with
- * `⏳ Queued · starts next`. Discard shows `Discarded · undo within 1 min` with `Undo`, then `Discarded`.
- * A card that was never sent and is now closed renders nothing.
+ * on every change (EXPERIENCE: never reposted). Titled `#n · title · draft` from the first draft, then
+ * `#n · title` with `⏳ Queued · starts next` once approved. Discard shows `Discarded · undo within 1 min`
+ * with `Undo`, then `Discarded`. A card that was never sent and is now closed renders nothing. Leaving
+ * `discard_pending` also closes the `/cancel` replies that discarded the draft.
  */
 export function renderDraftCard(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   const { task } = input;
   if (task === undefined) throw new Error(`notice ${DRAFT_CARD} needs a Task`);
+  const payload = input.effect.payload ?? {};
+  const closed = typeof payload['closed'] === 'string' ? payload['closed'] : undefined;
+  const replies =
+    task.state === 'awaiting_approval'
+      ? closeDiscardReplies(task, DISCARD_REPLY_CLOSED.restored, env)
+      : task.state === 'cancelled' && closed === 'discarded'
+        ? closeDiscardReplies(task, DISCARD_REPLY_CLOSED.discarded, env)
+        : [];
+  return [...renderCard(input, env, closed), ...replies];
+}
+
+function renderCard(input: NoticeInput, env: CardEnv, closed: string | undefined): OutboxDraft[] {
+  const task = input.task as Task;
   const { store } = env;
   const contract = store.latestContract(task.id);
   const previous = store.latestCardOutbox(task.id);
   const sent = previous !== undefined && previous.status !== 'failed' ? previous : undefined;
   const payload = input.effect.payload ?? {};
-  const closed = typeof payload['closed'] === 'string' ? payload['closed'] : undefined;
   const refusal = typeof payload['refusal'] === 'string' ? payload['refusal'] : undefined;
   if (contract === undefined || task.state === 'draft') return [];
   // A later card (a Stuck card) is never overwritten with the draft, e.g. by a stale tap's redraw.
@@ -104,9 +149,11 @@ export function renderDraftCard(input: NoticeInput, env: CardEnv): OutboxDraft[]
   const questions = store.questionsOf(task.id);
   const title = field(task.title ?? 'Untitled', TITLE_MAX);
   const approved = !isOpen && !isPending && !isClosed && task.task_no !== null;
+  // DESIGN `draft-card.titlePattern`; a draft numbered by neither `draft_ready` nor migration 0014 shows no `#`.
+  const heading = task.task_no === null ? title : `#${task.task_no} · ${title}`;
 
   const blocks: string[][] = [];
-  blocks.push([approved ? `<b>#${task.task_no} · ${title}</b>` : `<b>${title}</b> · draft`, `Goal: ${field(contract.goal, GOAL_MAX)}`]);
+  blocks.push([approved ? `<b>${heading}</b>` : `<b>${heading}</b> · draft`, `Goal: ${field(contract.goal, GOAL_MAX)}`]);
   const criteriaBlock = active.slice(0, CRITERIA_SHOWN).map(criterionLine);
   if (active.length > CRITERIA_SHOWN) criteriaBlock.push(`… and ${active.length - CRITERIA_SHOWN} more`);
   if (criteriaBlock.length > 0) blocks.push(criteriaBlock);
@@ -121,8 +168,8 @@ export function renderDraftCard(input: NoticeInput, env: CardEnv): OutboxDraft[]
     if (notes.length > 0) blocks.push(notes);
     markup = openKeyboard(task, criteria, questions, items.length === 0, env);
   } else if (isPending) {
-    blocks.push(['Discarded · undo within 1 min']);
-    markup = keyboard(env, [[{ text: 'Undo', command: UNDO, task_id: task.id, expires_at: task.undo_expires_at }]]);
+    blocks.push([DISCARD_PENDING_LINE]);
+    markup = undoKeyboard(task, env);
   } else if (isClosed) {
     if (closed === 'discarded') blocks.push(['Discarded']);
   } else if (approved) {

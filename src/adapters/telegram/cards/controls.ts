@@ -1,6 +1,7 @@
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
+import { DISCARD_PENDING_LINE, DISCARD_REPLY, undoKeyboard } from './draft-card.ts';
 
 /**
  * Outbox kinds of the Owner controls (`/pause`, `/resume`, `/cancel`). They are replies queued directly,
@@ -25,7 +26,7 @@ export const CONTROL_COPY = {
   taskResumed: (taskNo: number) => `▶️ #${taskNo} resumed`,
   projectPaused: (name: string) => `⏸ ${name} paused`,
   projectResumed: (name: string) => `▶️ ${name} resumed`,
-  unknown: (label: string, name: string) => `No #${label} in ${name}.`,
+  unknown: (label: string, name: string) => `No Task #${label} in ${name}.`,
   nothingToCancel: 'Nothing to cancel.',
   whichTask: 'Which Task?',
   cancelConfirm: (taskNo: number) => `Cancel #${taskNo}? The Branch is kept.`,
@@ -81,6 +82,27 @@ export function cancelConfirmEdit(task: Task, messageId: number, env: CardEnv): 
       task_id: task.id,
       target_message_id: messageId,
       payload: { method: 'editMessageText', params: { text: escapeHtml(CONTROL_COPY.cancelConfirm(task.task_no as number)), reply_markup: confirmKeyboard(task, env) } },
+    },
+  ];
+}
+
+/**
+ * `/cancel` on a draft discarded it (spec 1-14b): `Discarded · undo within 1 min` with its own `Undo` (the Draft
+ * card's `UNDO`, bound to `discard_pending`, expiring with the undo window), as a silent reply to the command.
+ * `task` is the Task as the `discarded` event left it.
+ */
+export function discardReply(task: Task, replyToMessage: number | undefined, env: CardEnv): OutboxDraft[] {
+  return [textMessage(DISCARD_REPLY, escapeHtml(DISCARD_PENDING_LINE), { task_id: task.id, reply_to: replyToMessage, reply_markup: undoKeyboard(task, env) })];
+}
+
+/** The same reply, edited into the tapped `Which Task?` message in place. */
+export function discardEdit(task: Task, messageId: number, env: CardEnv): OutboxDraft[] {
+  return [
+    {
+      kind: DISCARD_REPLY,
+      task_id: task.id,
+      target_message_id: messageId,
+      payload: { method: 'editMessageText', params: { text: escapeHtml(DISCARD_PENDING_LINE), reply_markup: undoKeyboard(task, env) } },
     },
   ];
 }

@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONTROL_REPLY } from '../../src/adapters/telegram/cards/controls.ts';
+import { DISCARD_PENDING_LINE, DISCARD_REPLY, UNDO } from '../../src/adapters/telegram/cards/draft-card.ts';
+import { stateToast } from '../../src/adapters/telegram/poller.ts';
+import type { OutboxRow } from '../../src/core/domain/telegram.ts';
 import { CANCELLED_LINE, PAUSED_LINE } from '../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
 import { Controls, resolveTarget, type ControlsOptions } from '../../src/app/controls.ts';
@@ -210,11 +213,17 @@ describe('Owner controls: the I/O matrix (spec 1-14)', () => {
     expect(h.store.effectsOfTask(t.id).map((r) => r.kind)).not.toContain('delete_branch');
   });
 
-  it('Cancel single: /cancel with one non-terminal numbered Task asks to confirm it; drafts and terminal Tasks never match', async () => {
+  it('Cancel single: /cancel with one cancellable numbered Task asks to confirm it; unnumbered, revising, discarded, Integration and terminal Tasks never match', async () => {
     const h = harness();
     h.task(10, 'released');
     h.task(11, 'cancelled');
     insertTask(h.store, h.project.id, { task_no: null, state: 'awaiting_approval' });
+    h.task(13, 'draft');
+    h.task(15, 'discard_pending');
+    h.task(16, 'integrating');
+    h.task(17, 'merged');
+    h.task(18, 'release_failed');
+    h.task(19, 'paused', { resume_state: 'integrating' });
     h.task(12, 'stuck', { stuck_reason: 'x' });
     const cmd = await h.say('/cancel');
     expect(h.lastSent().text).toBe('Cancel #12? The Branch is kept.');
@@ -239,11 +248,11 @@ describe('Owner controls: the I/O matrix (spec 1-14)', () => {
     expect(h.lastEdit()).toMatchObject({ message_id: which.messageId, text: 'Cancelled' });
   });
 
-  it('Unknown id: /pause 99 replies No #99 in Training.', async () => {
+  it('Unknown id: /pause 99 replies No Task #99 in Training.', async () => {
     const h = harness();
     h.task(12, 'implementing');
     const cmd = await h.say('/pause 99');
-    h.expectReply('No #99 in Training.', cmd);
+    h.expectReply('No Task #99 in Training.', cmd);
     expect(h.store.getProject(h.project.id)!.paused_at).toBeNull();
   });
 
@@ -300,11 +309,11 @@ describe('Owner controls: the I/O matrix (spec 1-14)', () => {
 });
 
 describe('Owner controls: edges (spec 1-14 Tasks)', () => {
-  it('/pause foo names no Task: No #foo in Training., and the Project is not paused', async () => {
+  it('/pause foo names no Task: No Task #foo in Training., and the Project is not paused', async () => {
     const h = harness();
     const t = h.task(12, 'implementing');
     const cmd = await h.say('/pause foo');
-    h.expectReply('No #foo in Training.', cmd);
+    h.expectReply('No Task #foo in Training.', cmd);
     expect(h.store.getProject(h.project.id)!.paused_at).toBeNull();
     expect(h.get(t.id).state).toBe('implementing');
   });
@@ -406,6 +415,7 @@ describe('Owner controls: edges (spec 1-14 Tasks)', () => {
         return refused;
       },
       cancelTask: async () => refused,
+      applyEvent: (id, event) => coordinator.applyEvent(id, event),
     }));
     const a = h.task(12, 'implementing');
     const pause = await h.say('/pause 12');
@@ -473,5 +483,168 @@ describe('Owner controls: edges (spec 1-14 Tasks)', () => {
     const mine = h.task(12, 'queued');
     expect(resolveTarget(h.store, h.project, reply, '#12')).toEqual({ kind: 'task', task: h.get(mine.id) });
     expect(resolveTarget(h.store, h.project, undefined, '#')).toEqual({ kind: 'unknown', label: '' });
+  });
+});
+
+describe('/cancel on drafts and from Integration (spec 1-14b)', () => {
+  type H = ReturnType<typeof harness>;
+  /** A numbered open draft with a contract and its Draft card sent. */
+  async function draft(h: H, taskNo: number, title = 'Rest timer'): Promise<{ task: Task; card: number }> {
+    const task = h.task(taskNo, 'awaiting_approval', { title });
+    h.store.insertContract({ task_id: task.id, version: 1, goal: 'Add a rest timer.', depends_on: [], created_at: NOW });
+    h.store.saveCriterion({ task_id: task.id, ac_no: 1, text: 'it shows', required_evidence: 'screenshot', infeasible_wanted: null, infeasible_proposal: null, status: 'active' });
+    await h.notify(task, 'draft_card', {});
+    const card = h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'draft_card' && r.task_id === task.id).at(-1)!.sent_message_id!;
+    return { task, card };
+  }
+
+  function expectDiscardReply(h: H, row: OutboxRow | undefined, task: Task): void {
+    expect(row).toBeDefined();
+    expect(row!.payload.params['text']).toBe(DISCARD_PENDING_LINE);
+    const markup = row!.payload.params['reply_markup'] as Markup;
+    expect(markup.inline_keyboard.map((r) => r.map((b) => b.text))).toEqual([['Undo']]);
+    const id = markup.inline_keyboard[0]![0]!.callback_data.slice('cb:'.length);
+    expect(h.store.getCallback(id)).toMatchObject({ command: UNDO, task_id: task.id, expires_at: h.get(task.id).undo_expires_at });
+    expect(h.get(task.id).undo_expires_at).not.toBeNull();
+  }
+
+  const replies = (h: H) => h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === DISCARD_REPLY);
+
+  it('Cancel draft: /cancel 12 on an open draft discards it at once; the card shows Undo, a silent reply has its own Undo', async () => {
+    const h = harness();
+    const { task, card } = await draft(h, 12);
+    const cmd = await h.say('/cancel 12');
+    expect(h.get(task.id).state).toBe('discard_pending');
+    const cardEdit = h.tg.callsOf('editMessageText').filter((e) => e['message_id'] === card).at(-1)!;
+    expect(String(cardEdit['text']).endsWith(`\n\n${DISCARD_PENDING_LINE}`)).toBe(true);
+    expect((cardEdit['reply_markup'] as Markup).inline_keyboard.flat().map((b) => b.text)).toEqual(['Undo']);
+    const [reply] = replies(h);
+    expectDiscardReply(h, reply, task);
+    const sent = h.tg.callsOf('sendMessage').filter((c) => c['text'] === DISCARD_PENDING_LINE).at(-1);
+    expect(sent).toMatchObject({ reply_parameters: { message_id: cmd }, disable_notification: true });
+    // No confirmation, no cancel event: the Draft card's discard path.
+    expect(h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'cancel_confirm')).toEqual([]);
+    expect(h.store.stageEventsOfTask(task.id).map((e) => e.event_type)).toEqual(['discarded']);
+  });
+
+  it('Cancel draft by reply to its card, and as the only candidate', async () => {
+    const h = harness();
+    const a = await draft(h, 12);
+    await h.say('/cancel', a.card);
+    expect(h.get(a.task.id).state).toBe('discard_pending');
+    const b = await draft(h, 13, 'Dark mode');
+    h.task(14, 'merged');
+    await h.say('/cancel');
+    expect(h.get(b.task.id).state).toBe('discard_pending');
+    expect(replies(h)).toHaveLength(2);
+  });
+
+  it('Draft candidate: Which Task? lists the draft and the implementing Task; tapping the draft discards it and edits the message into the reply', async () => {
+    const h = harness();
+    const { task } = await draft(h, 12);
+    const t14 = h.task(14, 'implementing', { title: 'Dark mode' });
+    await h.say('/cancel');
+    const which = h.lastSent();
+    expect(which.rows).toEqual([['#14 Dark mode'], ['#12 Rest timer']]);
+    await h.tap(which.messageId, '#12 Rest timer');
+    expect(h.get(task.id).state).toBe('discard_pending');
+    expect(h.get(t14.id).state).toBe('implementing');
+    const [edit] = replies(h);
+    expect(edit!.target_message_id).toBe(which.messageId);
+    expectDiscardReply(h, edit, task);
+    expect(h.buttonsOf(which.messageId).map((b) => b.text)).toEqual(['Undo']);
+  });
+
+  it.each([
+    ['integrating', {}, 'being merged'],
+    ['merged', {}, 'merged, releasing'],
+    ['release_failed', {}, 'merged, release failed'],
+    ['paused', { resume_state: 'integrating' }, 'paused'],
+  ] as const)('Cancel refused: /cancel 9 on a Task %s replies with its state and applies nothing', async (state, overrides, words) => {
+    const h = harness();
+    const t = h.task(9, state, overrides);
+    const cmd = await h.say('/cancel 9');
+    h.expectReply(stateToast(h.get(t.id)), cmd);
+    expect(stateToast(h.get(t.id))).toBe(`#9 is ${words} now.`);
+    expect(h.store.stageEventsOfTask(t.id)).toEqual([]);
+    expect(h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'cancel_confirm')).toEqual([]);
+  });
+
+  it('a candidate tap on a Task paused from integrating meanwhile gets the state toast and no confirmation', async () => {
+    const h = harness();
+    const t9 = h.task(9, 'paused', { resume_state: 'implementing', title: 'Task 9' });
+    h.task(14, 'queued');
+    await h.say('/cancel');
+    const which = h.lastSent().messageId;
+    h.store.updateTask(t9.id, { resume_state: 'integrating', updated_at: NOW });
+    await h.tap(which, '#9 Task 9');
+    expect(h.lastToast()).toBe('#9 is paused now.');
+    expect(h.store.outboxOfChat(CHAT_ID).filter((r) => r.kind === 'cancel_confirm')).toEqual([]);
+    expect(h.store.stageEventsOfTask(t9.id)).toEqual([]);
+  });
+
+  it('a confirm Cancel tap after the Task moved to integrating gets the state toast and no Cancelled edit', async () => {
+    const h = harness();
+    const t = h.task(12, 'queued');
+    await h.say('/cancel 12');
+    const confirm = h.lastSent().messageId;
+    h.store.updateTask(t.id, { state: 'integrating', updated_at: NOW });
+    const edits = h.tg.callsOf('editMessageText').length;
+    await h.tap(confirm, 'Cancel Task');
+    expect(h.lastToast()).toBe('#12 is being merged now.');
+    expect(h.tg.callsOf('editMessageText').slice(edits).map((e) => e['text'])).not.toContain('Cancelled');
+    expect(h.get(t.id).state).toBe('integrating');
+  });
+
+  it('Coordinator refusal: cancelTask on a merged Task is ignored(invalid)', async () => {
+    const h = harness();
+    const t = h.task(12, 'merged');
+    expect(await h.coordinator.cancelTask(t.id)).toEqual({ applied: false, ignored: 'invalid' });
+    expect(h.get(t.id).state).toBe('merged');
+  });
+
+  it('a refused discard: /cancel 12 replies with the state and no Undo; a candidate tap gets the state toast', async () => {
+    const refused = { applied: false as const, ignored: 'invalid' as const };
+    const h = harness((coordinator, store) => ({
+      pauseProject: (id) => coordinator.pauseProject(id),
+      resumeProject: (id) => coordinator.resumeProject(id),
+      pauseTask: (id) => coordinator.pauseTask(id),
+      resumeTask: (id) => coordinator.resumeTask(id),
+      cancelTask: (id) => coordinator.cancelTask(id),
+      // The draft went back to revision before the Coordinator saw the discard.
+      applyEvent: async (id) => {
+        store.updateTask(id, { state: 'draft', updated_at: NOW });
+        return refused;
+      },
+    }));
+    const { task } = await draft(h, 12);
+    const cmd = await h.say('/cancel 12');
+    h.expectReply('#12 is being revised now.', cmd);
+    expect(replies(h)).toEqual([]);
+
+    h.store.updateTask(task.id, { state: 'awaiting_approval', updated_at: NOW });
+    h.task(14, 'queued');
+    await h.say('/cancel');
+    const which = h.lastSent().messageId;
+    await h.tap(which, '#12 Rest timer');
+    expect(h.lastToast()).toBe('#12 is being revised now.');
+    expect(replies(h)).toEqual([]);
+  });
+
+  it('a discard whose Task cannot be re-read is a refusal: no Undo is built from the pre-event Task', async () => {
+    const h = harness((coordinator) => ({
+      pauseProject: (id) => coordinator.pauseProject(id),
+      resumeProject: (id) => coordinator.resumeProject(id),
+      pauseTask: (id) => coordinator.pauseTask(id),
+      resumeTask: (id) => coordinator.resumeTask(id),
+      cancelTask: (id) => coordinator.cancelTask(id),
+      // Applied, but the Task is not left in discard_pending.
+      applyEvent: async () => ({ applied: true as const, state: 'discard_pending' as const, effects: 0 }),
+    }));
+    const { task } = await draft(h, 12);
+    const cmd = await h.say('/cancel 12');
+    h.expectReply('#12 is waiting for your approval now.', cmd);
+    expect(replies(h)).toEqual([]);
+    expect(h.get(task.id).state).toBe('awaiting_approval');
   });
 });

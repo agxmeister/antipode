@@ -261,6 +261,7 @@ export class SqliteStore implements Store {
     outboxHeads: Statement;
     outboxOfChat: Statement;
     latestCardOutbox: Statement;
+    outboxOfTask: Statement;
     latestCardOutboxOfRound: Statement;
     rendersOfMessage: Statement;
     markOutboxSent: Statement;
@@ -369,6 +370,7 @@ export class SqliteStore implements Store {
          ORDER BY o.chat_id`,
       ),
       outboxOfChat: db.prepare('SELECT * FROM outbox WHERE chat_id = ? ORDER BY sequence'),
+      outboxOfTask: db.prepare('SELECT * FROM outbox WHERE task_id = ? AND kind = ? ORDER BY created_at, chat_id, sequence'),
       latestCardOutbox: db.prepare(
         `SELECT * FROM outbox WHERE task_id = ? AND kind GLOB '*_card' AND json_extract(payload, '$.method') LIKE 'send%'
          ORDER BY created_at DESC, sequence DESC LIMIT 1`,
@@ -764,6 +766,10 @@ export class SqliteStore implements Store {
   latestCardOutbox(taskId: string, round?: number): OutboxRow | undefined {
     const row = round === undefined ? this.#stmt.latestCardOutbox.get(taskId) : this.#stmt.latestCardOutboxOfRound.get(taskId, round);
     return row === undefined ? undefined : toOutboxRow(row);
+  }
+
+  outboxOfTask(taskId: string, kind: string): OutboxRow[] {
+    return this.#stmt.outboxOfTask.all(taskId, kind).map(toOutboxRow);
   }
 
   rendersOfMessage(chatId: number, messageId: number): OutboxRow[] {

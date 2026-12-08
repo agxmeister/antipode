@@ -2,9 +2,10 @@
 title: 'No cancel after Integration starts; Task numbers from the first draft'
 type: 'feature'
 created: '2026-12-07'
-status: 'ready-for-dev'
+status: 'in-progress'
 route: 'dispatch'
-review_loop_iteration: 0
+review_loop_iteration: 1
+baseline_commit: 'd6084822013d92cd18ea5ad4f1d2330b443422db'
 context:
   - '{project-root}/docs/planning-artifacts/sprint-change-proposal-2026-12-06.md'
   - '{project-root}/docs/planning-artifacts/architecture/architecture-antipod-2026-11-05/ARCHITECTURE-SPINE.md'
@@ -70,7 +71,8 @@ context:
 - `src/adapters/telegram/cards/draft-card.ts:106-109` -- title with `#n`; update the header doc comment.
 - `src/adapters/telegram/poller.ts:18-21` -- `stateToast` without the draft branch. A null number (unreachable: such Tasks have no card or control) renders `This Task is ${state} now.`
 - `src/app/controls.ts` -- `ACCEPTED_STATES.cancel`; in `accepts()` keep `task_no !== null`; an `awaiting_approval` target, single candidate or `PICK_CANCEL` tap applies `applyEvent(id, {type: 'discarded'})` and replies. Add `applyEvent` to the coordinator `Pick`. A `PICK_CANCEL` tap on a draft edits the `Which Task?` message into that reply. Candidates come from `tasksInStates(ACCEPTED_STATES.cancel)`.
-- `src/adapters/telegram/cards/controls.ts:28` -- `unknown` copy; add `discarded: 'Discarded · undo within 1 min'` and the reply/edit renderers with an `Undo` button (`UNDO` from `draft-card.ts`, `expires_at: task.undo_expires_at`).
+- `src/adapters/telegram/cards/controls.ts:28` -- `unknown` copy; reuse the Draft card's discard-pending line (export it once from `draft-card.ts`, do not repeat the string) and the reply/edit renderers with an `Undo` button (`UNDO` from `draft-card.ts`, `expires_at: task.undo_expires_at`).
+- Closing the `/cancel` reply (Owner decision 2026-12-08, review loop 1) -- the reply (and the `Which Task?` message edited into it) gets its own outbox kind. When the Task leaves `discard_pending`, the same transaction that queues the Draft card's edit also queues an edit of every sent reply of that kind for the Task: `undone` → `Restored`, `undo_expired` → `Discarded`, both with no keyboard. Find the rows with a store query by kind and `task_id` (new port method if none fits) and target them by `target_outbox_id`. Never edit a reply from inside `applyEvent` (AD-3): queue it where the Draft card's close/redraw is queued today.
 - Reuse: `TOAST`, and the `DISCARD`/`UNDO` callbacks in `src/app/intake.ts:466-484`.
 - Tests: `test/app/controls.test.ts` (harness; rows :242, :303), `test/app/intake.test.ts:189`, `test/adapters/telegram/poller.test.ts:510-512`, the transitions table tests, draft-card tests, the migration tests next to the other `migrations` tests.
 
@@ -81,7 +83,8 @@ context:
 - [ ] `migrations/0014-draft-numbers.ts`, `index.ts` -- number existing drafts -- AD-23
 - [ ] `draft-card.ts`, `poller.ts` -- `#n` title, single `stateToast` form
 - [ ] `controls.ts`, `cards/controls.ts` -- draft discard via `/cancel`, accepted states, unknown copy
-- [ ] Tests -- one per matrix row, plus: transition table rows for `cancel` from each of the three states (ignored); a `cancel` from `accept_pending` still strips the card; migration test (two Projects, gaps, null for contract-less `draft`); fix the existing expectations that assume unnumbered drafts
+- [ ] Close the `/cancel` reply when the Task leaves `discard_pending` (`Restored` / `Discarded`, no keyboard)
+- [ ] Tests -- one per matrix row, plus: transition table rows for `cancel` from each of the three states (ignored); a `cancel` from `accept_pending` still strips the card; migration test (two Projects, gaps, null for contract-less `draft`); fix the existing expectations that assume unnumbered drafts; the review-loop-1 tests listed in the Spec Change Log
 
 **Acceptance Criteria:**
 - Given `pnpm build && pnpm typecheck && pnpm lint && pnpm test`, when run, then every command exits 0.
@@ -90,7 +93,35 @@ context:
 
 ## Spec Change Log
 
+- **Review loop 1 (2026-12-08).** Trigger: the `/cancel`-on-draft reply stayed `Discarded · undo within 1 min` with a live-looking `Undo` after Undo or expiry (Blind Hunter, Edge Case Hunter). Owner chose to close it. Amended: Code Map (new reply-closing bullet, discard copy defined once) and Execution (new task). Known-bad state avoided: a stale reply that still offers Undo. KEEP (the first derivation got these right; reproduce them):
+  - `draft_ready` numbering with `task.task_no ?? ctx.nextTaskNo()`; `UNCANCELLABLE_STATES` exported from `transitions.ts`; `CARDED_REVIEW_STATES` = `in_review`, `accept_pending`; slug rule keyed on draft states; Intake Stage uses `null` for the number in dirs and env; migration 0014 as `UPDATE … FROM` with `ROW_NUMBER()` offset by `MAX(task_no)`; Draft card heading; `stateToast` fallback `This Task is …`; `/cancel` discard by reply, number, single candidate and candidate tap; `applyEvent` in the coordinator `Pick`.
+  - The `scheduler.ts` usage-window notice check becomes `task.state !== 'draft' && task.task_no !== null` (Intake on a numbered draft sends no wait notice).
+  - One cancel-refusal predicate, exported from `transitions.ts` and used by both `generic` `cancel` and `controls.ts` `accepts()`: refused in `UNCANCELLABLE_STATES` or `paused` with `resume_state` in them.
+  - `#discard` treats a missing re-read as a refusal (never builds an `Undo` from the pre-event Task). Comments: the `/cancel` exclusion list is not called "draft states"; the `nextTaskNo` doc names the `approved` fallback as a guard for Tasks numbered by neither `draft_ready` nor migration 0014.
+  - Tests to add beyond the first derivation: a held numbered `draft` sends no `usage_window_wait` notice (`scheduler.test.ts`); a `PICK_CANCEL` tap on a Task paused from `integrating` gets the state toast and no confirmation; `applyEvent` refusing `discarded` gives the state-toast reply with no `Undo` on `/cancel 12` and a stale toast on a candidate tap; a confirm `Cancel` tap after the Task moved to `integrating` gets a state toast and no `Cancelled` edit; draft-card unit tests for the `#n · title · draft` heading in open, `discard_pending` and discarded, and `#n · title` once approved; migration 0014 leaves a contract-less `awaiting_approval` null and an already-numbered draft unchanged; the reply closes to `Restored` on Undo and to `Discarded` on expiry, using Intake's real `UNDO` callback rather than a test copy where the harness allows.
+
 ## Review Triage Log
+
+| Finding | Verdict | Route | Evidence |
+|---|---|---|---|
+| `/cancel` reply never closed after Undo or expiry (BH1, ECH3) | medium | bad_spec | No effect edits the reply; Owner chose to close it (2026-12-08). |
+| Discard copy written twice (BH2) | low | patch → KEEP | Same string in `cards/controls.ts:36` and `draft-card.ts:126`. |
+| Cancel refusal defined twice (BH3, ECH5) | low | patch → KEEP | Agree today only because `merged`/`release_failed` are not in `ACTIVE_STATES`. |
+| `NOT_CANCELLABLE` comment says "draft states" (BH4) | low | patch → KEEP | List spreads `UNCANCELLABLE_STATES`. |
+| Open Draft cards not redrawn after 0014 (BH5) | low | reject | One-time upgrade; the next card edit shows the number; fix needs a new startup path. |
+| Scheduler numbered-draft rule untested (BH6, VG1) | medium | patch → KEEP | Reverting the guard passes every test. |
+| Controls harness copies the Undo handler (BH7) | low | patch → KEEP | Callbacks are a global registry by command (`daemon.ts:231,238`), so production reaches Intake's; test gap only. |
+| Confirm `Cancel` tap after Integration untested (BH8) | low | patch → KEEP | No test drives that path. |
+| No draft-card unit tests for the heading (BH9) | low | patch → KEEP | Covered only via Intake integration. |
+| `getTask ?? task` can build `Undo` with null expiry (BH10) | low | patch → KEEP | Direct correction: treat missing re-read as refusal. |
+| `nextTaskNo` comment vague (BH11) | low | patch → KEEP | Direct comment correction. |
+| Migration test edges (BH12) | low | patch → KEEP | Contract-less `awaiting_approval` and pre-numbered draft not covered. |
+| `PICK_CANCEL` `accepts` guard unreached (VG2) | medium | patch → KEEP | Deleting the guard passes every test. |
+| Refused discard path untested (VG3) | medium | patch → KEEP | No harness refuses `discarded`. |
+| Dependency on a numbered draft accepted at approval (ECH1) | false | reject | SPEC CAP-15: a Task waits until its dependency merges; a cancelled dependency goes Stuck on dependencies, so it never waits forever. |
+| Old `depends_on` now resolves to migrated drafts (ECH2) | low | reject | Same semantics as ECH1; needs a draft written with a number that did not exist yet. |
+| `PICK_CANCEL` with no chat/message id gives no feedback (ECH4) | low | reject | Callback taps on bot messages always carry the message; the Draft card still edits. |
+| Direct `cancelTask` on `awaiting_approval` skips Undo (ECH6) | false | reject | No caller reaches it: `/cancel` routes drafts to `discarded`; unchanged pre-existing Coordinator behaviour, kept by the spec. |
 
 ## Verification
 

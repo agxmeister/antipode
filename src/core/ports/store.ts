@@ -130,6 +130,8 @@ export interface Store {
   outboxOfChat(chatId: number): OutboxRow[];
   /** The newest send of a card kind for `taskId` (and `round`, when given), in any status. */
   latestCardOutbox(taskId: string, round?: number): OutboxRow | undefined;
+  /** Every row of `kind` for `taskId`, sends and edits in any status, oldest first. */
+  outboxOfTask(taskId: string, kind: string): OutboxRow[];
   /**
    * Every render of one sent message, in `sequence` order: the `send*` row whose `sent_message_id` it is,
    * then each row of the chat aimed at it by `target_message_id` or at that send row by `target_outbox_id`.

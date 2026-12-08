@@ -506,10 +506,11 @@ describe('Poller: stale answers of non-Review cards (EXPERIENCE.md → Stale but
     expect(h.replies).toEqual([{ chatId: CHAT_ID, drafts: [expect.objectContaining({ kind: 'stale_tap_retire', target_message_id: 40 })] }]);
   });
 
-  it('names an unnumbered draft as a draft and a numbered Task by its number, in State words', () => {
-    expect(stateToast({ task_no: null, state: 'discard_pending' } as never)).toBe('This draft is discarded · undo open now.');
+  it('names a Task by its number, drafts included, in State words; no draft-only form (spec 1-14b)', () => {
+    expect(stateToast({ task_no: 12, state: 'discard_pending' } as never)).toBe('#12 is discarded · undo open now.');
     expect(stateToast({ task_no: 12, state: 'waiting_on_dependencies' } as never)).toBe('#12 is waiting on dependencies now.');
-    expect(stateToast({ task_no: null, state: 'draft' } as never)).toBe('This draft is being revised now.');
+    expect(stateToast({ task_no: 12, state: 'awaiting_approval' } as never)).toBe('#12 is waiting for your approval now.');
+    expect(stateToast({ task_no: null, state: 'draft' } as never)).toBe('This Task is being revised now.');
     expect(stateToast({ task_no: 12, state: 'testing' } as never)).toBe('#12 is being tested now.');
     expect(stateToast({ task_no: 12, state: 'accept_pending' } as never)).toBe('#12 is accepted · undo open now.');
     for (const state of TASK_STATES) {

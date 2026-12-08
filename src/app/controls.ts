@@ -7,11 +7,14 @@ import {
   CONTROL_COPY,
   CONTROL_KEEP,
   controlReply,
+  discardEdit,
+  discardReply,
   PICK_CANCEL,
 } from '../adapters/telegram/cards/controls.ts';
 import type { CardEnv } from '../adapters/telegram/cards/card.ts';
 import { stateToast, type CallbackCommand, type CommandHandler, type CommandInput } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
+import { cancelRefused, UNCANCELLABLE_STATES } from '../core/coordinator/transitions.ts';
 import { ACTIVE_STATES, projectDisplayName, TASK_STATES, TERMINAL_STATES, type Project, type Task, type TaskState } from '../core/domain/task.ts';
 import type { OutboxDraft, TelegramMessageRow } from '../core/domain/telegram.ts';
 import type { Store } from '../core/ports/store.ts';
@@ -21,16 +24,29 @@ export const RESUME_COMMAND = 'resume';
 export const CANCEL_COMMAND = 'cancel';
 export type ControlCommand = typeof PAUSE_COMMAND | typeof RESUME_COMMAND | typeof CANCEL_COMMAND;
 
-/** The Task states each command acts on (spec 1-14): `pause` ACTIVE minus `paused`, `resume` `paused`, `cancel` non-terminal. */
+/**
+ * States `/cancel` never names: a draft under revision or already discarded (the open draft, `awaiting_approval`,
+ * is discarded instead), and the states from Integration on (`UNCANCELLABLE_STATES`).
+ */
+const NOT_CANCELLABLE: readonly TaskState[] = ['draft', 'discard_pending', ...UNCANCELLABLE_STATES];
+
+/**
+ * The Task states each command acts on (specs 1-14, 1-14b): `pause` ACTIVE minus `paused`, `resume` `paused`,
+ * `cancel` the non-terminal states but `NOT_CANCELLABLE`.
+ */
 export const ACCEPTED_STATES: Readonly<Record<ControlCommand, readonly TaskState[]>> = {
   pause: ACTIVE_STATES.filter((state) => state !== 'paused'),
   resume: ['paused'],
-  cancel: TASK_STATES.filter((state) => !TERMINAL_STATES.includes(state)),
+  cancel: TASK_STATES.filter((state) => !TERMINAL_STATES.includes(state) && !NOT_CANCELLABLE.includes(state)),
 };
 
-/** Whether `command` acts on `task`: a numbered Task in an accepted state. Drafts never match; Discard handles them. */
+/**
+ * Whether `command` acts on `task`: a numbered Task in an accepted state; `cancel` also refuses a Task paused
+ * from Integration (`cancelRefused`, the Coordinator's own rule).
+ */
 export function accepts(command: ControlCommand, task: Task): boolean {
-  return task.task_no !== null && ACCEPTED_STATES[command].includes(task.state);
+  if (task.task_no === null || !ACCEPTED_STATES[command].includes(task.state)) return false;
+  return command !== CANCEL_COMMAND || !cancelRefused(task);
 }
 
 /** The Task a command names: one Task, an argument naming none (`label` as typed, without `#`), or nothing named. */
@@ -54,15 +70,15 @@ export function resolveTarget(store: Pick<Store, 'getTask' | 'taskByNo'>, projec
 
 export interface ControlsOptions {
   store: Pick<Store, 'getTask' | 'taskByNo' | 'tasksInStates'>;
-  coordinator: Pick<Coordinator, 'pauseTask' | 'resumeTask' | 'cancelTask' | 'pauseProject' | 'resumeProject'>;
+  coordinator: Pick<Coordinator, 'applyEvent' | 'pauseTask' | 'resumeTask' | 'cancelTask' | 'pauseProject' | 'resumeProject'>;
   /** Queues a reply with its `callbacks` rows in one transaction (`TelegramMessenger.replyControl`). */
   reply: (chatId: number, render: (env: CardEnv) => OutboxDraft[]) => void;
 }
 
 /**
  * The Owner controls (CAP-14, CAP-28 targeting): `/pause`, `/resume` and `/cancel` over one resolver, and the
- * candidate and cancel-confirm buttons. Each applies a generic Coordinator event (AD-3) and never runs Intake
- * (AD-9). Every reply is silent and answers the command message.
+ * candidate and cancel-confirm buttons. Each applies a generic Coordinator event (AD-3), or `discarded` for an
+ * open draft named by `/cancel`, and never runs Intake (AD-9). Every reply is silent and answers the command message.
  */
 export class Controls {
   readonly #store: ControlsOptions['store'];
@@ -94,7 +110,16 @@ export class Controls {
         PICK_CANCEL,
         {
           ...base,
-          handle: ({ task, chatId, messageId }) => {
+          handle: async ({ task, chatId, messageId }) => {
+            // A Task paused from Integration is in an accepted state but refuses `cancel`: no confirmation.
+            if (!accepts(CANCEL_COMMAND, task!)) return { stale: true };
+            if (task!.state === 'awaiting_approval') {
+              // A draft is discarded at once; the `Which Task?` message becomes the discard reply.
+              const discarded = await this.#discard(task!);
+              if (discarded === undefined) return { stale: true };
+              if (chatId !== undefined && messageId !== undefined) this.#reply(chatId, (env) => discardEdit(discarded, messageId, env));
+              return {};
+            }
             if (chatId !== undefined && messageId !== undefined) this.#reply(chatId, (env) => cancelConfirmEdit(task!, messageId, env));
             return {};
           },
@@ -105,6 +130,8 @@ export class Controls {
         {
           ...base,
           handle: async ({ task, chatId, messageId }) => {
+            // A draft never gets a confirmation; `cancel` would skip its Undo.
+            if (task!.state === 'awaiting_approval' || !accepts(CANCEL_COMMAND, task!)) return { stale: true };
             if (!(await this.#coordinator.cancelTask(task!.id)).applied) return { stale: true };
             if (chatId !== undefined && messageId !== undefined) this.#reply(chatId, () => cancelClosedEdit(task!, messageId, 'cancelled'));
             return { toast: CONTROL_COPY.cancelledToast };
@@ -129,7 +156,7 @@ export class Controls {
   }
 
   /**
-   * The Task a command acts on, or undefined after replying why there is none: `No #x in Name.` for an
+   * The Task a command acts on, or undefined after replying why there is none: `No Task #x in Name.` for an
    * argument naming no Task, `#n is ${state} now.` for a Task the command does not accept.
    */
   #accepted(input: CommandInput, project: Project, target: Exclude<Target, { kind: 'none' }>, command: ControlCommand): Task | undefined {
@@ -148,6 +175,30 @@ export class Controls {
   #refused(input: CommandInput, task: Task): void {
     const current = this.#store.getTask(task.id) ?? task;
     this.#text(input, stateToast(current), task.id);
+  }
+
+  /**
+   * Discards an open draft (`discarded`, as the Draft card's `Discard`): the Task as the event left it, or
+   * undefined when the Coordinator refused or the Task cannot be re-read. Never builds `Undo` from the pre-event Task.
+   */
+  async #discard(task: Task): Promise<Task | undefined> {
+    if (!(await this.#coordinator.applyEvent(task.id, { type: 'discarded' })).applied) return undefined;
+    const current = this.#store.getTask(task.id);
+    return current?.state === 'discard_pending' ? current : undefined;
+  }
+
+  /** `/cancel` acting on `task`: an open draft is discarded with a reply carrying `Undo`; any other Task gets the confirmation. */
+  async #cancelOne(input: CommandInput, task: Task): Promise<void> {
+    if (task.state !== 'awaiting_approval') {
+      this.#reply(input.chatId, (env) => cancelConfirmMessage(task, input.messageId, env));
+      return;
+    }
+    const discarded = await this.#discard(task);
+    if (discarded === undefined) {
+      this.#refused(input, task);
+      return;
+    }
+    this.#reply(input.chatId, (env) => discardReply(discarded, input.messageId, env));
   }
 
   /** `/pause` and `/resume`: a Task by reply or number; with neither, the Project (AD-3 Project pause). */
@@ -177,8 +228,11 @@ export class Controls {
     this.#text(input, command === PAUSE_COMMAND ? CONTROL_COPY.taskPaused(taskNo) : CONTROL_COPY.taskResumed(taskNo), task.id);
   }
 
-  /** `/cancel`: a Task by reply or number, else the single non-terminal Task, else `Which Task?`; then the confirmation. */
-  #cancel(input: CommandInput): void {
+  /**
+   * `/cancel`: a Task by reply or number, else the single cancellable Task, else `Which Task?`; then the
+   * confirmation, or for an open draft the discard.
+   */
+  async #cancel(input: CommandInput): Promise<void> {
     const project = input.project;
     if (project === undefined) return;
     const target = resolveTarget(this.#store, project, input.replyTo, input.args);
@@ -187,7 +241,7 @@ export class Controls {
       if (candidates.length === 0) {
         this.#text(input, CONTROL_COPY.nothingToCancel);
       } else if (candidates.length === 1) {
-        this.#reply(input.chatId, (env) => cancelConfirmMessage(candidates[0]!, input.messageId, env));
+        await this.#cancelOne(input, candidates[0]!);
       } else {
         this.#reply(input.chatId, (env) => candidatesMessage(candidates, input.messageId, env));
       }
@@ -195,6 +249,6 @@ export class Controls {
     }
     const task = this.#accepted(input, project, target, CANCEL_COMMAND);
     if (task === undefined) return;
-    this.#reply(input.chatId, (env) => cancelConfirmMessage(task, input.messageId, env));
+    await this.#cancelOne(input, task);
   }
 }

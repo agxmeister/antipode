@@ -362,16 +362,19 @@ export class Stages {
     if (!existsSync(cwd)) {
       throw new Error(`the working directory ${cwd} does not exist`);
     }
-    const prior = priorDir(options.dataDir, project.name, task.task_no);
+    // An Intake Stage keeps the draft environment even on a numbered draft (spec 1-14b): it has no worktree,
+    // no Evidence and no Branch yet.
+    const taskNo = stage.role === INTAKE_ROLE ? null : task.task_no;
+    const prior = priorDir(options.dataDir, project.name, taskNo);
     // Rebuilt before every launch of a numbered Task: the previous Review round's Evidence (AD-7).
-    if (task.task_no !== null && options.evidence !== undefined) await buildPrior(options.evidence, prior, task);
+    if (taskNo !== null && options.evidence !== undefined) await buildPrior(options.evidence, prior, task);
     // Real paths, as claude sees them: rules on a symlinked home (macOS /var → /private/var) would never match.
     const realCwd = realPath(cwd);
     const vars: RoleVars = {
       ANTIPOD_HOME: realPath(options.home),
       WORKTREE: realCwd,
       ANTIPOD_PRIOR: realPath(prior),
-      EVIDENCE_DIR: realPath(join(options.dataDir, task.task_no === null ? join('evidence', project.name, '_draft') : evidenceTaskDir(project.name, task.task_no))),
+      EVIDENCE_DIR: realPath(join(options.dataDir, taskNo === null ? join('evidence', project.name, '_draft') : evidenceTaskDir(project.name, taskNo))),
       OTHER_WORKTREES: this.#otherWorktrees(realCwd),
     };
     const files = await options.resolver.materialize(resolved, join(options.dataDir, 'stages', stage.id, 'role'), vars);
@@ -396,7 +399,7 @@ export class Stages {
         maxTurns: limits.max_turns,
         timeoutMs: limits.timeout_ms,
         auth: config.agent.auth,
-        env: this.#env(stage, task, prior, config.agent.auth),
+        env: this.#env(stage, taskNo, prior, config.agent.auth),
       },
     };
   }
@@ -520,7 +523,7 @@ export class Stages {
    * `ANTIPOD_HOME`, `ANTIPOD_STAGE_ID`, `GIT_EDITOR=true`, the step contract's `ANTIPOD_TASK` and `ANTIPOD_PRIOR` (AD-7),
    * and in api-key mode `ANTHROPIC_API_KEY`. No other daemon variable and no secret.
    */
-  #env(stage: Stage, task: Task, prior: string, auth: AgentAuth): Record<string, string> {
+  #env(stage: Stage, taskNo: number | null, prior: string, auth: AgentAuth): Record<string, string> {
     const base = this.#options.baseEnv ?? process.env;
     const env: Record<string, string> = {};
     const path = base['PATH'];
@@ -533,8 +536,8 @@ export class Stages {
     env['ANTIPOD_STAGE_ID'] = stage.id;
     // No git command a Stage runs ever waits on an editor: a rebase `--continue` keeps its message (spec 1-12).
     env['GIT_EDITOR'] = 'true';
-    if (task.task_no !== null) {
-      env['ANTIPOD_TASK'] = String(task.task_no);
+    if (taskNo !== null) {
+      env['ANTIPOD_TASK'] = String(taskNo);
       env['ANTIPOD_PRIOR'] = prior;
     }
     if (auth === 'api-key') {

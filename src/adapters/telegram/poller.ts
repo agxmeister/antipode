@@ -17,7 +17,8 @@ export const STALE_TAP_TOAST = 'This Review was replaced by a newer one.';
 /** The stale answer of a non-Review card (EXPERIENCE.md → Stale button): where the Task is now, in State words. */
 export function stateToast(task: Task): string {
   const state = STATE_WORDS[task.state];
-  return task.task_no === null ? `This draft is ${state} now.` : `#${task.task_no} is ${state} now.`;
+  // A Task without a number has no card or control to tap; the fallback only keeps the copy whole.
+  return task.task_no === null ? `This Task is ${state} now.` : `#${task.task_no} is ${state} now.`;
 }
 export const ACK_REACTION = '👀';
 /** The only command an unbound chat dispatches (AD-10). */

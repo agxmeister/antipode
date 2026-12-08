@@ -180,8 +180,8 @@ export class Scheduler {
       return 'run';
     }
     await this.#coordinator.setWaitingReason(task.id, 'usage_window');
-    // Intake is held only by this gate (AD-11); a draft has no number for the notice to name.
-    if (task.task_no !== null) await this.#notifyWait(task.id, hold.resets_at);
+    // Intake is held only by this gate (AD-11); a draft's Intake sends no wait notice, numbered or not.
+    if (task.state !== 'draft' && task.task_no !== null) await this.#notifyWait(task.id, hold.resets_at);
     return 'held';
   };
 

@@ -500,6 +500,21 @@ describe('Scheduler (AD-11)', () => {
     expect(s.notices).toEqual([]);
   });
 
+  it('Intake on a numbered draft (a revision) is held with no usage_window_wait notice (spec 1-14b)', async () => {
+    const s = setup();
+    const p = s.bootstrapped('alpha');
+    const t = s.task(p.id, { state: 'draft', task_no: 12, current_stage_id: 'intake-1' });
+    const now = s.clock.now().toISOString();
+    s.store.insertStage({ id: 'intake-1', task_id: t.id, role: 'intake', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    s.window.value = reading(95);
+    s.store.insertEffect({ effect_id: 'eff-intake', task_id: t.id, kind: 'start_stage', effect: { kind: 'start_stage', stage_id: 'intake-1', task_id: t.id, role: 'intake', attempt: 1 }, status: 'pending', error: null, created_at: now, finished_at: null });
+    await s.tick();
+    await s.executor.drain();
+    expect(s.store.getEffect('eff-intake')?.status).toBe('pending');
+    expect(s.get(t.id).waiting_reason).toBe('usage_window');
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toEqual([]);
+  });
+
   it('Launch hold: never holds a launch whose Stage is no longer starting', async () => {
     const s = setup();
     const p = s.project('alpha');

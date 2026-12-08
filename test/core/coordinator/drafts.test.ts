@@ -119,12 +119,15 @@ describe('draft commands (AD-9, CAP-8, CAP-9)', () => {
     expect(await c.coordinator.approveDraft(onBootstrap.id, { config_sha: null, evidence_kinds: ['screenshot'] })).toEqual({ ok: false, reason: '#1 is a bootstrap Task' });
     const onMissing = await c.ready({ depends_on: [9] });
     expect(await c.coordinator.approveDraft(onMissing.id, { config_sha: null, evidence_kinds: ['screenshot'] })).toEqual({ ok: false, reason: '#9 does not exist' });
-    const onItself = await c.ready({ depends_on: [3] });
+    // Numbered from the first draft (spec 1-14b): onBootstrap #3, onMissing #4, onItself #5.
+    expect([onBootstrap, onMissing].map((t) => c.store.getTask(t.id)?.task_no)).toEqual([3, 4]);
+    const onItself = await c.ready({ depends_on: [5] });
+    expect(c.store.getTask(onItself.id)?.task_no).toBe(5);
     expect(await c.coordinator.approveDraft(onItself.id, { config_sha: null, evidence_kinds: ['screenshot'] })).toEqual({ ok: false, reason: 'a Task cannot depend on itself' });
     expect(c.store.getTask(onItself.id)?.state).toBe('awaiting_approval');
 
     const onFirst = await c.ready({ depends_on: [2] });
-    expect(await c.coordinator.approveDraft(onFirst.id, { config_sha: null, evidence_kinds: ['screenshot'] })).toEqual({ ok: true, task_no: 3 });
+    expect(await c.coordinator.approveDraft(onFirst.id, { config_sha: null, evidence_kinds: ['screenshot'] })).toEqual({ ok: true, task_no: 6 });
     expect(c.store.dependenciesOf(onFirst.id).map((t) => t.id)).toEqual([first.id]);
   });
 
@@ -147,5 +150,54 @@ describe('draft commands (AD-9, CAP-8, CAP-9)', () => {
     c.store.markEffect(row!.effect_id, 'done', c.now());
     expect(await c.coordinator.requestInboxScan(c.project.id)).toBe(true);
     await expect(c.coordinator.requestInboxScan('nope')).rejects.toThrow();
+  });
+});
+
+describe('Task numbers from the first draft (AD-16, spec 1-14b)', () => {
+  /** A first-run draft with a running Intake Stage. */
+  async function intakeDraft(c: Awaited<ReturnType<typeof setup>>) {
+    const task = await c.coordinator.createTask({ project_id: c.project.id, kind: 'feature', intake: true });
+    await c.coordinator.applyEvent(task.id, { type: 'stage_started', stage_id: task.current_stage_id! });
+    return c.store.getTask(task.id)!;
+  }
+
+  it('a first run that exhausts its retries is cancelled unnumbered; the next draft takes the next number', async () => {
+    const c = await setup();
+    const first = await c.ready();
+    expect(c.store.getTask(first.id)?.task_no).toBe(1);
+    const failing = await intakeDraft(c);
+    await c.coordinator.applyEvent(failing.id, { type: 'stage_retries_exhausted', reason: 'intake failed 3 times' });
+    expect(c.store.getTask(failing.id)).toMatchObject({ state: 'cancelled', task_no: null });
+    const next = await c.ready();
+    expect(c.store.getTask(next.id)?.task_no).toBe(2);
+  });
+
+  it('a draft_ready from Intake numbers the draft; a revision keeps the number and the slug follows the new title until approval', async () => {
+    const c = await setup();
+    const task = await intakeDraft(c);
+    writeDraft(c.store, task.id, { title: 'Rest timer', goal: 'g', criteria: [{ text: 'it shows', required_evidence: 'screenshot' }], questions: [] }, KINDS, c.now());
+    await c.coordinator.applyEvent(task.id, { type: 'draft_ready', stage_id: task.current_stage_id! });
+    expect(c.store.getTask(task.id)).toMatchObject({ state: 'awaiting_approval', task_no: 1, slug: 'rest-timer' });
+
+    await c.coordinator.applyEvent(task.id, { type: 'draft_reply', text: 'call it interval timer' });
+    const revising = c.store.getTask(task.id)!;
+    await c.coordinator.applyEvent(task.id, { type: 'stage_started', stage_id: revising.current_stage_id! });
+    writeDraft(c.store, task.id, { title: 'Interval timer', goal: 'g', criteria: [{ text: 'it shows', required_evidence: 'screenshot' }], questions: [] }, KINDS, c.now());
+    await c.coordinator.applyEvent(task.id, { type: 'draft_ready', stage_id: revising.current_stage_id! });
+    expect(c.store.getTask(task.id)).toMatchObject({ state: 'awaiting_approval', task_no: 1, slug: 'interval-timer' });
+
+    expect(await c.coordinator.approveDraft(task.id, { config_sha: null, evidence_kinds: ['screenshot'] })).toEqual({ ok: true, task_no: 1 });
+    // Fixed from approval on: the Branch is named.
+    writeDraft(c.store, task.id, { title: 'Something else', goal: 'g', criteria: [{ text: 'it shows', required_evidence: 'screenshot' }], questions: [] }, KINDS, c.now());
+    expect(c.store.getTask(task.id)?.slug).toBe('interval-timer');
+  });
+
+  it('a discarded draft keeps its number, so numbers skip', async () => {
+    const c = await setup();
+    const discarded = await c.ready();
+    await c.coordinator.applyEvent(discarded.id, { type: 'discarded' });
+    expect(c.store.getTask(discarded.id)).toMatchObject({ state: 'discard_pending', task_no: 1 });
+    const next = await c.ready();
+    expect(c.store.getTask(next.id)?.task_no).toBe(2);
   });
 });

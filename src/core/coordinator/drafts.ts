@@ -1,7 +1,10 @@
 import { activeCriteria, openItems, openQuestions, slugOf, titleFromGoal, type CriterionRow } from '../domain/contract.ts';
 import type { EvidenceKind } from '../domain/recipe.ts';
-import type { Task } from '../domain/task.ts';
+import type { Task, TaskState } from '../domain/task.ts';
 import type { Store } from '../ports/store.ts';
+
+/** The states of a draft: its title, and so its slug, may still change (AD-5). */
+const DRAFT_STATES: readonly TaskState[] = ['draft', 'awaiting_approval', 'discard_pending'];
 
 /** At most this many questions of a draft are open at once (AD-9). */
 export const MAX_OPEN_QUESTIONS = 2;
@@ -70,8 +73,9 @@ export function writeDraft(store: Store, taskId: string, input: DraftInput, evid
     store.insertQuestion({ task_id: taskId, q_no: qNo++, text: question.text.trim(), quick_answers: [...question.quick_answers], answer: null });
   }
   const title = input.title?.trim() || titleFromGoal(input.goal);
-  // The slug names the Branch, so it is fixed once the Task has a number (AD-5).
-  store.updateTask(taskId, { title, slug: task.task_no === null ? slugOf(title) : (task.slug ?? slugOf(title)), updated_at: at });
+  // The slug names the Branch, created at approval, so it follows the title only while the Task is a draft (AD-5).
+  const slug = DRAFT_STATES.includes(task.state) ? slugOf(title) : (task.slug ?? slugOf(title));
+  store.updateTask(taskId, { title, slug, updated_at: at });
 }
 
 /** The title of every bootstrap contract (EXPERIENCE State Patterns: `#1 Bootstrap · Recipe check`). */

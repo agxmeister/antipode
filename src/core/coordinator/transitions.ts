@@ -14,7 +14,10 @@ export interface TransitionContext {
    */
   retriesFor(role: string): number;
   limits: { undo_accept_ms: number; undo_discard_ms: number };
-  /** The next per-Project Task number, read when `approved` assigns it (AD-16). */
+  /**
+   * The next per-Project Task number (AD-16), read when the first `draft_ready` assigns it. `approved` reads it
+   * too, only as a guard for a Task numbered by neither `draft_ready` nor migration 0014.
+   */
   nextTaskNo(): number;
   /**
    * Why `approved` must be refused (open question, infeasible criterion, bad dependency), or undefined
@@ -77,8 +80,19 @@ export const RELEASE_FAILED = 'release_failed';
 export const ONBOARDING_BLOCKED_NOTICE = ONBOARDING_BLOCKED;
 /** The Stuck card's state line by the event that ended its visit (DESIGN `stuck-card` item 6). */
 export const STUCK_CLOSES: Readonly<Record<string, string>> = { budget_raised: 'raised', cancel: 'cancelled', pause: 'paused', amended: 'amended' };
-/** States whose Review card may still carry buttons (`Accept`, `[Undo]`, `Retry release`); `cancel` strips them. */
-const CARDED_REVIEW_STATES: readonly TaskState[] = ['in_review', 'accept_pending', 'integrating', 'release_failed'];
+/** States whose Review card may still carry buttons (`Accept`, `[Undo]`) when `cancel` strips them. */
+const CARDED_REVIEW_STATES: readonly TaskState[] = ['in_review', 'accept_pending'];
+/**
+ * States from Integration on, where the code may already be on `main`: `cancel` is `ignored(invalid)` there
+ * (AD-3, correct-course 2026-12-06), and `Leave it` ends a failed release.
+ */
+export const UNCANCELLABLE_STATES: readonly TaskState[] = ['integrating', 'merged', 'release_failed'];
+
+/** Whether `cancel` is refused for `task`: from Integration on, or paused from there (Owner decision 2026-12-07). */
+export function cancelRefused(task: Pick<Task, 'state' | 'resume_state'>): boolean {
+  if (UNCANCELLABLE_STATES.includes(task.state)) return true;
+  return task.state === 'paused' && task.resume_state !== null && UNCANCELLABLE_STATES.includes(task.resume_state);
+}
 /** `stuck_reason` of a spent budget whose Triage gave no reason. */
 export const BUDGET_SPENT_REASON = 'Iteration Budget spent';
 
@@ -370,8 +384,13 @@ type RuleTable = { [S in TaskState]?: { [E in EventType]?: Rule<E> } };
 const TABLE: RuleTable = {
   draft: {
     // From the Intake Stage that wrote the draft (it succeeded), or from a complete contract file with no Stage.
+    // The first `draft_ready` numbers the Task (AD-16); a revision keeps its number.
     draft_ready: (task, stage, event, ctx) => {
-      const ready = enter('awaiting_approval', task, stage, ctx, { cause: event.type, ...(event.stage_id === undefined ? {} : { stageUpdate: SUCCEEDED }) });
+      const ready = enter('awaiting_approval', task, stage, ctx, {
+        cause: event.type,
+        patch: { task_no: task.task_no ?? ctx.nextTaskNo() },
+        ...(event.stage_id === undefined ? {} : { stageUpdate: SUCCEEDED }),
+      });
       // A reply that arrived during the run revises the draft at once (`awaiting_approval --> draft`).
       if (event.reply !== undefined) ready.derived.push({ type: 'draft_reply', text: event.reply });
       return ready;
@@ -472,7 +491,7 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
   const active = ACTIVE_STATES.includes(task.state);
   switch (event.type) {
     case 'cancel':
-      if (TERMINAL_STATES.includes(task.state)) return { ignored: 'invalid' };
+      if (TERMINAL_STATES.includes(task.state) || cancelRefused(task)) return { ignored: 'invalid' };
       // Naming the current Stage: that Stage concluded the Task is not actionable (AD-9), so it succeeded.
       return enter('cancelled', task, stage, ctx, { cause: event.type, ...(event.stage_id === undefined ? {} : { stageUpdate: SUCCEEDED }) });
     case 'pause':

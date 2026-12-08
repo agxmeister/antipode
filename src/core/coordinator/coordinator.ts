@@ -280,7 +280,10 @@ export class Coordinator {
     return this.applyEvent(taskId, { type: 'budget_raised', amount });
   }
 
-  /** `Confirm cancel` (CAP-13): `cancel` from any non-terminal state; the current Stage is cancelled, the Branch kept (AD-3). */
+  /**
+   * `Confirm cancel` (CAP-13): `cancel` from any non-terminal state but `integrating`, `merged`, `release_failed`
+   * and a pause from `integrating` (`cancelRefused`); the current Stage is cancelled, the Branch kept (AD-3).
+   */
   cancelTask(taskId: string): Promise<ApplyResult> {
     return this.applyEvent(taskId, { type: 'cancel' });
   }

@@ -456,6 +456,28 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     expect(call?.stdin).toContain('a draft Task (no number yet)');
   });
 
+  it('an intake Stage on a numbered draft keeps the draft environment: _main, the _draft dirs, no ANTIPOD_TASK; the brief says Task #n', async () => {
+    const { daemon, home, fake } = await harness([{ structured_output: { instructions: [{ kind: 'not_actionable', reason: 'chat' }] } }]);
+    const project = await daemon.coordinator.createProject('training');
+    const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'feature' });
+    const main = join(home.root, 'data', 'worktrees', 'training', '_main');
+    mkdirSync(main, { recursive: true });
+    const stageId = ulid();
+    const now = new Date().toISOString();
+    daemon.store.insertStage({ id: stageId, task_id: task.id, role: 'intake', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    daemon.store.updateTask(task.id, { task_no: 12, current_stage_id: stageId, updated_at: now });
+    await daemon.stages.startStage({ kind: 'start_stage', stage_id: stageId, task_id: task.id, role: 'intake', attempt: 1 });
+    await vi.waitFor(() => expect(daemon.stages.running()).toEqual([]));
+    const [call] = fakeCalls(fake);
+    expect(call?.cwd).toBe(realpathSync(main));
+    expect(call?.env).not.toHaveProperty('ANTIPOD_TASK');
+    expect(call?.env).not.toHaveProperty('ANTIPOD_PRIOR');
+    expect(call?.stdin).toContain('Task #12');
+    const permissions = readFileSync(join(home.root, 'data', 'stages', stageId, 'role', 'permissions.json'), 'utf8');
+    expect(permissions).toContain(join('prior', 'training', '_draft'));
+    expect(permissions).not.toContain(join('prior', 'training', '12'));
+  });
+
   it('api-key mode without ANTHROPIC_API_KEY fails launch and never calls claude', async () => {
     const { daemon, fake, queuedTask } = await harness([{ structured_output: DONE }], { agent: { auth: 'api-key' } });
     const task = await queuedTask();

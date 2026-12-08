@@ -51,13 +51,60 @@ describe('sqlite migrations', () => {
     task.run('t1', 'released', 'bootstrap', 'released', '2026-11-02T10:00:00.000Z');
     task.run('t2', 'running', 'bootstrap', 'in_review', '2026-11-02T11:00:00.000Z');
     task.run('t3', 'none', 'feature', 'released', '2026-11-02T12:00:00.000Z');
-    expect(migrate(db).applied).toEqual([13]);
+    expect(migrate(db, migrations.slice(0, 13)).applied).toEqual([13]);
     expect(db.prepare('SELECT id, bootstrap_accepted_at FROM projects ORDER BY id').all()).toEqual([
       { id: 'none', bootstrap_accepted_at: null },
       { id: 'released', bootstrap_accepted_at: '2026-11-02T10:00:00.000Z' },
       { id: 'running', bootstrap_accepted_at: null },
     ]);
     expect(db.prepare("SELECT cancel_reason FROM tasks WHERE id = 't1'").get()).toEqual({ cancel_reason: null });
+    db.close();
+  });
+
+  it('0014 numbers drafts that have a contract, per Project after its highest number, in created_at order (AD-16, AD-23)', () => {
+    const db = freshDb();
+    migrate(db, migrations.slice(0, 13));
+    const project = db.prepare("INSERT INTO projects (id, name, created_at) VALUES (?, ?, '2026-11-01T00:00:00.000Z')");
+    for (const id of ['training', 'shelf']) project.run(id, id);
+    const task = db.prepare(
+      "INSERT INTO tasks (id, project_id, kind, task_no, state, budget_used, budget_limit, review_round, created_at, updated_at) VALUES (?, ?, 'feature', ?, ?, 0, 5, 0, ?, '2026-11-01T00:00:00.000Z')",
+    );
+    const contract = db.prepare("INSERT INTO contracts (task_id, version, goal, created_at) VALUES (?, 1, 'g', '2026-11-01T00:00:00.000Z')");
+    const rows: Array<[string, string, number | null, string, string, boolean]> = [
+      // training: highest number 5 with a gap below it.
+      ['t-a', 'training', 1, 'released', '2026-11-01T01:00:00.000Z', true],
+      ['t-b', 'training', 5, 'implementing', '2026-11-01T02:00:00.000Z', true],
+      ['t-c', 'training', null, 'discard_pending', '2026-11-03T00:00:00.000Z', true],
+      ['t-d', 'training', null, 'awaiting_approval', '2026-11-02T00:00:00.000Z', true],
+      ['t-e', 'training', null, 'draft', '2026-11-02T00:00:00.000Z', true],
+      ['t-f', 'training', null, 'draft', '2026-11-01T00:00:00.000Z', false],
+      ['t-g', 'training', null, 'awaiting_approval', '2026-11-01T00:00:00.000Z', false],
+      ['t-h', 'training', null, 'cancelled', '2026-11-01T00:00:00.000Z', true],
+      ['t-i', 'training', 3, 'awaiting_approval', '2026-11-04T00:00:00.000Z', true],
+      // shelf: no numbered Task yet.
+      ['s-a', 'shelf', null, 'awaiting_approval', '2026-11-05T00:00:00.000Z', true],
+      ['s-b', 'shelf', null, 'awaiting_approval', '2026-11-05T00:00:00.000Z', true],
+    ];
+    for (const [id, projectId, no, state, at, hasContract] of rows) {
+      task.run(id, projectId, no, state, at);
+      if (hasContract) contract.run(id);
+    }
+    expect(migrate(db).applied).toEqual([14]);
+    const numbers = Object.fromEntries((db.prepare('SELECT id, task_no FROM tasks').all() as Array<{ id: string; task_no: number | null }>).map((r) => [r.id, r.task_no]));
+    expect(numbers).toEqual({
+      't-a': 1,
+      't-b': 5,
+      // Same created_at: ordered by id.
+      't-d': 6,
+      't-e': 7,
+      't-c': 8,
+      't-f': null,
+      't-g': null,
+      't-h': null,
+      't-i': 3,
+      's-a': 1,
+      's-b': 2,
+    });
     db.close();
   });
 
