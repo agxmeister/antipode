@@ -2,7 +2,7 @@
 title: 'Owner Messages about existing Tasks: amendment, cancel, clarifying question and the Interpretation card'
 type: 'feature'
 created: '2026-12-09'
-status: 'draft'
+status: 'ready-for-dev'
 route: 'dispatch'
 review_loop_iteration: 0
 context:
