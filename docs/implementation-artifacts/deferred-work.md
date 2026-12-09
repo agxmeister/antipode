@@ -99,6 +99,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-11-review-sequence-accept-and-correction.md`
   summary: Leaving `in_review` or `accept_pending` by `cancel` or `pause` emits no `review_card` edit, so the card keeps `Accept` · `Request changes` or `[Undo]` that only answer stale; add a closed state line like `STUCK_CLOSES` when Owner controls (1-14) can reach those transitions.
   evidence: `src/core/coordinator/transitions.ts` edits the Review card only for `accepted`, `undone`/`resume` and `undo_expired`; the Stuck card already handles `cancel`/`pause` through `STUCK_CLOSES`.
+  resolved: story 1-14 edits the Review card to `Cancelled · branch kept` on `cancel` from `in_review`/`accept_pending` (or paused from them) and to `⏸ Paused by you` on `pause` from `in_review` (`enter()` in `transitions.ts`).
 - source_spec: `docs/implementation-artifacts/spec-1-11-failure-feedback.md`
   summary: Confirm that a Stage failure detail (launch error or `claude`'s last stderr line) can never carry environment values, as AD-4 requires, or redact them.
   evidence: Unverified (maybe-false, medium if true). The detail is copied verbatim; Stages get no secrets (AD-14). Settle by auditing what `claude -p` prints to stderr on failure and what launch errors include.
@@ -126,6 +127,7 @@
 - source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-06.md`
   summary: spec-1-14b — `cancel` refused from `integrating`, `merged`, `release_failed`; Task number assigned at the first draft (migration numbers existing drafts); `/cancel` on a draft acts as Discard; unknown-number copy `No Task #${id} in ${Name}.`
   evidence: Owner-approved correct-course 2026-12-06; build before the Intake messages follow-up of story 1-14, whose Intake `cancel` must refuse the same states.
+  resolved: implemented in `docs/implementation-artifacts/spec-1-14b-cancel-states-and-draft-numbers.md` (`cancelRefused`, first-draft `task_no`).
 
 - source_spec: `docs/implementation-artifacts/spec-1-14b-cancel-states-and-draft-numbers.md`
   summary: Add the `/cancel`-on-draft reply copy (`Discarded · undo within 1 min` with `Undo`, closing to `Restored` / `Discarded`) to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`.
