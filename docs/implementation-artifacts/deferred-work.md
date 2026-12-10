@@ -138,3 +138,11 @@
 - source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-09.md`
   summary: Add the spec 1-14c copy to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`: the Interpretation card (`<b>#n</b> · understood as:`, `Cancel #n · branch kept`, `New draft: "${title}"`, `Restarts #n from implementing.`, closes `Confirmed` / `Edited`), the Review card's `⏳ Amended · resuming`, and the clarifying question (`Answered.` toast, `Answer: ${answer}`).
   evidence: The Owner accepted this copy on 2026-12-09; it lives only in the spec, the proposal and the code, while AGENTS.md says Owner-facing copy comes from the UX docs. EXPERIENCE's Interpretation card example (`Drop AC2 from #9 · Draft new Task: "…"`) still shows the older one-line shape.
+
+- source_spec: `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md`
+  summary: A confirmed amendment of a Task stuck by `deps_unsatisfiable` (or paused from it) enters `implementing` directly, skipping the dependency gate that held it.
+  evidence: `generic` `amended` in `transitions.ts` predates 1-14c (`amended → implementing` from `ACTIVE`); 1-14c makes it reachable. The Owner decision kept not-started Tasks in place for the same gate reason, but `stuck` by `deps_unsatisfiable` was not covered. Medium.
+
+- source_spec: `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md`
+  summary: A confirmed amendment of a Task paused by Project `/pause` restarts it in `implementing` while `projects.paused_at` is set, and Project `/resume` no longer tracks it.
+  evidence: Pre-existing `amended` rule from `paused` (AD-3), now reachable through the Interpretation card. Medium.

@@ -2,7 +2,7 @@
 title: 'Owner Messages about existing Tasks: amendment, cancel, clarifying question and the Interpretation card'
 type: 'feature'
 created: '2026-12-09'
-status: 'in-progress'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
 baseline_commit: '4c3afde54b8849b175450e7444ad84830f449856'
@@ -109,6 +109,33 @@ context:
 ## Spec Change Log
 
 ## Review Triage Log
+
+Round 1 (blind-hunter, edge-case-hunter, verification-gap):
+
+- medium · patch — `cancel` of a numbered `draft`/`discard_pending` Task gets a card and Confirm cancels it, cutting a running discard undo; `/cancel` never names those states (`controls.ts` `NOT_CANCELLABLE`).
+- medium · patch — a typed reply to the Interpretation card has no target (card filed under the scratch draft); resolve through the draft's Stage interpretation.
+- medium · patch — inbox-file scratch drafts get Open Tasks plus amend/cancel/question lines the hook treats as unhandled (Stage fails).
+- low · patch — after `Edit` on a non-review Task, the brief says the Owner replied "after reviewing it".
+- low · patch — brief renders `State: stuck, stuck`.
+- low · patch — prompt does not state that `amendment`+`cancel` or `correction`+either is unhandled.
+- patch (verification-gap) — no end-to-end test of `### Open Tasks` in a real brief.
+- patch (verification-gap) — no test of a terminal target being refused in `#interpret`.
+- patch (verification-gap) — no test that a rerun's `new_draft` + `question` leaves no open question.
+- patch (verification-gap) — no test that a typed reply to a targeted question targets the Task.
+- low · patch (verification-gap) — legacy `correction_of` fallback in `messageSource` untested.
+- medium · defer — `amended` from `stuck` by `deps_unsatisfiable` skips the dependency gate; pre-existing transition rule.
+- medium · defer — `amended` from a Project-paused Task restarts it inside a paused Project; pre-existing transition rule.
+- low · reject — `#interpret` acts on the number Intake returned, not the brief's target; the card names the Task and needs Confirm.
+- reject — `Cancel #n · branch kept` on a draft target: Owner-approved frozen copy.
+- low · reject — open drafts offered `amendment` in the brief; the hook refuses with a visible `#n is … now.` reply.
+- low · reject — `#answer` settles before `createTask`; failure needs a deleted Project or store error, fix needs a new Coordinator method.
+- false — second tap on an answered targeted question toasts the state: the spec says that tap is stale.
+- low · reject — staleness ignores `resume_state`; needs a long pause/resume sequence on an old card, fix adds a guard.
+- low · reject — migration 0015 lacks indexes/JSON checks; payloads are zod-validated on read.
+- reject — a first message's `new_draft` + quick-answer `question` sends only the question: frozen spec ("Nothing else from that output acts").
+- low · reject — a rerun returning only `not_actionable` cancels silently: same as today's `not_actionable` on a new message.
+- false — `Edit` on a no-longer-open target leaves the row pending: Confirm re-checks state and version and marks it stale.
+- low · reject — a typed (not tapped) answer to a question carries no answer context; the rerun may ask again, visibly.
 
 ## Verification
 
