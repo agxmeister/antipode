@@ -119,10 +119,12 @@
 - source_spec: `docs/implementation-artifacts/spec-1-14-owner-messages-and-controls.md`
   summary: Messages about existing Tasks: Intake `amendment` and `cancel` with the Interpretation card (Confirm · Edit), amendments as a new contract version with restart, Stuck and Review card replies through Intake, and one clarifying question with Task or criterion buttons (CAP-10, CAP-14 amend, CAP-28 Stuck replies).
   evidence: Split from story 1-14 by the Owner on 2026-12-05 (spec ~2x the size limit); build it as a follow-up spec under 1-14 after the controls spec.
+  resolved: implemented in `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md` (Interpretation card, clarifying question, `confirmInterpretation`).
 
 - source_spec: `docs/implementation-artifacts/spec-1-14-owner-messages-and-controls.md`
   summary: An `amended` event out of a Task paused from `in_review` leaves its Review card at `⏸ Paused by you`; close the card when the Intake amendment spec lands.
   evidence: `enter()` emits no Review card edit on `paused → implementing` by `amended`; `amended` is applied only by the Intake follow-up of story 1-14.
+  resolved: `amended` leaving `in_review`, or paused from it, edits the Review card to `⏳ Amended · resuming` (spec 1-14c).
 
 - source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-06.md`
   summary: spec-1-14b — `cancel` refused from `integrating`, `merged`, `release_failed`; Task number assigned at the first draft (migration numbers existing drafts); `/cancel` on a draft acts as Discard; unknown-number copy `No Task #${id} in ${Name}.`
@@ -132,3 +134,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-14b-cancel-states-and-draft-numbers.md`
   summary: Add the `/cancel`-on-draft reply copy (`Discarded · undo within 1 min` with `Undo`, closing to `Restored` / `Discarded`) to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`.
   evidence: The Owner chose this copy on 2026-12-08 during the 1-14b review; it lives only in the spec and code, while AGENTS.md says Owner-facing copy comes from the UX docs.
+
+- source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-09.md`
+  summary: Add the spec 1-14c copy to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`: the Interpretation card (`<b>#n</b> · understood as:`, `Cancel #n · branch kept`, `New draft: "${title}"`, `Restarts #n from implementing.`, closes `Confirmed` / `Edited`), the Review card's `⏳ Amended · resuming`, and the clarifying question (`Answered.` toast, `Answer: ${answer}`).
+  evidence: The Owner accepted this copy on 2026-12-09; it lives only in the spec, the proposal and the code, while AGENTS.md says Owner-facing copy comes from the UX docs. EXPERIENCE's Interpretation card example (`Drop AC2 from #9 · Draft new Task: "…"`) still shows the older one-line shape.
