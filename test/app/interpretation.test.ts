@@ -416,6 +416,75 @@ describe('Owner Messages about existing Tasks: the I/O matrix (spec 1-14c)', () 
 });
 
 describe('Interpretations: replays and refusals (spec 1-14c)', () => {
+  it('cancel naming a draft being revised, a discarded draft, or a released or cancelled Task replies #n is … now. and stores no row', async () => {
+    const h = harness();
+    const tasks = [h.task(14, 'draft'), h.task(15, 'discard_pending'), h.task(16, 'released'), h.task(17, 'cancelled')];
+    for (const t of tasks) {
+      const msg = await h.say(`cancel #${t.task_no}`);
+      await h.intakeReturns({ instructions: [{ kind: 'cancel', task: t.task_no }] });
+      expect(h.sends('intake_reply').at(-1)!.payload.params).toMatchObject({ text: stateToast(h.get(t.id)), reply_parameters: { message_id: msg } });
+      expect(h.get(t.id).state).toBe(t.state);
+    }
+    expect(h.sends('intake_reply').map((r) => r.payload.params['text'])).toEqual([
+      '#14 is being revised now.',
+      '#15 is discarded · undo open now.',
+      '#16 is released now.',
+      '#17 is cancelled now.',
+    ]);
+    expect(h.interpretations()).toEqual([]);
+    expect(h.sends(INTERPRETATION_CARD)).toEqual([]);
+  });
+
+  it('a typed reply to the Interpretation card targets its Task', async () => {
+    const h = harness();
+    const t9 = h.task(9, 'stuck');
+    await h.say('#9 drop criterion 2');
+    await h.intakeReturns({ instructions: [amendment(9, [1, 3], 'Drop AC2')] });
+    const card = h.sent(INTERPRETATION_CARD);
+    await h.say('no, drop criterion 3', card.messageId);
+    expect(messageSource(h.store, h.scratch().id)).toEqual({ target: t9.id, origin: 'reply:interpretation_card' });
+  });
+
+  it('a typed reply to a question with a target targets that Task', async () => {
+    const h = harness();
+    const t9 = h.task(9, 'stuck');
+    const stuck = await h.notify(t9, 'stuck_card', { reason: 'x' });
+    await h.say('drop the old one', stuck);
+    await h.intakeReturns({ question: { text: 'Which criterion?', quick_answers: ['AC1', 'AC2'] }, instructions: [notActionable] });
+    await h.say('the second one', h.sent(INTAKE_QUESTION).messageId);
+    expect(messageSource(h.store, h.scratch().id)).toEqual({ target: t9.id, origin: 'reply:intake_question' });
+  });
+
+  it('a rerun after an answer returning new_draft and a question leaves the new draft with no open question', async () => {
+    const h = harness();
+    await h.say('add a theme');
+    await h.intakeReturns({ question: { text: 'Which theme?', quick_answers: ['Dark', 'Light'] }, instructions: [notActionable] });
+    await h.tap(h.sent(INTAKE_QUESTION).messageId, 'Dark');
+    const { draft } = await h.intakeReturns({ question: { text: 'Also light?', quick_answers: ['Yes', 'No'] }, instructions: [newDraft('Dark theme')] });
+    expect(h.get(draft.id).state).toBe('awaiting_approval');
+    expect(h.store.questionsOf(draft.id)).toEqual([]);
+    expect(h.sends(INTAKE_QUESTION)).toHaveLength(1);
+  });
+
+  it('messageSource reads a Correction target stored under the spec 1-11 key', () => {
+    const h = harness();
+    const t9 = h.task(9, 'in_review');
+    const draft = insertTask(h.store, h.project.id, { task_no: null, state: 'cancelled' });
+    h.store.appendStageEvent({
+      id: ulid(),
+      task_id: draft.id,
+      stage_id: null,
+      event_type: 'new_draft',
+      payload: JSON.stringify({ type: 'new_draft', source: { text: 'bigger', correction_of: t9.id } }),
+      status: 'applied',
+      ignore_reason: null,
+      from_state: null,
+      to_state: 'draft',
+      created_at: NOW,
+    });
+    expect(messageSource(h.store, draft.id)).toEqual({ target: t9.id, origin: 'reply:correction_prompt' });
+  });
+
   it('a replayed hook stores one row and sends one card', async () => {
     const h = harness();
     h.task(9, 'stuck');
@@ -473,7 +542,8 @@ describe('the Intake brief with a target or open Tasks (spec 1-14c)', () => {
     expect(stuck).not.toContain('`correction`');
     expect(stuck).toContain('### Target Task #9');
     expect(stuck).toContain("reply to #9's Stuck card");
-    expect(stuck).toContain('State: stuck, stuck');
+    expect(stuck).toContain('State: stuck\n');
+    expect(renderIntakeBrief({ ...base, target: target('in_review') })).toContain('State: in_review, ready for review');
     expect(stuck).toContain('one `amendment` with `task` 9, `criteria` the whole revised set');
     expect(stuck).toContain('one `cancel` with `task` 9');
     expect(stuck).toContain('one `new_draft` alongside');
@@ -488,5 +558,14 @@ describe('the Intake brief with a target or open Tasks (spec 1-14c)', () => {
     expect(rerun).toContain('You asked: Which Task?\nThe Owner answered: #9 Jump');
     expect(rerun).toContain('The Owner picked #9 in answer to your question.');
     expect(rerun).not.toContain('`question`');
+  });
+
+  it('says "after reviewing it" for a Correction-prompt reply only when the Task is in review', () => {
+    const prompt = (state: Task['state'], resumeState: Task['state'] | null = null) =>
+      renderIntakeBrief({ ...base, target: { ...target(state), resumeState, origin: 'reply:correction_prompt' } });
+    expect(prompt('in_review')).toContain('a reply to "What should change on #9?" after reviewing it.');
+    expect(prompt('paused', 'in_review')).toContain('after reviewing it.');
+    expect(prompt('stuck')).toContain('a reply to "What should change on #9?".');
+    expect(prompt('stuck')).not.toContain('after reviewing it');
   });
 });

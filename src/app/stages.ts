@@ -436,8 +436,9 @@ export class Stages {
     const from = messageSource(store, task.id);
     const target = from.target === undefined ? undefined : store.getTask(from.target);
     const numbered = target !== undefined && target.task_no !== null;
+    // Only an Owner message may be about an open Task; an inbox file is a request for work.
     const open =
-      contract !== undefined || numbered
+      contract !== undefined || numbered || source?.sender !== 'owner'
         ? []
         : shownCandidates(store.tasksInStates(TASK_STATES.filter((state) => !TERMINAL_STATES.includes(state))).filter((t) => t.project_id === project.id && t.id !== task.id));
     return {
@@ -599,8 +600,8 @@ export interface IntakeBrief {
 }
 
 /** How the brief says the target was chosen, by `TARGET_ORIGIN`. */
-function targetOrigin(origin: string | null, taskNo: number): string {
-  if (origin === 'reply:correction_prompt') return `The Owner sent the source as a reply to "What should change on #${taskNo}?" after reviewing it.`;
+function targetOrigin(origin: string | null, taskNo: number, inReview: boolean): string {
+  if (origin === 'reply:correction_prompt') return `The Owner sent the source as a reply to "What should change on #${taskNo}?"${inReview ? ' after reviewing it' : ''}.`;
   if (origin === 'reply:review_card' || origin === 'reply:review') return `The Owner sent the source as a reply to #${taskNo}'s Review.`;
   if (origin === 'reply:stuck_card') return `The Owner sent the source as a reply to #${taskNo}'s Stuck card ("Or reply to amend or drop a criterion.").`;
   if (origin === 'number') return `The source names #${taskNo}.`;
@@ -625,10 +626,11 @@ export function renderIntakeBrief(brief: IntakeBrief): string {
   }
   const target = brief.target;
   if (target !== undefined) {
-    lines.push(`### Target Task #${target.taskNo}`, '', targetOrigin(target.origin, target.taskNo));
+    lines.push(`### Target Task #${target.taskNo}`, '', targetOrigin(target.origin, target.taskNo, target.state === 'in_review' || (target.state === 'paused' && target.resumeState === 'in_review')));
     if (target.title !== null) lines.push(`Title: ${target.title}`);
     const paused = target.state === 'paused' && target.resumeState != null ? ` (paused while ${target.resumeState})` : '';
-    lines.push(`State: ${target.state}${paused}, ${STATE_WORDS[target.state]}`);
+    const words = STATE_WORDS[target.state] === target.state ? '' : `, ${STATE_WORDS[target.state]}`;
+    lines.push(`State: ${target.state}${paused}${words}`);
     lines.push('', ...criteriaLines(target.criteria), '');
   }
   if (brief.openTasks !== undefined && brief.openTasks.length > 0) {

@@ -439,7 +439,8 @@ describe('Owner Messages about existing Tasks through the Intake Stage (spec 1-1
     const brief = fakeCalls(h.fake)[1]!.stdin;
     expect(brief).toContain('### Target Task #2');
     expect(brief).toContain('The source names #2.');
-    expect(brief).toContain('State: queued, queued');
+    expect(brief).toContain('State: queued\n');
+    expect(brief).not.toContain('### Open Tasks');
     expect(brief).not.toContain('`correction`');
     const card = h.daemon.store.outboxOfChat(CHAT_ID).find(isCard)!;
     expect(card.payload.params['text']).toBe('<b>#2</b> · understood as:\nCancel #2 · branch kept');
@@ -451,6 +452,33 @@ describe('Owner Messages about existing Tasks through the Intake Stage (spec 1-1
     await vi.waitFor(() => expect(h.daemon.store.getTask(task.id)?.state).toBe('cancelled'));
     await vi.waitFor(() => expect(h.edits().at(-1)).toMatchObject({ message_id: card.sent_message_id, text: 'Confirmed', reply_markup: { inline_keyboard: [] } }));
     expect(fakeCalls(h.fake)).toHaveLength(2);
+  });
+});
+
+describe('the Intake brief lists open Tasks end to end (spec 1-14c)', () => {
+  it('an untargeted message lists this Project\'s open numbered Tasks newest first; a message naming #n gets none', async () => {
+    const h = await harness([output({ kind: 'not_actionable', reason: 'x' })]);
+    const store = h.daemon.store;
+    const other = await h.daemon.coordinator.createProject('elsewhere');
+    const base = { kind: 'feature' as const, current_stage_id: null, budget_used: 0, budget_limit: 5, review_round: 0, resume_state: null, stuck_reason: null, waiting_reason: null, undo_expires_at: null, config_sha: null, created_at: h.clock.now().toISOString(), updated_at: h.clock.now().toISOString() };
+    store.insertTask({ ...base, id: ulid(), project_id: h.projectId, task_no: 5, state: 'stuck', title: 'Jump height' });
+    store.insertTask({ ...base, id: ulid(), project_id: h.projectId, task_no: 7, state: 'queued', title: 'Rest timer' });
+    store.insertTask({ ...base, id: ulid(), project_id: h.projectId, task_no: 6, state: 'released', title: 'Old work' });
+    store.insertTask({ ...base, id: ulid(), project_id: other.id, task_no: 9, state: 'in_review', title: 'Other project' });
+    h.push((id) => textUpdate(id, 'drop the vibration', { messageId: 90 }));
+    await vi.waitFor(() => expect(fakeCalls(h.fake)).toHaveLength(1), { timeout: 10_000 });
+    const brief = fakeCalls(h.fake)[0]!.stdin;
+    expect(brief).toContain('### Open Tasks\n\n- #7 Rest timer · queued\n- #5 Jump height · stuck\n- #1 ');
+    expect(brief).not.toContain('Old work');
+    expect(brief).not.toContain('Other project');
+    await vi.waitFor(() => expect(store.tasksInStates(['cancelled']).length).toBeGreaterThan(0), { timeout: 10_000 });
+
+    setFakeRuns(h.fake, [output({ kind: 'not_actionable', reason: 'x' }), output({ kind: 'not_actionable', reason: 'x' })]);
+    h.push((id) => textUpdate(id, 'drop the vibration on #5', { messageId: 91 }));
+    await vi.waitFor(() => expect(fakeCalls(h.fake)).toHaveLength(2), { timeout: 10_000 });
+    const named = fakeCalls(h.fake)[1]!.stdin;
+    expect(named).toContain('### Target Task #5');
+    expect(named).not.toContain('### Open Tasks');
   });
 });
 

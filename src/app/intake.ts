@@ -134,11 +134,20 @@ export function isOpenTask(task: Task | undefined, project: Pick<Project, 'id'>)
  * one `#n` in the text naming one, else none.
  */
 export function messageTarget(
-  store: Pick<Store, 'getTask' | 'taskByNo'>,
+  store: Pick<Store, 'getTask' | 'taskByNo' | 'stagesOfTask' | 'interpretationOfStage'>,
   project: Pick<Project, 'id'>,
   reply: TelegramMessageRow | undefined,
   text: string,
 ): { task: Task; origin: string } | undefined {
+  // The Interpretation card is recorded under its scratch draft: its target is the row's (spec 1-14c).
+  if (reply?.kind === INTERPRETATION_CARD && reply.task_id !== null) {
+    const row = store
+      .stagesOfTask(reply.task_id)
+      .map((stage) => store.interpretationOfStage(stage.id))
+      .find((r) => r?.target_task_id != null);
+    const task = row?.target_task_id == null ? undefined : store.getTask(row.target_task_id);
+    if (isOpenTask(task, project)) return { task, origin: `reply:${INTERPRETATION_CARD}` };
+  }
   if (reply?.task_id != null) {
     const task = store.getTask(reply.task_id);
     if (isOpenTask(task, project) && !(reply.kind === DRAFT_CARD && DRAFT_STATES.includes(task.state))) return { task, origin: `reply:${reply.kind}` };
@@ -407,7 +416,10 @@ export class Intake {
     if (project === undefined || target === undefined || target.task_no === null) return undefined;
     const evidenceKinds = (await this.#evidenceKinds(project, task.config_sha)) ?? [...EVIDENCE_KINDS];
     if (amendment?.criteria.some((c) => c.infeasible !== undefined || !evidenceKinds.includes(c.required_evidence)) === true) return undefined;
-    const refused = TERMINAL_STATES.includes(target.state) || (amendment !== undefined ? amendRefused(target) : cancelRefused(target));
+    // A draft being revised or already discarded is never named by `cancel` (as `/cancel`, controls `NOT_CANCELLABLE`).
+    const refused =
+      TERMINAL_STATES.includes(target.state) ||
+      (amendment !== undefined ? amendRefused(target) : cancelRefused(target) || target.state === 'draft' || target.state === 'discard_pending');
     if (refused) {
       this.#log.info({ event: 'interpretation_refused', task_id: target.id, draft_id: task.id, stage_id: stage.id, state: target.state }, 'interpretation_refused');
       // Keyed by the Stage: a replayed hook never answers twice.
