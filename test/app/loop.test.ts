@@ -778,7 +778,7 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     expect(review.map((call) => call.method)).toEqual(['sendVideo', 'sendPhoto', 'sendMessage']);
   });
 
-  it('a Correction reply Intake reads as a missing Task, correction with not_actionable, or amendment is unhandled: the Task stays in review', async () => {
+  it('a Correction reply Intake reads as a missing Task, correction with not_actionable, or an out-of-Recipe amendment is unhandled: the Task stays in review', async () => {
     const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
     const n = h.task.task_no!;
     await h.start();
@@ -788,7 +788,8 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     const outputs = [
       { instructions: [{ kind: 'correction', task: 99, note: 'bigger' }] },
       { instructions: [{ kind: 'correction', task: n, note: 'bigger' }, { kind: 'not_actionable', reason: 'just thanks' }] },
-      { instructions: [{ kind: 'amendment', task: n, changes: 'drop AC2' }] },
+      // An amendment whose criteria use a kind outside the Recipe's evidence_kinds (spec 1-14c).
+      { instructions: [{ kind: 'amendment', task: n, criteria: [{ ac: 1, text: 'a 3D preview renders', required_evidence: 'render' }], changes: 'AC1 as a render' }] },
     ];
     const scratches = () =>
       h.daemon.store.tasksInStates(['draft', 'awaiting_approval', 'cancelled']).filter((task) => correctionTarget(h.daemon.store, task.id) === h.task.id);

@@ -426,6 +426,34 @@ describe('Intake drafts from Owner text (CAP-7, CAP-8, CAP-9)', () => {
   });
 });
 
+describe('Owner Messages about existing Tasks through the Intake Stage (spec 1-14c)', () => {
+  it('"cancel #2" on a queued Task: Intake reads the target from the brief, the Interpretation card confirms the cancel', async () => {
+    const h = await harness([output(newDraft())]);
+    const task = await textToDraftCard(h);
+    h.tap('Approve');
+    await vi.waitFor(() => expect(h.daemon.store.getTask(task.id)?.state).toBe('queued'));
+    setFakeRuns(h.fake, [output(newDraft()), output({ kind: 'cancel', task: 2 })]);
+    h.push((id) => textUpdate(id, 'cancel #2, not needed', { messageId: 80 }));
+    const isCard = (row: { kind: string; payload: { method: string } }) => row.kind === 'interpretation_card' && row.payload.method === 'sendMessage';
+    await vi.waitFor(() => expect(h.daemon.store.outboxOfChat(CHAT_ID).find(isCard)?.status).toBe('sent'), { timeout: 10_000 });
+    const brief = fakeCalls(h.fake)[1]!.stdin;
+    expect(brief).toContain('### Target Task #2');
+    expect(brief).toContain('The source names #2.');
+    expect(brief).toContain('State: queued, queued');
+    expect(brief).not.toContain('`correction`');
+    const card = h.daemon.store.outboxOfChat(CHAT_ID).find(isCard)!;
+    expect(card.payload.params['text']).toBe('<b>#2</b> · understood as:\nCancel #2 · branch kept');
+    expect(h.tg.callsOf('sendMessage').find((call) => call['text'] === card.payload.params['text'])).toMatchObject({ disable_notification: true, reply_parameters: { message_id: 80 } });
+    expect(h.daemon.store.getTask(task.id)?.state).toBe('queued');
+    const confirm = (card.payload.params['reply_markup'] as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard[0]![0]!;
+    expect(confirm.text).toBe('Confirm');
+    h.push((id) => tapUpdate(id, confirm.callback_data, { messageId: card.sent_message_id! }));
+    await vi.waitFor(() => expect(h.daemon.store.getTask(task.id)?.state).toBe('cancelled'));
+    await vi.waitFor(() => expect(h.edits().at(-1)).toMatchObject({ message_id: card.sent_message_id, text: 'Confirmed', reply_markup: { inline_keyboard: [] } }));
+    expect(fakeCalls(h.fake)).toHaveLength(2);
+  });
+});
+
 describe('/cancel on a numbered draft (spec 1-14b)', () => {
   const replyRows = (h: Harness) => h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === DISCARD_REPLY);
   const rendersOf = (h: Harness, messageId: number) => h.daemon.store.rendersOfMessage(CHAT_ID, messageId);

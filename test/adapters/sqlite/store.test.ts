@@ -70,6 +70,7 @@ describe('SqliteStore', () => {
       'effects',
       'evidence',
       'intake_messages',
+      'interpretations',
       'outbox',
       'parking_lot',
       'projects',
@@ -587,5 +588,37 @@ describe('SqliteStore: step runs, leases and exclusive capabilities (AD-7, AD-11
       ['owner', 'add a timer', 9],
       ['bot', 'card', null],
     ]);
+  });
+
+  it('round-trips interpretations: by id and by Stage, the payload as JSON, the status updated (spec 1-14c)', () => {
+    const ts = setup();
+    const p = project('training');
+    ts.store.insertProject(p);
+    const draft = task(p.id, { state: 'cancelled' });
+    const target = task(p.id, { task_no: 9, state: 'stuck' });
+    ts.store.insertTask(draft);
+    ts.store.insertTask(target);
+    const s = stage(draft.id, { role: 'intake' });
+    ts.store.insertStage(s);
+    const row = {
+      id: ulid(),
+      stage_id: s.id,
+      draft_id: draft.id,
+      project_id: p.id,
+      kind: 'confirm' as const,
+      target_task_id: target.id,
+      payload: { instructions: [{ kind: 'cancel', task: 9 }], text: 'cancel #9' },
+      contract_version: 2,
+      status: 'pending' as const,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    ts.store.insertInterpretation(row);
+    expect(ts.store.getInterpretation(row.id)).toEqual(row);
+    expect(ts.store.interpretationOfStage(s.id)).toEqual(row);
+    expect(ts.store.interpretationOfStage('other')).toBeUndefined();
+    ts.store.setInterpretationStatus(row.id, 'confirmed', '2026-11-08T12:01:00.000Z');
+    expect(ts.store.getInterpretation(row.id)).toMatchObject({ status: 'confirmed', updated_at: '2026-11-08T12:01:00.000Z' });
+    expect(() => ts.store.setInterpretationStatus('missing', 'stale', NOW)).toThrow(/does not exist/);
   });
 });

@@ -58,7 +58,7 @@ export const REVIEW = 'review';
  * An in-place edit of a round's Review card, payload `{mode, round}`: `accepted` (state line and `[Undo]`),
  * `restore` (Row 1 back), `settled` (state line, no keyboard), `changes` (no keyboard, then the
  * Correction prompt), `paused` (`⏸ Paused by you`, no keyboard), `cancelled` (`Cancelled · branch kept`,
- * no keyboard).
+ * no keyboard), `amended` (`⏳ Amended · resuming`, no keyboard).
  */
 export const REVIEW_CARD = 'review_card';
 /**
@@ -93,6 +93,30 @@ export function cancelRefused(task: Pick<Task, 'state' | 'resume_state'>): boole
   if (UNCANCELLABLE_STATES.includes(task.state)) return true;
   return task.state === 'paused' && task.resume_state !== null && UNCANCELLABLE_STATES.includes(task.resume_state);
 }
+/**
+ * States `amended` is refused from besides the non-`ACTIVE` ones: Integration has started, so the code may already
+ * be on `main` (AD-3, Owner decision 2026-12-09). `accept_pending`, `merged` and `release_failed` are not `ACTIVE`.
+ */
+const UNAMENDABLE_STATES: readonly TaskState[] = ['integrating'];
+
+/**
+ * Whether `amended` is refused for `task`: outside `ACTIVE`, from `integrating`, or paused from there
+ * (Owner decision 2026-12-09, like `cancelRefused`).
+ */
+export function amendRefused(task: Pick<Task, 'state' | 'resume_state'>): boolean {
+  if (!ACTIVE_STATES.includes(task.state) || UNAMENDABLE_STATES.includes(task.state)) return true;
+  return task.state === 'paused' && task.resume_state !== null && UNAMENDABLE_STATES.includes(task.resume_state);
+}
+
+/** States a Task has not started from: an amendment writes the new version and keeps the state (Owner decision 2026-12-09). */
+const NOT_STARTED_STATES: readonly TaskState[] = ['queued', 'waiting_on_dependencies'];
+
+/** Whether a confirmed amendment restarts `task` from `implementing`; false when it keeps a not-started state. */
+export function amendRestarts(task: Pick<Task, 'state' | 'resume_state'>): boolean {
+  const resting = task.state === 'paused' ? task.resume_state : task.state;
+  return resting === null || !NOT_STARTED_STATES.includes(resting);
+}
+
 /** `stuck_reason` of a spent budget whose Triage gave no reason. */
 export const BUDGET_SPENT_REASON = 'Iteration Budget spent';
 
@@ -100,7 +124,7 @@ function draftCard(taskId: string, payload?: Record<string, unknown>): Effect {
   return { kind: 'notify', notice_kind: DRAFT_CARD, task_id: taskId, ...(payload === undefined ? {} : { payload }) };
 }
 
-type ReviewCardMode = 'accepted' | 'restore' | 'settled' | 'released' | 'merged' | 'release_failed' | 'left' | 'paused' | 'cancelled';
+type ReviewCardMode = 'accepted' | 'restore' | 'settled' | 'released' | 'merged' | 'release_failed' | 'left' | 'paused' | 'cancelled' | 'amended';
 
 function reviewCard(taskId: string, mode: ReviewCardMode, round: number, extra: Record<string, unknown> = {}): Effect {
   return { kind: 'notify', notice_kind: REVIEW_CARD, task_id: taskId, payload: { mode, round, ...extra } };
@@ -255,8 +279,11 @@ function enter(next: TaskState, task: Task, stage: Stage | undefined, ctx: Trans
     }
     const start: StageStart = { id: ctx.newId(), role, attempt: opts.attempt ?? 1 };
     patch.current_stage_id = start.id;
-    // The contract projection lands on the Branch before any Stage edits it (AD-21); a retry is no new entry.
-    if (next === 'implementing' && task.state !== 'implementing' && task.kind === 'feature') effects.push({ kind: 'commit_contract', task_id: task.id });
+    // The contract projection lands on the Branch before any Stage edits it (AD-21); a retry is no new entry,
+    // but an amendment is a new contract version even from `implementing` (spec 1-14c).
+    if (next === 'implementing' && (task.state !== 'implementing' || opts.cause === 'amended') && task.kind === 'feature') {
+      effects.push({ kind: 'commit_contract', task_id: task.id });
+    }
     effects.push(
       next === 'testing'
         ? { kind: 'run_test_step', stage_id: start.id, task_id: task.id, attempt: start.attempt }
@@ -500,8 +527,18 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
       return task.state === 'paused' && task.resume_state !== null
         ? enter(task.resume_state, task, stage, ctx, { cause: event.type })
         : { ignored: 'invalid' };
-    case 'amended':
-      return active ? enter('implementing', task, stage, ctx, { cause: event.type, patch: { budget_used: 0 } }) : { ignored: 'invalid' };
+    case 'amended': {
+      // Criteria changed and confirmed (AD-3): refused once Integration starts; a Task that has not started
+      // keeps its state with the new version (Owner decisions 2026-12-09); any other restarts with a fresh budget.
+      if (amendRefused(task)) return { ignored: 'invalid' };
+      if (!amendRestarts(task)) return { next: task.state, patch: {}, effects: [], derived: [] };
+      const amended = enter('implementing', task, stage, ctx, { cause: event.type, patch: { budget_used: 0 } });
+      // The Review card loses its state line's buttons: `⏳ Amended · resuming` (spec 1-14c).
+      if (task.state === 'in_review' || (task.state === 'paused' && task.resume_state === 'in_review')) {
+        amended.effects.push(reviewCard(task.id, 'amended', task.review_round));
+      }
+      return amended;
+    }
     case 'deps_unsatisfiable':
       return task.state === 'waiting_on_dependencies'
         ? enter('stuck', task, stage, ctx, { cause: event.type, patch: { stuck_reason: event.reason } })

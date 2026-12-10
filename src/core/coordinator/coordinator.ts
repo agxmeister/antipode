@@ -4,6 +4,8 @@ import { stageIdOf, type CreationEventType, type Event, type IgnoreReason } from
 import { pausedByProject, stuckCause, triageCause } from '../domain/loop.ts';
 import type { EvidenceKind } from '../domain/recipe.ts';
 import { ulid } from '../domain/ids.ts';
+import { confirmPayloadSchema, type InterpretationRow } from '../domain/interpretation.ts';
+import type { Instruction } from '../domain/stage-output/owner-instruction.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
@@ -58,6 +60,9 @@ export interface CreateTaskInput {
 export type EventRows = (task: Task) => void;
 
 export type ApprovalResult = { ok: true; task_no: number } | { ok: false; reason: string };
+
+/** How `Confirm` on an Interpretation card ended: applied (with the new draft, if any) or refused as stale. */
+export type ConfirmResult = { ok: true; draft?: Task } | { ok: false };
 
 export class TaskNotFoundError extends AntipodError {
   constructor(taskId: string) {
@@ -139,77 +144,80 @@ export class Coordinator {
   /** `new_draft` (kind `feature`, state `draft`) or `bootstrap_created` (kind `bootstrap`, state `queued`). */
   createTask(input: CreateTaskInput): Promise<Task> {
     return this.#enqueue(() => {
-      const created = this.#store.transaction(() => {
-        if (this.#store.getProject(input.project_id) === undefined) {
-          throw new ProjectNotFoundError(input.project_id);
-        }
-        const now = this.#now();
-        const bootstrap = input.kind === 'bootstrap';
-        const creation: CreationEventType = bootstrap ? 'bootstrap_created' : 'new_draft';
-        if (bootstrap && (input.intake === true || input.ready === true)) {
-          throw new Error('a bootstrap Task has no draft');
-        }
-        const task: Task = taskSchema.parse({
-          id: this.#newId(),
-          project_id: input.project_id,
-          kind: input.kind,
-          task_no: bootstrap ? this.#store.nextTaskNo(input.project_id) : null,
-          state: bootstrap ? 'queued' : 'draft',
-          current_stage_id: null,
-          budget_used: 0,
-          budget_limit: input.budget_limit ?? this.#policy().limits.iteration_budget,
-          review_round: 0,
-          resume_state: null,
-          stuck_reason: null,
-          waiting_reason: null,
-          undo_expires_at: null,
-          config_sha: input.config_sha ?? null,
-          created_at: now,
-          updated_at: now,
-        });
-        this.#store.insertTask(task);
-        let stageId: string | null = null;
-        if (input.intake === true && input.ready !== true) {
-          // The `[*] --> draft` arrow starts Intake like any entry to a Stage state (AD-3, AD-9).
-          stageId = this.#newId();
-          this.#store.insertStage({ id: stageId, task_id: task.id, role: INTAKE_ROLE, attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
-          this.#store.updateTask(task.id, { current_stage_id: stageId, updated_at: now });
-        }
-        this.#store.appendStageEvent({
-          id: this.#newId(),
-          task_id: task.id,
-          stage_id: stageId,
-          event_type: creation,
-          payload: JSON.stringify(input.source === undefined ? { type: creation } : { type: creation, source: input.source }),
-          status: 'applied',
-          ignore_reason: null,
-          from_state: null,
-          to_state: task.state,
-          created_at: now,
-        });
-        let effects = 0;
-        if (stageId !== null) {
-          this.#insertEffect(task.id, { kind: 'start_stage', stage_id: stageId, task_id: task.id, role: INTAKE_ROLE, attempt: 1 });
-          effects++;
-        }
-        if (bootstrap && input.evidence_kinds !== undefined) {
-          // Contract v1 and its Branch, in the `bootstrap_created` transaction; no contract file is committed (AD-13).
-          writeDraft(this.#store, task.id, bootstrapDraft(input.evidence_kinds), input.evidence_kinds, now);
-          this.#insertEffect(task.id, { kind: 'prepare_branch', task_id: task.id });
-          effects++;
-        }
-        input.rows?.(task);
-        if (input.ready === true) {
-          const ready = this.#applyNow(task.id, { type: 'draft_ready' });
-          if (ready.applied) effects += ready.effects;
-        }
-        return { task: this.#store.getTask(task.id) ?? task, effects };
-      });
+      const created = this.#store.transaction(() => this.#createNow(input));
       if (created.effects > 0) {
         this.#onEffectsCommitted();
       }
       return created.task;
     });
+  }
+
+  /** `createTask`'s work, inside the caller's transaction. */
+  #createNow(input: CreateTaskInput): { task: Task; effects: number } {
+    if (this.#store.getProject(input.project_id) === undefined) {
+      throw new ProjectNotFoundError(input.project_id);
+    }
+    const now = this.#now();
+    const bootstrap = input.kind === 'bootstrap';
+    const creation: CreationEventType = bootstrap ? 'bootstrap_created' : 'new_draft';
+    if (bootstrap && (input.intake === true || input.ready === true)) {
+      throw new Error('a bootstrap Task has no draft');
+    }
+    const task: Task = taskSchema.parse({
+      id: this.#newId(),
+      project_id: input.project_id,
+      kind: input.kind,
+      task_no: bootstrap ? this.#store.nextTaskNo(input.project_id) : null,
+      state: bootstrap ? 'queued' : 'draft',
+      current_stage_id: null,
+      budget_used: 0,
+      budget_limit: input.budget_limit ?? this.#policy().limits.iteration_budget,
+      review_round: 0,
+      resume_state: null,
+      stuck_reason: null,
+      waiting_reason: null,
+      undo_expires_at: null,
+      config_sha: input.config_sha ?? null,
+      created_at: now,
+      updated_at: now,
+    });
+    this.#store.insertTask(task);
+    let stageId: string | null = null;
+    if (input.intake === true && input.ready !== true) {
+      // The `[*] --> draft` arrow starts Intake like any entry to a Stage state (AD-3, AD-9).
+      stageId = this.#newId();
+      this.#store.insertStage({ id: stageId, task_id: task.id, role: INTAKE_ROLE, attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+      this.#store.updateTask(task.id, { current_stage_id: stageId, updated_at: now });
+    }
+    this.#store.appendStageEvent({
+      id: this.#newId(),
+      task_id: task.id,
+      stage_id: stageId,
+      event_type: creation,
+      payload: JSON.stringify(input.source === undefined ? { type: creation } : { type: creation, source: input.source }),
+      status: 'applied',
+      ignore_reason: null,
+      from_state: null,
+      to_state: task.state,
+      created_at: now,
+    });
+    let effects = 0;
+    if (stageId !== null) {
+      this.#insertEffect(task.id, { kind: 'start_stage', stage_id: stageId, task_id: task.id, role: INTAKE_ROLE, attempt: 1 });
+      effects++;
+    }
+    if (bootstrap && input.evidence_kinds !== undefined) {
+      // Contract v1 and its Branch, in the `bootstrap_created` transaction; no contract file is committed (AD-13).
+      writeDraft(this.#store, task.id, bootstrapDraft(input.evidence_kinds), input.evidence_kinds, now);
+      this.#insertEffect(task.id, { kind: 'prepare_branch', task_id: task.id });
+      effects++;
+    }
+    input.rows?.(task);
+    if (input.ready === true) {
+      const ready = this.#applyNow(task.id, { type: 'draft_ready' });
+      if (ready.applied) effects += ready.effects;
+    }
+    return { task: this.#store.getTask(task.id) ?? task, effects };
   }
 
   /**
@@ -363,6 +371,101 @@ export class Coordinator {
   /** A Correction Intake read from the Owner (AD-9, CAP-28): `correction{note}`, back to `implementing` with no budget unit (AD-3). */
   correct(taskId: string, note: string): Promise<ApplyResult> {
     return this.applyEvent(taskId, { type: 'correction', note });
+  }
+
+  /**
+   * Stores an Intake Stage's Interpretation (spec 1-14c) and queues its card: one row per Stage, and one `notify`
+   * of `noticeKind` on the scratch draft keyed by the Stage, `{interpretation_id}`; a replayed hook neither stores
+   * nor sends twice. Resolves the stored row.
+   */
+  recordInterpretation(row: InterpretationRow, noticeKind: string): Promise<InterpretationRow> {
+    return this.#enqueue(() => {
+      const result = this.#store.transaction(() => {
+        const stored = this.#store.interpretationOfStage(row.stage_id) ?? (this.#store.insertInterpretation(row), row);
+        if (this.#store.latestNotify(stored.draft_id, noticeKind, stored.stage_id) !== undefined) return { stored, queued: false };
+        this.#insertEffect(stored.draft_id, { kind: 'notify', notice_kind: noticeKind, task_id: stored.draft_id, payload: { interpretation_id: stored.id, key: stored.stage_id } });
+        return { stored, queued: true };
+      });
+      if (result.queued) this.#onEffectsCommitted();
+      return result.stored;
+    });
+  }
+
+  /**
+   * Settles a pending Interpretation of `kind` as `status` without applying anything: `edited` (the card's `Edit`)
+   * or `answered` (a quick answer to a question). Resolves the row as it was, or undefined when it was not pending.
+   */
+  settleInterpretation(id: string, kind: InterpretationRow['kind'], status: 'edited' | 'answered'): Promise<InterpretationRow | undefined> {
+    return this.#enqueue(() =>
+      this.#store.transaction(() => {
+        const row = this.#store.getInterpretation(id);
+        if (row === undefined || row.kind !== kind || row.status !== 'pending') return undefined;
+        this.#store.setInterpretationStatus(id, status, this.#now());
+        return row;
+      }),
+    );
+  }
+
+  /**
+   * `Confirm` on an Interpretation card (AD-9, spec 1-14c), in one transaction. The row must be pending and its
+   * target still in the state and at the contract version the card showed; otherwise it becomes `stale` and nothing
+   * applies. An amendment writes the next contract version from the revised criteria (the current goal and title)
+   * and applies `amended`; a cancel applies `cancel`, or `discarded` to an open draft; an accompanying `new_draft`
+   * becomes a Task with its rows and a Draft card (`draft_ready` at once, as an inbox contract).
+   */
+  confirmInterpretation(id: string): Promise<ConfirmResult> {
+    return this.#enqueue(() => {
+      const result = this.#store.transaction((): ConfirmResult & { effects: number } => {
+        const row = this.#store.getInterpretation(id);
+        if (row === undefined || row.kind !== 'confirm' || row.status !== 'pending' || row.target_task_id === null) return { ok: false, effects: 0 };
+        const now = this.#now();
+        const stale = (): ConfirmResult & { effects: number } => {
+          this.#store.setInterpretationStatus(id, 'stale', now);
+          return { ok: false, effects: 0 };
+        };
+        const payload = confirmPayloadSchema.parse(row.payload);
+        const target = this.#store.getTask(row.target_task_id);
+        const contract = target === undefined ? undefined : this.#store.latestContract(target.id);
+        if (target === undefined || target.state !== payload.target_state || (contract?.version ?? null) !== row.contract_version) return stale();
+        const of = <K extends Instruction['kind']>(kind: K) => payload.instructions.find((i): i is Extract<Instruction, { kind: K }> => i.kind === kind);
+        const amendment = of('amendment');
+        const newDraft = of('new_draft');
+        let applied: ApplyResult;
+        if (amendment !== undefined) {
+          if (contract === undefined) return stale();
+          const draft = { title: target.title ?? undefined, goal: contract.goal, criteria: amendment.criteria, questions: [] };
+          applied = this.#applyNow(target.id, { type: 'amended' }, () => writeDraft(this.#store, target.id, draft, payload.evidence_kinds, now));
+        } else if (of('cancel') !== undefined) {
+          applied = this.#applyNow(target.id, target.state === 'awaiting_approval' ? { type: 'discarded' } : { type: 'cancel' });
+        } else {
+          return stale();
+        }
+        if (!applied.applied) return stale();
+        let effects = applied.effects;
+        let draft: Task | undefined;
+        if (newDraft !== undefined) {
+          const created = this.#createNow({
+            project_id: row.project_id,
+            kind: 'feature',
+            config_sha: payload.config_sha,
+            ready: true,
+            source: { text: payload.text, interpretation_id: row.id },
+            rows: (task) => {
+              this.#store.insertIntakeMessage({ id: this.#newId(), task_id: task.id, sender: 'owner', text: payload.text, message_id: payload.message_id, at: now });
+              const questions = newDraft.questions.map((q) => (typeof q === 'string' ? { text: q, quick_answers: [] } : { text: q.text, quick_answers: q.quick_answers ?? [] }));
+              writeDraft(this.#store, task.id, { title: newDraft.title, goal: newDraft.goal, criteria: newDraft.criteria, questions }, payload.evidence_kinds, now);
+            },
+          });
+          effects += created.effects;
+          draft = created.task;
+        }
+        this.#store.setInterpretationStatus(id, 'confirmed', now);
+        return { ok: true, effects, ...(draft === undefined ? {} : { draft }) };
+      });
+      if (result.effects > 0) this.#onEffectsCommitted();
+      const { effects: _effects, ...outcome } = result;
+      return outcome;
+    });
   }
 
   /** `Retry release` on the Release-failed notice: `retry_release` back to `merged`, which runs the release again (AD-13). */

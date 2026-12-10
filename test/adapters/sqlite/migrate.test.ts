@@ -89,7 +89,7 @@ describe('sqlite migrations', () => {
       task.run(id, projectId, no, state, at);
       if (hasContract) contract.run(id);
     }
-    expect(migrate(db).applied).toEqual([14]);
+    expect(migrate(db, migrations.slice(0, 14)).applied).toEqual([14]);
     const numbers = Object.fromEntries((db.prepare('SELECT id, task_no FROM tasks').all() as Array<{ id: string; task_no: number | null }>).map((r) => [r.id, r.task_no]));
     expect(numbers).toEqual({
       't-a': 1,
@@ -105,6 +105,25 @@ describe('sqlite migrations', () => {
       's-a': 1,
       's-b': 2,
     });
+    db.close();
+  });
+
+  it('0015 adds interpretations: one row per Stage, kind and status checked (spec 1-14c, AD-23)', () => {
+    const db = freshDb();
+    migrate(db, migrations.slice(0, 14));
+    expect(migrate(db).applied).toEqual([15]);
+    db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p', 'p', '2026-12-01T00:00:00.000Z')").run();
+    db.prepare(
+      "INSERT INTO tasks (id, project_id, kind, state, budget_used, budget_limit, review_round, created_at, updated_at) VALUES ('t', 'p', 'feature', 'cancelled', 0, 5, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')",
+    ).run();
+    db.prepare("INSERT INTO stages (id, task_id, role, attempt, status, created_at) VALUES ('s', 't', 'intake', 1, 'succeeded', 'now')").run();
+    const insert = db.prepare(
+      "INSERT INTO interpretations (id, stage_id, draft_id, project_id, kind, target_task_id, payload, contract_version, status, created_at, updated_at) VALUES (?, 's', 't', 'p', ?, NULL, '{}', NULL, ?, 'now', 'now')",
+    );
+    insert.run('i1', 'confirm', 'pending');
+    expect(() => insert.run('i2', 'question', 'pending')).toThrow(/UNIQUE/);
+    expect(() => insert.run('i3', 'other', 'pending')).toThrow(/CHECK/);
+    expect(() => insert.run('i4', 'confirm', 'done')).toThrow(/CHECK/);
     db.close();
   });
 

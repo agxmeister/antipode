@@ -14,6 +14,8 @@ import {
   STUCK_CARD,
   transition,
   UNCANCELLABLE_STATES,
+  amendRefused,
+  amendRestarts,
   cancelRefused,
   type Applied,
   type TransitionContext,
@@ -146,7 +148,9 @@ for (const state of TASK_STATES) {
   // No cancel once Integration starts (AD-3, correct-course 2026-12-06).
   if (state !== 'released' && state !== 'cancelled' && !UNCANCELLABLE_STATES.includes(state)) row.cancel = 'cancelled';
   if (ACTIVE_STATES.includes(state)) {
-    row.amended = 'implementing';
+    // An amendment restarts from implementing; a Task that has not started keeps its state with the new version,
+    // and Integration refuses it (AD-3, Owner decisions 2026-12-09).
+    if (state !== 'integrating') row.amended = state === 'queued' || state === 'waiting_on_dependencies' ? state : 'implementing';
     if (state !== 'paused') row.pause = 'paused';
   }
   if (STAGE_ROLES[state] !== undefined) {
@@ -509,6 +513,48 @@ describe('the Stuck card (CAP-13)', () => {
     expect(outcome.stageUpdate).toEqual({ status: 'succeeded', reason: null });
     expect(outcome.patch.budget_used).toBeUndefined();
     expect(outcome.effects).toEqual([{ kind: 'start_stage', stage_id: 'new-1', task_id: 'task-1', role: 'triage', attempt: 1 }]);
+  });
+});
+
+describe('amended (AD-3, spec 1-14c)', () => {
+  it('from implementing cancels the Stage, commits the new contract and starts a fresh Implementer with budget 0', () => {
+    const outcome = applied(transition(task('implementing'), stage('implementing'), sample('amended'), ctx()));
+    expect(outcome.next).toBe('implementing');
+    expect(outcome.patch.budget_used).toBe(0);
+    expect(outcome.stageUpdate).toEqual({ status: 'cancelled', reason: 'amended' });
+    expect(outcome.effects.map((e) => e.kind)).toEqual(['cancel_stage', 'commit_contract', 'start_stage']);
+  });
+
+  it('from in_review, or paused from it, closes the Review card with Amended; from elsewhere it does not', () => {
+    const amendedCard = { kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'amended', round: 2 } };
+    const review = applied(transition(task('in_review', { current_stage_id: null, review_round: 2 }), undefined, sample('amended'), ctx()));
+    expect(review.effects).toEqual([{ kind: 'commit_contract', task_id: 'task-1' }, expect.objectContaining({ kind: 'start_stage' }), amendedCard]);
+    const paused = applied(transition(task('paused', { current_stage_id: null, resume_state: 'in_review', review_round: 2 }), undefined, sample('amended'), ctx()));
+    expect(paused.next).toBe('implementing');
+    expect(paused.effects).toContainEqual(amendedCard);
+    const validating = applied(transition(task('validating'), stage('validating'), sample('amended'), ctx()));
+    expect(validating.effects.filter((e) => e.kind === 'notify')).toEqual([]);
+  });
+
+  it('a Task that has not started keeps its state, paused or not, with no effect (Owner decision 2026-12-09)', () => {
+    for (const fixture of [task('queued', { current_stage_id: null }), task('waiting_on_dependencies', { current_stage_id: null }), task('paused', { current_stage_id: null, resume_state: 'queued' })]) {
+      const outcome = applied(transition(fixture, undefined, sample('amended'), ctx()));
+      expect(outcome).toEqual({ next: fixture.state, patch: {}, effects: [], derived: [] });
+      expect(amendRestarts(fixture)).toBe(false);
+    }
+    expect(amendRestarts(task('stuck'))).toBe(true);
+    expect(amendRestarts(task('paused', { resume_state: 'in_review' }))).toBe(true);
+  });
+
+  it('is refused from Integration on, paused from integrating, and outside ACTIVE (Owner decision 2026-12-09)', () => {
+    for (const state of ['integrating', 'accept_pending', 'merged', 'release_failed', 'draft', 'awaiting_approval', 'discard_pending', 'released', 'cancelled'] as const) {
+      expect(amendRefused(task(state))).toBe(true);
+      expect(transition(task(state), stage(state), sample('amended'), ctx())).toEqual({ ignored: 'invalid' });
+    }
+    const pausedIntegrating = task('paused', { current_stage_id: null, resume_state: 'integrating' });
+    expect(amendRefused(pausedIntegrating)).toBe(true);
+    expect(transition(pausedIntegrating, undefined, sample('amended'), ctx())).toEqual({ ignored: 'invalid' });
+    expect(amendRefused(task('paused', { resume_state: 'in_review' }))).toBe(false);
   });
 });
 

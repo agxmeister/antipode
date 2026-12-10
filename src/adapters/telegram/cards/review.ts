@@ -30,6 +30,8 @@ export const PROJECT_ACTIVE_LINE = '✅ Project active';
 export const PAUSED_LINE = '⏸ Paused by you';
 /** The state line of a Review whose Task was cancelled (EXPERIENCE State Patterns `Cancelled`). */
 export const CANCELLED_LINE = 'Cancelled · branch kept';
+/** The state line when a confirmed amendment restarts the Task from implementing (spec 1-14c; as on the Stuck card). */
+export const AMENDED_LINE = '⏳ Amended · resuming';
 /** The line under the title of a Review that follows Integration rework (EXPERIENCE State Patterns, FR-29). */
 export const REREVIEW_LINE = 'Re-review: rebase needed changes after your Accept.';
 /** Prose lines beyond the labels (DESIGN `review-card.maxProseLines`, FR-26). */
@@ -165,7 +167,7 @@ function releaseLine(mode: 'released' | 'merged' | 'release_failed' | 'left', la
  * the state line with no keyboard; `changes` removes the keyboard and sends the Correction prompt;
  * `released` (`📦 Released <label>`), `merged` (no release step), `release_failed` and `left` (`Leave it`)
  * replace the Accepted state line with the Release outcome; `paused` (`⏸ Paused by you`) and `cancelled`
- * (`Cancelled · branch kept`) append their state line with no keyboard. Nothing is rendered when the round's
+ * (`Cancelled · branch kept`) and `amended` (`⏳ Amended · resuming`) append their state line with no keyboard. Nothing is rendered when the round's
  * card was never sent.
  */
 export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[] {
@@ -192,6 +194,8 @@ export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[
     html = `${text}\n\n${PAUSED_LINE}`;
   } else if (mode === 'cancelled') {
     html = `${text}\n\n${CANCELLED_LINE}`;
+  } else if (mode === 'amended') {
+    html = `${text}\n\n${AMENDED_LINE}`;
   } else if (mode !== 'changes') {
     throw new Error(`notice ${REVIEW_CARD} has no known payload.mode`);
   }

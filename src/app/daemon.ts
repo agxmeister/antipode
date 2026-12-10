@@ -30,6 +30,7 @@ import { readInstanceSecrets } from './secrets.ts';
 import { SOCKET_FILE, startStepSocket, type StepSocket } from './step-socket.ts';
 import { Evidence, EVIDENCE_PRODUCER_ROLE } from './evidence.ts';
 import { Intake } from './intake.ts';
+import { Interpretations } from './interpretation.ts';
 import { INTAKE_ROLE, Stages } from './stages.ts';
 import { recoverSteps, Steps } from './steps.ts';
 import { reviewCallbacks } from './review.ts';
@@ -229,6 +230,9 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       // Untargeted Owner text, replies to a Draft card and Correction replies go to Intake; its buttons are Coordinator commands (AD-9).
       telegram.onText((input) => draftIntake.onText(input));
       for (const [command, definition] of draftIntake.callbacks()) telegram.registerCallback(command, definition);
+      // The Interpretation card and Intake's question: Coordinator commands bound to their row; a Confirm or Edit runs no Intake (AD-9).
+      const interpretations = new Interpretations({ store, coordinator, clock, log: logger, reply: (chatId, render) => telegram.replyControl(chatId, render) });
+      for (const [command, definition] of interpretations.callbacks()) telegram.registerCallback(command, definition);
       for (const [command, definition] of stuckCallbacks(coordinator, store)) telegram.registerCallback(command, definition);
       for (const [command, definition] of reviewCallbacks(coordinator)) telegram.registerCallback(command, definition);
       for (const [command, definition] of releaseCallbacks(coordinator)) telegram.registerCallback(command, definition);

@@ -1,5 +1,6 @@
 import type { ContractRow, ContractSourceRow, CriterionRow, DraftQuestionRow, IntakeMessageRow } from '../domain/contract.ts';
 import type { EffectRow, EffectStatus } from '../domain/effects.ts';
+import type { InterpretationRow, InterpretationStatus } from '../domain/interpretation.ts';
 import type { StageEventRow } from '../domain/events.ts';
 import type { ParkedFinding } from '../domain/loop.ts';
 import type { Stage, StagePatch, StageStatus } from '../domain/stage.ts';
@@ -71,6 +72,13 @@ export interface Store {
   insertIntakeMessage(row: IntakeMessageRow): void;
   /** Every Intake message of the Task, oldest first. */
   intakeMessagesOf(taskId: string): IntakeMessageRow[];
+
+  /** Inserts a pending Interpretation (spec 1-14c); one per Intake Stage. */
+  insertInterpretation(row: InterpretationRow): void;
+  getInterpretation(id: string): InterpretationRow | undefined;
+  /** The Interpretation an Intake Stage made, if any. */
+  interpretationOfStage(stageId: string): InterpretationRow | undefined;
+  setInterpretationStatus(id: string, status: InterpretationStatus, updatedAt: string): void;
 
   /** Records that `taskId` waits for `dependsOnTaskId` to merge (CAP-15); repeating a pair is a no-op. */
   insertDependency(taskId: string, dependsOnTaskId: string): void;

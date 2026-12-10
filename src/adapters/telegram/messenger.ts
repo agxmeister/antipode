@@ -14,6 +14,7 @@ import { escapeHtml, NO_KEYBOARD, textMessage, type CardEnv } from './cards/card
 import { defaultNotices, type NoticeRenderer } from './cards/index.ts';
 import { registrationFailedCard, registrationReplyCard } from './cards/registration.ts';
 import { INTAKE_REPLY, renderIntakeReply } from './cards/intake-reply.ts';
+import { INTAKE_QUESTION, INTERPRETATION_CARD, renderIntakeQuestion, renderInterpretationCard } from './cards/interpretation-card.ts';
 import { renderReview, renderReviewCard, REVIEW, REVIEW_CARD } from './cards/review.ts';
 import { renderStuckCard, STUCK_CARD } from './cards/stuck-card.ts';
 import { RELEASED, RELEASE_FAILED, renderReleased, renderReleaseFailed } from './cards/release.ts';
@@ -145,6 +146,8 @@ export class TelegramMessenger implements Messenger {
     this.registerNotice(REVIEW, renderReview);
     this.registerNotice(REVIEW_CARD, renderReviewCard);
     this.registerNotice(INTAKE_REPLY, renderIntakeReply);
+    this.registerNotice(INTERPRETATION_CARD, renderInterpretationCard);
+    this.registerNotice(INTAKE_QUESTION, renderIntakeQuestion);
     this.registerNotice(RELEASED, renderReleased);
     this.registerNotice(RELEASE_FAILED, renderReleaseFailed);
     this.registerNotice(ONBOARDING_BLOCKED, renderOnboardingBlocked);

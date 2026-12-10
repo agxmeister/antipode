@@ -10,6 +10,7 @@ import {
   type IntakeMessageRow,
 } from '../../core/domain/contract.ts';
 import { evidenceKindSchema } from '../../core/domain/recipe.ts';
+import { interpretationRowSchema, type InterpretationRow, type InterpretationStatus } from '../../core/domain/interpretation.ts';
 import { effectSchema, effectStatusSchema, type EffectRow, type EffectStatus } from '../../core/domain/effects.ts';
 import { stageEventRowSchema, type StageEventRow } from '../../core/domain/events.ts';
 import { PARKED_STATUSES, type ParkedFinding } from '../../core/domain/loop.ts';
@@ -114,6 +115,11 @@ function toProject(row: unknown): Project {
 function toOutboxRow(row: unknown): OutboxRow {
   const raw = row as Record<string, unknown>;
   return outboxRowSchema.parse({ ...raw, payload: JSON.parse(String(raw['payload'])) });
+}
+
+function toInterpretationRow(row: unknown): InterpretationRow {
+  const raw = row as Record<string, unknown>;
+  return interpretationRowSchema.parse({ ...raw, payload: JSON.parse(String(raw['payload'])) });
 }
 
 function toCallbackRow(row: unknown): CallbackRow {
@@ -233,6 +239,10 @@ export class SqliteStore implements Store {
     contractSourceOfTask: Statement;
     insertIntakeMessage: Statement;
     intakeMessagesOf: Statement;
+    insertInterpretation: Statement;
+    getInterpretation: Statement;
+    interpretationOfStage: Statement;
+    setInterpretationStatus: Statement;
     latestNotify: Statement;
     latestNotifyAnyKey: Statement;
     insertStage: Statement;
@@ -328,6 +338,12 @@ export class SqliteStore implements Store {
       contractSourceOfTask: db.prepare('SELECT * FROM contract_sources WHERE task_id = ? ORDER BY created_at LIMIT 1'),
       insertIntakeMessage: db.prepare(insertSql('intake_messages', ['id', 'task_id', 'sender', 'text', 'message_id', 'at'])),
       intakeMessagesOf: db.prepare('SELECT * FROM intake_messages WHERE task_id = ? ORDER BY at, id'),
+      insertInterpretation: db.prepare(
+        insertSql('interpretations', ['id', 'stage_id', 'draft_id', 'project_id', 'kind', 'target_task_id', 'payload', 'contract_version', 'status', 'created_at', 'updated_at']),
+      ),
+      getInterpretation: db.prepare('SELECT * FROM interpretations WHERE id = ?'),
+      interpretationOfStage: db.prepare('SELECT * FROM interpretations WHERE stage_id = ?'),
+      setInterpretationStatus: db.prepare('UPDATE interpretations SET status = @status, updated_at = @updated_at WHERE id = @id'),
       latestNotify: db.prepare(
         `SELECT * FROM effects WHERE task_id = ? AND kind = 'notify'
          AND json_extract(payload, '$.notice_kind') = ? AND json_extract(payload, '$.payload.key') = ?
@@ -588,6 +604,27 @@ export class SqliteStore implements Store {
 
   intakeMessagesOf(taskId: string): IntakeMessageRow[] {
     return this.#stmt.intakeMessagesOf.all(taskId).map((row) => intakeMessageRowSchema.parse(row));
+  }
+
+  insertInterpretation(row: InterpretationRow): void {
+    const parsed = interpretationRowSchema.parse(row);
+    this.#stmt.insertInterpretation.run({ ...parsed, payload: JSON.stringify(parsed.payload) });
+  }
+
+  getInterpretation(id: string): InterpretationRow | undefined {
+    const row = this.#stmt.getInterpretation.get(id);
+    return row === undefined ? undefined : toInterpretationRow(row);
+  }
+
+  interpretationOfStage(stageId: string): InterpretationRow | undefined {
+    const row = this.#stmt.interpretationOfStage.get(stageId);
+    return row === undefined ? undefined : toInterpretationRow(row);
+  }
+
+  setInterpretationStatus(id: string, status: InterpretationStatus, updatedAt: string): void {
+    if (this.#stmt.setInterpretationStatus.run({ id, status, updated_at: updatedAt }).changes !== 1) {
+      throw new Error(`interpretation ${id} does not exist`);
+    }
   }
 
   insertStage(stage: Stage): void {

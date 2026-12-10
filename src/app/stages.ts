@@ -11,7 +11,7 @@ import type { Event } from '../core/domain/events.ts';
 import { roleLimits, type RoleLimits } from '../core/domain/role.ts';
 import { oneLineDetail, type Stage, type StageUsage } from '../core/domain/stage.ts';
 import { OUTPUT_SCHEMAS, type OutputSchemaName, type TriageOutput, type ValidatorOutput, type ImplementerOutput } from '../core/domain/stage-output/index.ts';
-import type { Project, Task, TaskState } from '../core/domain/task.ts';
+import { TASK_STATES, TERMINAL_STATES, type Project, type Task, type TaskState } from '../core/domain/task.ts';
 import type { AgentAuth, AgentRunner, AgentRunSpec } from '../core/ports/agent-runner.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
@@ -21,7 +21,9 @@ import type { EvidenceStore } from '../core/ports/evidence-store.ts';
 import { currentRows, evidenceTaskDir, type EvidenceRow } from '../core/domain/evidence.ts';
 import { systemClock } from './clock.ts';
 import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evidence.ts';
-import { correctionTarget } from './intake.ts';
+import { messageSource } from './intake.ts';
+import { shownCandidates } from '../adapters/telegram/cards/controls.ts';
+import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
 import { validateRecipeText } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
 
@@ -421,7 +423,8 @@ export class Stages {
   /**
    * What the Intake brief is rendered from, all rows (AD-4, AD-21): the source, the current contract,
    * the questions, the last `intake.context_messages` Owner and bot messages, and the Evidence kinds of
-   * the Recipe at `config_sha` (CAP-4).
+   * the Recipe at `config_sha` (CAP-4). For a scratch draft also the Task its message is about, with its state
+   * and how it was chosen, or else the open Tasks of the Project; and on a rerun the question and its answer.
    */
   async #intakeBrief(project: Project, task: Task): Promise<IntakeBrief> {
     const { store } = this.#options;
@@ -429,17 +432,34 @@ export class Stages {
     const messages = store.intakeMessagesOf(task.id);
     const [source, ...rest] = messages;
     const limit = this.#options.config().intake?.context_messages ?? DEFAULT_CONTEXT_MESSAGES;
-    const targetId = correctionTarget(store, task.id);
-    const target = targetId === undefined ? undefined : store.getTask(targetId);
+    const contract = store.latestContract(task.id);
+    const from = messageSource(store, task.id);
+    const target = from.target === undefined ? undefined : store.getTask(from.target);
+    const numbered = target !== undefined && target.task_no !== null;
+    const open =
+      contract !== undefined || numbered
+        ? []
+        : shownCandidates(store.tasksInStates(TASK_STATES.filter((state) => !TERMINAL_STATES.includes(state))).filter((t) => t.project_id === project.id && t.id !== task.id));
     return {
-      ...(target === undefined || target.task_no === null
+      ...(!numbered
         ? {}
-        : { target: { taskNo: target.task_no, title: target.title ?? null, criteria: activeCriteria(sortedCriteria(store.criteriaOf(target.id))) } }),
+        : {
+            target: {
+              taskNo: target.task_no!,
+              title: target.title ?? null,
+              state: target.state,
+              resumeState: target.resume_state,
+              origin: from.origin ?? null,
+              criteria: activeCriteria(sortedCriteria(store.criteriaOf(target.id))),
+            },
+          }),
+      ...(open.length === 0 ? {} : { openTasks: open.map((t) => ({ taskNo: t.task_no!, title: t.title ?? null, state: t.state })) }),
+      ...(from.answer === undefined ? {} : { answer: from.answer }),
       draftId: task.id,
       title: task.title ?? null,
       evidenceKinds,
       source,
-      contract: store.latestContract(task.id),
+      contract,
       criteria: sortedCriteria(store.criteriaOf(task.id)),
       questions: store.questionsOf(task.id),
       messages: limit === 0 ? [] : rest.slice(-limit),
@@ -570,8 +590,22 @@ export interface IntakeBrief {
   questions: readonly DraftQuestionRow[];
   /** The latest Owner and bot messages after the source, oldest first. */
   messages: readonly IntakeMessageRow[];
-  /** The Task the source corrects: the Owner replied to its Correction prompt (CAP-28). */
-  target?: { taskNo: number; title: string | null; criteria: readonly CriterionRow[] };
+  /** The Task the source is about (spec 1-14c): its state, how it was chosen (`TARGET_ORIGIN`), its active criteria. */
+  target?: { taskNo: number; title: string | null; state: TaskState; resumeState?: TaskState | null; origin: string | null; criteria: readonly CriterionRow[] };
+  /** With no target: the open numbered Tasks of the Project, newest first, at most 8 (spec 1-14c). */
+  openTasks?: ReadonlyArray<{ taskNo: number; title: string | null; state: TaskState }>;
+  /** On a rerun: the clarifying question Intake asked and the Owner's answer. */
+  answer?: { question: string; answer: string };
+}
+
+/** How the brief says the target was chosen, by `TARGET_ORIGIN`. */
+function targetOrigin(origin: string | null, taskNo: number): string {
+  if (origin === 'reply:correction_prompt') return `The Owner sent the source as a reply to "What should change on #${taskNo}?" after reviewing it.`;
+  if (origin === 'reply:review_card' || origin === 'reply:review') return `The Owner sent the source as a reply to #${taskNo}'s Review.`;
+  if (origin === 'reply:stuck_card') return `The Owner sent the source as a reply to #${taskNo}'s Stuck card ("Or reply to amend or drop a criterion.").`;
+  if (origin === 'number') return `The source names #${taskNo}.`;
+  if (origin === 'answer') return `The Owner picked #${taskNo} in answer to your question.`;
+  return `The Owner sent the source as a reply to a message about #${taskNo}.`;
 }
 
 const SENDER_LABEL = { owner: 'Owner', bot: 'Antipode', inbox: 'Inbox file' } as const;
@@ -591,13 +625,17 @@ export function renderIntakeBrief(brief: IntakeBrief): string {
   }
   const target = brief.target;
   if (target !== undefined) {
-    lines.push(
-      `### Target Task #${target.taskNo}`,
-      '',
-      `The Owner sent the source as a reply to "What should change on #${target.taskNo}?" after reviewing it: it is a Correction of #${target.taskNo}.`,
-    );
+    lines.push(`### Target Task #${target.taskNo}`, '', targetOrigin(target.origin, target.taskNo));
     if (target.title !== null) lines.push(`Title: ${target.title}`);
+    const paused = target.state === 'paused' && target.resumeState != null ? ` (paused while ${target.resumeState})` : '';
+    lines.push(`State: ${target.state}${paused}, ${STATE_WORDS[target.state]}`);
     lines.push('', ...criteriaLines(target.criteria), '');
+  }
+  if (brief.openTasks !== undefined && brief.openTasks.length > 0) {
+    lines.push('### Open Tasks', '', ...brief.openTasks.map((t) => `- #${t.taskNo}${t.title === null ? '' : ` ${t.title}`} · ${t.state}`), '');
+  }
+  if (brief.answer !== undefined) {
+    lines.push('### Your question', '', `You asked: ${brief.answer.question}`, `The Owner answered: ${brief.answer.answer}`, 'Act on the answer; do not ask again.', '');
   }
   if (brief.contract !== undefined) {
     lines.push(`### Current draft (version ${brief.contract.version})`, '');
@@ -621,17 +659,30 @@ export function renderIntakeBrief(brief: IntakeBrief): string {
     lines.push('### Recent messages', '', ...brief.messages.map((message) => `- ${SENDER_LABEL[message.sender]}: ${message.text}`), '');
   }
   lines.push('### What to return', '');
+  const amend = (task: string) =>
+    `- A change to the criteria (add, drop or rewrite one): one \`amendment\` with \`task\` ${task}, \`criteria\` the whole revised set (give \`ac\` for every criterion you keep; \`required_evidence\` only from the kinds above) and \`changes\`, one short line for the Owner such as "Drop AC2".`;
+  const stop = (task: string) => `- Stopping the Task: one \`cancel\` with \`task\` ${task}.`;
+  const split = '- With an `amendment` or a `cancel`, work the Owner wants as a separate Task: one `new_draft` alongside it.';
   if (target !== undefined) {
-    lines.push(
-      `- A change that keeps these criteria: one \`correction\` with \`task\` ${target.taskNo} and \`note\`, the change in one or two sentences for the Implementer.`,
-      `- A change to the criteria (add, drop or rewrite one): one \`amendment\` with \`task\` ${target.taskNo} and the \`changes\`.`,
-    );
+    if (target.state === 'in_review') {
+      lines.push(`- A change that keeps these criteria: one \`correction\` with \`task\` ${target.taskNo} and \`note\`, the change in one or two sentences for the Implementer.`);
+    }
+    lines.push(amend(String(target.taskNo)), stop(String(target.taskNo)), split);
+    if (brief.answer === undefined) {
+      lines.push('- When you cannot tell which criteria the Owner means: a `question` with one quick answer per candidate (`AC1`, `AC2`), and one `not_actionable` instruction.');
+    }
   } else {
     lines.push(
       brief.contract === undefined
         ? '- A request for work: one `new_draft` with a short title, the goal, numbered criteria and at most two questions (quick answers when the answer is closed).'
         : `- A revision of this draft: one \`new_draft\` with the whole revised contract; give \`ac\` for every criterion you keep. Answers to the questions go in a \`draft_reply\` with \`draft_id\` \`${brief.draftId}\`.`,
     );
+    if (brief.openTasks !== undefined && brief.openTasks.length > 0) {
+      lines.push(amend('the number of the Open Task it is about'), stop('that number'), split);
+      if (brief.answer === undefined) {
+        lines.push('- When the source is about one of the Open Tasks but you cannot tell which: a `question` with one quick answer per candidate, written `#n title`, and one `not_actionable` instruction.');
+      }
+    }
   }
   lines.push('- Nothing to do: one `not_actionable` with the reason.', '');
   return lines.join('\n');

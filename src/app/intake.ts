@@ -1,10 +1,12 @@
 import { parse as parseYaml } from 'yaml';
-import { CORRECTION_PROMPT } from '../adapters/telegram/cards/correction-prompt.ts';
 import { ANSWER, APPROVE, DISCARD, DRAFT_CARD, DROP, UNDO, USE_PROPOSAL } from '../adapters/telegram/cards/draft-card.ts';
 import { INTAKE_REPLY } from '../adapters/telegram/cards/intake-reply.ts';
+import { INTAKE_QUESTION, INTERPRETATION_CARD, MAX_QUICK_ANSWERS } from '../adapters/telegram/cards/interpretation-card.ts';
 import { stateToast, type CallbackCommand, type InboundMessage } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { MAX_OPEN_QUESTIONS, recordAnswers, writeDraft, type DraftInput } from '../core/coordinator/drafts.ts';
+import { amendRefused, amendRestarts, cancelRefused } from '../core/coordinator/transitions.ts';
+import type { InterpretationRow } from '../core/domain/interpretation.ts';
 import {
   activeCriteria,
   contractCommitMessage,
@@ -24,7 +26,8 @@ import { ulid } from '../core/domain/ids.ts';
 import { EVIDENCE_KINDS, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
 import { ownerInstructionSchema, type DraftQuestion, type Instruction } from '../core/domain/stage-output/index.ts';
 import type { Stage, StageUsage } from '../core/domain/stage.ts';
-import { TERMINAL_STATES, type Project, type Task } from '../core/domain/task.ts';
+import { TERMINAL_STATES, type Project, type Task, type TaskState } from '../core/domain/task.ts';
+import type { TelegramMessageRow } from '../core/domain/telegram.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
@@ -47,7 +50,17 @@ export interface IntakeOptions {
   store: Store;
   coordinator: Pick<
     Coordinator,
-    'applyEvent' | 'createTask' | 'approveDraft' | 'answerQuestion' | 'useProposal' | 'dropCriterion' | 'requestInboxScan' | 'refreshCard' | 'correct' | 'notifyOnce'
+    | 'applyEvent'
+    | 'createTask'
+    | 'approveDraft'
+    | 'answerQuestion'
+    | 'useProposal'
+    | 'dropCriterion'
+    | 'requestInboxScan'
+    | 'refreshCard'
+    | 'correct'
+    | 'notifyOnce'
+    | 'recordInterpretation'
   >;
   repo: Pick<Repo, 'fetch' | 'mainSha' | 'syncMain' | 'readFile' | 'listTree' | 'addTaskWorktree' | 'commitInWorktree'>;
   clock: Clock;
@@ -60,24 +73,80 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The key of a scratch draft's source naming the Task a Correction reply is about (spec 1-11). */
+/** The key of a scratch draft's source naming the Task its Owner message is about (spec 1-14c). */
+export const MESSAGE_TARGET = 'target';
+/**
+ * How that Task was chosen: `reply:<kind>` (a reply to a bot message of that kind about it), `number` (one `#n`
+ * in the text) or `answer` (the Owner picked it in answer to Intake's question).
+ */
+export const TARGET_ORIGIN = 'target_origin';
+/** The key of a rerun's source holding the clarifying question and the Owner's answer: `{question, answer}`. */
+export const ANSWER_KEY = 'answer';
+/** The key a Correction reply's target was stored under before spec 1-14c (spec 1-11); still read. */
 export const CORRECTION_TARGET = 'correction_of';
+
+/** The states of a draft: a reply to its Draft card revises it (CAP-7) instead of targeting it. */
+const DRAFT_STATES: readonly TaskState[] = ['draft', 'awaiting_approval', 'discard_pending'];
 
 /** The reply when a Correction went back to its Task (EXPERIENCE Flow 3). */
 export function sentBack(taskNo: number): string {
   return `Sent back to #${taskNo}.`;
 }
 
-/**
- * The Task a scratch draft's Owner message is a Correction of: the target its creation recorded when the
- * message replied to a Correction prompt. Undefined for any other draft.
- */
-export function correctionTarget(store: Pick<Store, 'stageEventsOfTask'>, taskId: string): string | undefined {
+/** What a scratch draft's creation recorded about its Owner message (spec 1-14c). */
+export interface MessageSource {
+  /** The Task the message is about. */
+  target?: string;
+  /** How the target was chosen (`TARGET_ORIGIN`). */
+  origin?: string;
+  /** On a rerun after a clarifying question: the question and the Owner's answer. */
+  answer?: { question: string; answer: string };
+}
+
+/** The source a scratch draft's `new_draft` event recorded: its target, how it was chosen, and an answer on a rerun. */
+export function messageSource(store: Pick<Store, 'stageEventsOfTask'>, taskId: string): MessageSource {
   const created = store.stageEventsOfTask(taskId).find((row) => row.event_type === 'new_draft');
-  if (created === undefined) return undefined;
-  const source = (JSON.parse(created.payload) as { source?: Record<string, unknown> }).source;
-  const target = source?.[CORRECTION_TARGET];
-  return typeof target === 'string' ? target : undefined;
+  if (created === undefined) return {};
+  const source = (JSON.parse(created.payload) as { source?: Record<string, unknown> }).source ?? {};
+  const target = source[MESSAGE_TARGET] ?? source[CORRECTION_TARGET];
+  const origin = source[TARGET_ORIGIN] ?? (typeof source[CORRECTION_TARGET] === 'string' ? 'reply:correction_prompt' : undefined);
+  const answer = source[ANSWER_KEY] as { question?: unknown; answer?: unknown } | undefined;
+  return {
+    ...(typeof target === 'string' ? { target } : {}),
+    ...(typeof origin === 'string' ? { origin } : {}),
+    ...(typeof answer?.question === 'string' && typeof answer.answer === 'string' ? { answer: { question: answer.question, answer: answer.answer } } : {}),
+  };
+}
+
+/** The Task a scratch draft's Owner message is about, as its creation recorded it (spec 1-11, 1-14c). Undefined for any other draft. */
+export function correctionTarget(store: Pick<Store, 'stageEventsOfTask'>, taskId: string): string | undefined {
+  return messageSource(store, taskId).target;
+}
+
+/** A numbered, non-terminal Task of `project` (spec 1-14c targeting). */
+export function isOpenTask(task: Task | undefined, project: Pick<Project, 'id'>): task is Task {
+  return task !== undefined && task.project_id === project.id && task.task_no !== null && !TERMINAL_STATES.includes(task.state);
+}
+
+/**
+ * The Task an Owner message is about (spec 1-14c): a reply to any bot message about an open Task of this Project
+ * (a Draft card reply that reached here is not a revision only once its Task left the draft states), else exactly
+ * one `#n` in the text naming one, else none.
+ */
+export function messageTarget(
+  store: Pick<Store, 'getTask' | 'taskByNo'>,
+  project: Pick<Project, 'id'>,
+  reply: TelegramMessageRow | undefined,
+  text: string,
+): { task: Task; origin: string } | undefined {
+  if (reply?.task_id != null) {
+    const task = store.getTask(reply.task_id);
+    if (isOpenTask(task, project) && !(reply.kind === DRAFT_CARD && DRAFT_STATES.includes(task.state))) return { task, origin: `reply:${reply.kind}` };
+  }
+  const numbers = new Set([...text.matchAll(/(?<![\w#])#(\d+)\b/g)].map((match) => Number(match[1])));
+  if (numbers.size !== 1) return undefined;
+  const task = store.taskByNo(project.id, [...numbers][0]!);
+  return isOpenTask(task, project) ? { task, origin: 'number' } : undefined;
 }
 
 function question(value: DraftQuestion): { text: string; quick_answers: string[] } {
@@ -139,8 +208,8 @@ export class Intake {
    * Owner text that is not a command (CAP-7): a reply to a Draft card revises that draft, anything else
    * is a `new_draft` with its own scratch draft and Intake Stage. A reply while the discard is pending
    * undoes it first; a reply while Intake is revising the draft is recorded, and that run's `draft_ready`
-   * carries it so Intake reruns with it. A reply to a Correction prompt starts Intake like any other text,
-   * its source naming the Task it corrects (CAP-28).
+   * carries it so Intake reruns with it. Any other text starts Intake on a scratch draft whose source names
+   * the Task it is about (`messageTarget`), when there is one (CAP-10, CAP-28).
    */
   async onText(input: InboundMessage): Promise<void> {
     const { project } = input;
@@ -166,15 +235,14 @@ export class Intake {
         }
       }
     }
-    let target: string | undefined;
-    if (reply?.kind === CORRECTION_PROMPT && reply.task_id !== null && this.#store.getTask(reply.task_id)?.project_id === project.id) target = reply.task_id;
+    const target = messageTarget(this.#store, project, reply, text);
     const configSha = await this.#mainSha(project);
     await this.#coordinator.createTask({
       project_id: project.id,
       kind: 'feature',
       config_sha: configSha,
       intake: true,
-      source: { text, ...(target === undefined ? {} : { [CORRECTION_TARGET]: target }) },
+      source: { text, ...(target === undefined ? {} : { [MESSAGE_TARGET]: target.task.id, [TARGET_ORIGIN]: target.origin }) },
       rows: (task) => this.#store.insertIntakeMessage(this.#message(task.id, 'owner', text, input.messageId)),
     });
   }
@@ -182,9 +250,10 @@ export class Intake {
   /**
    * The Intake output hook (AD-9): `new_draft` writes the next contract version and its questions,
    * `draft_reply` naming this draft records answers, both ending in `draft_ready`; `not_actionable`
-   * cancels a scratch draft silently (a revised draft goes back to its card). A `correction` alone on a
-   * scratch draft applies to its Task (`#correct`). Any other instruction, or a `draft_reply` naming
-   * another draft, is unhandled until targeting exists (1-14).
+   * cancels a scratch draft silently (a revised draft goes back to its card). On a scratch draft from an Owner
+   * message: a `question` with quick answers on the first run goes out alone (`#ask`); a `correction` alone
+   * applies to its Task (`#correct`); an `amendment` or `cancel`, with any `new_draft`, waits on an Interpretation
+   * card (`#interpret`). Any other mix, or a `draft_reply` naming another draft, is unhandled.
    */
   readonly outputHook: OutputHook = async ({ task, stage, output, usage }): Promise<Event | HookResult | undefined> => {
     const parsed = ownerInstructionSchema.safeParse(output);
@@ -194,14 +263,29 @@ export class Intake {
     let draftReply: Extract<(typeof instructions)[number], { kind: 'draft_reply' }> | undefined;
     let notActionable = false;
     let correction: Extract<Instruction, { kind: 'correction' }> | undefined;
+    let amendment: Extract<Instruction, { kind: 'amendment' }> | undefined;
+    let cancel: Extract<Instruction, { kind: 'cancel' }> | undefined;
     for (const instruction of instructions) {
       if (instruction.kind === 'new_draft') newDraft = instruction;
       else if (instruction.kind === 'draft_reply') draftReply = instruction;
       else if (instruction.kind === 'not_actionable') notActionable = true;
       else if (instruction.kind === 'correction') correction = instruction;
-      else return undefined;
+      else if (instruction.kind === 'amendment') amendment = instruction;
+      else cancel = instruction;
     }
     const hasContract = this.#store.latestContract(task.id) !== undefined;
+    const source = hasContract ? {} : messageSource(this.#store, task.id);
+    const message = hasContract ? undefined : this.#ownerMessage(task.id);
+    // A clarifying question on a first message: nothing else from this output acts. A rerun never asks again.
+    const asked = parsed.data.question;
+    if (message !== undefined && source.answer === undefined && asked !== undefined && (asked.quick_answers ?? []).length > 0) {
+      return this.#ask(task, stage, usage, message, source, { text: asked.text, quick_answers: asked.quick_answers ?? [] });
+    }
+    if (amendment !== undefined || cancel !== undefined) {
+      if (hasContract || message === undefined || draftReply !== undefined || notActionable || correction !== undefined) return undefined;
+      if (amendment !== undefined && cancel !== undefined) return undefined;
+      return this.#interpret(task, stage, usage, message, instructions, amendment, cancel);
+    }
     if (correction !== undefined) {
       if (instructions.length > 1 || hasContract) return undefined;
       return this.#correct(task, stage, usage, correction);
@@ -224,7 +308,7 @@ export class Intake {
     let draft: DraftInput | undefined;
     if (newDraft !== undefined) {
       const questions = newDraft.questions.map(question);
-      if (parsed.data.question !== undefined) questions.push(question(parsed.data.question));
+      if (parsed.data.question !== undefined && source.answer === undefined) questions.push(question(parsed.data.question));
       draft = { title: newDraft.title, goal: newDraft.goal, criteria: newDraft.criteria, questions: questions.slice(0, MAX_OPEN_QUESTIONS) };
     }
     const answers = draftReply?.answers ?? [];
@@ -254,6 +338,106 @@ export class Intake {
     this.#log.info({ event: 'correction_read', task_id: target.id, draft_id: task.id, stage_id: stage.id, applied: result.applied }, 'correction_read');
     // Keyed by the Stage: a replayed hook never answers twice.
     await this.#coordinator.notifyOnce(task.id, INTAKE_REPLY, stage.id, { text, target_task_id: target.id });
+    return { type: 'cancel', stage_id: stage.id, usage };
+  }
+
+  /** The Owner message a scratch draft came from: its first Intake message, when the Owner sent it (not an inbox file). */
+  #ownerMessage(taskId: string): IntakeMessageRow | undefined {
+    const first = this.#store.intakeMessagesOf(taskId)[0];
+    return first?.sender === 'owner' ? first : undefined;
+  }
+
+  /**
+   * A clarifying question (spec 1-14c, EXPERIENCE `Ambiguous Owner Message`): a pending `question` row bound to the
+   * target, if any, and its silent question card keyed by the Stage; then the scratch draft is cancelled silently.
+   * The answer starts a fresh Intake run on the original message (`Interpretations`).
+   */
+  async #ask(
+    task: Task,
+    stage: Stage,
+    usage: StageUsage | null,
+    message: IntakeMessageRow,
+    source: MessageSource,
+    asked: { text: string; quick_answers: readonly string[] },
+  ): Promise<Event> {
+    const target = source.target === undefined ? undefined : this.#store.getTask(source.target);
+    const at = this.#now();
+    const row: InterpretationRow = {
+      id: ulid(),
+      stage_id: stage.id,
+      draft_id: task.id,
+      project_id: task.project_id,
+      kind: 'question',
+      target_task_id: target?.id ?? null,
+      payload: {
+        text: message.text,
+        message_id: message.message_id,
+        config_sha: task.config_sha,
+        question: { text: asked.text, quick_answers: asked.quick_answers.slice(0, MAX_QUICK_ANSWERS) },
+        target_origin: source.origin ?? null,
+      },
+      contract_version: target === undefined ? null : (this.#store.latestContract(target.id)?.version ?? null),
+      status: 'pending',
+      created_at: at,
+      updated_at: at,
+    };
+    await this.#coordinator.recordInterpretation(row, INTAKE_QUESTION);
+    this.#log.info({ event: 'intake_question', task_id: target?.id, draft_id: task.id, stage_id: stage.id }, 'intake_question');
+    return { type: 'cancel', stage_id: stage.id, usage };
+  }
+
+  /**
+   * An `amendment` or `cancel`, with any `new_draft` (AD-9, spec 1-14c), on the open Task of this Project it names:
+   * a pending `confirm` row and its Interpretation card keyed by the Stage, then the scratch draft is cancelled
+   * silently. Refused with no card (`#n is ${state} now.`) where the Coordinator would refuse it. Unhandled when no
+   * such Task exists, or when the amended criteria use a kind outside the Recipe's `evidence_kinds` or are infeasible.
+   */
+  async #interpret(
+    task: Task,
+    stage: Stage,
+    usage: StageUsage | null,
+    message: IntakeMessageRow,
+    instructions: readonly Instruction[],
+    amendment: Extract<Instruction, { kind: 'amendment' }> | undefined,
+    cancel: Extract<Instruction, { kind: 'cancel' }> | undefined,
+  ): Promise<Event | undefined> {
+    const named = (amendment ?? cancel)!.task;
+    const project = this.#store.getProject(task.project_id);
+    const target = this.#store.taskByNo(task.project_id, named);
+    if (project === undefined || target === undefined || target.task_no === null) return undefined;
+    const evidenceKinds = (await this.#evidenceKinds(project, task.config_sha)) ?? [...EVIDENCE_KINDS];
+    if (amendment?.criteria.some((c) => c.infeasible !== undefined || !evidenceKinds.includes(c.required_evidence)) === true) return undefined;
+    const refused = TERMINAL_STATES.includes(target.state) || (amendment !== undefined ? amendRefused(target) : cancelRefused(target));
+    if (refused) {
+      this.#log.info({ event: 'interpretation_refused', task_id: target.id, draft_id: task.id, stage_id: stage.id, state: target.state }, 'interpretation_refused');
+      // Keyed by the Stage: a replayed hook never answers twice.
+      await this.#coordinator.notifyOnce(task.id, INTAKE_REPLY, stage.id, { text: stateToast(target), target_task_id: target.id });
+      return { type: 'cancel', stage_id: stage.id, usage };
+    }
+    const at = this.#now();
+    const row: InterpretationRow = {
+      id: ulid(),
+      stage_id: stage.id,
+      draft_id: task.id,
+      project_id: task.project_id,
+      kind: 'confirm',
+      target_task_id: target.id,
+      payload: {
+        text: message.text,
+        message_id: message.message_id,
+        config_sha: task.config_sha,
+        instructions: [...instructions],
+        target_state: target.state,
+        restarts: amendment !== undefined && amendRestarts(target),
+        evidence_kinds: evidenceKinds,
+      },
+      contract_version: this.#store.latestContract(target.id)?.version ?? null,
+      status: 'pending',
+      created_at: at,
+      updated_at: at,
+    };
+    await this.#coordinator.recordInterpretation(row, INTERPRETATION_CARD);
+    this.#log.info({ event: 'interpretation_read', task_id: target.id, draft_id: task.id, stage_id: stage.id }, 'interpretation_read');
     return { type: 'cancel', stage_id: stage.id, usage };
   }
 

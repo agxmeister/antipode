@@ -38,7 +38,14 @@ export const instructionSchema = z.discriminatedUnion('kind', [
     changes: z.string(),
   }),
   z.strictObject({ kind: z.literal('correction'), task: taskNo, note: z.string().min(1) }),
-  z.strictObject({ kind: z.literal('amendment'), task: taskNo, changes: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal('amendment'),
+    task: taskNo,
+    /** The whole revised set of criteria, in the `new_draft` shape; `ac` keeps a criterion the Task has (AD-16). */
+    criteria: z.array(draftCriterionSchema).min(1),
+    /** The one-line summary the Interpretation card shows (`Drop AC2`). */
+    changes: z.string().min(1),
+  }),
   z.strictObject({ kind: z.literal('cancel'), task: taskNo }),
   z.strictObject({ kind: z.literal('not_actionable'), reason: z.string().min(1) }),
 ]);

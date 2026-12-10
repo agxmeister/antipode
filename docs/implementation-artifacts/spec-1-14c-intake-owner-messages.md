@@ -2,9 +2,10 @@
 title: 'Owner Messages about existing Tasks: amendment, cancel, clarifying question and the Interpretation card'
 type: 'feature'
 created: '2026-12-09'
-status: 'ready-for-dev'
+status: 'in-progress'
 route: 'dispatch'
 review_loop_iteration: 0
+baseline_commit: '4c3afde54b8849b175450e7444ad84830f449856'
 context:
   - '{project-root}/docs/planning-artifacts/architecture/architecture-antipod-2026-11-05/ARCHITECTURE-SPINE.md'
   - '{project-root}/docs/planning-artifacts/ux-designs/ux-antipod-2026-11-05/EXPERIENCE.md'
@@ -84,18 +85,26 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `bmad-correct-course` -- AD-3 (queued amendment, `integrating` refusal) and a UX-copy entry -- policy: spine changes go through it
-- [ ] `owner-instruction.ts`, migration 0015, store + port -- schema and `interpretations` rows -- AD-9, AD-23
-- [ ] `transitions.ts`, `cards/review.ts` -- `amended` rules, contract commit, Review card close -- AD-3, AD-21
-- [ ] `coordinator.ts` -- `confirmInterpretation` -- AD-3
-- [ ] `intake.ts`, `stages.ts`, `interpretation.ts`, `daemon.ts` -- targeting, brief, `#ask`, `#interpret`, callbacks
-- [ ] `cards/interpretation-card.ts` + registration -- cards and closes
-- [ ] Tests -- one per matrix row, plus: a replayed hook sends one card; a refused instruction stores no row; an out-of-Recipe amendment is unhandled; `amended` from `implementing` queues `commit_contract`; `correction` offered only for `in_review`; a rerun's second question is dropped
+- [x] `bmad-correct-course` -- AD-3 (queued amendment, `integrating` refusal) and a UX-copy entry -- policy: spine changes go through it
+- [x] `owner-instruction.ts`, migration 0015, store + port -- schema and `interpretations` rows -- AD-9, AD-23
+- [x] `transitions.ts`, `cards/review.ts` -- `amended` rules, contract commit, Review card close -- AD-3, AD-21
+- [x] `coordinator.ts` -- `confirmInterpretation` -- AD-3
+- [x] `intake.ts`, `stages.ts`, `interpretation.ts`, `daemon.ts` -- targeting, brief, `#ask`, `#interpret`, callbacks
+- [x] `cards/interpretation-card.ts` + registration -- cards and closes
+- [x] Tests -- one per matrix row, plus: a replayed hook sends one card; a refused instruction stores no row; an out-of-Recipe amendment is unhandled; `amended` from `implementing` queues `commit_contract`; `correction` offered only for `in_review`; a rerun's second question is dropped
 
 **Acceptance Criteria:**
 - Given `pnpm build && pnpm typecheck && pnpm lint && pnpm test`, when run, then every command exits 0.
 
 ## Implementation Notes
+
+- Correct-course: `docs/planning-artifacts/sprint-change-proposal-2026-12-09.md` edits AD-3; the copy is logged in `deferred-work.md` for the UX docs.
+- The Interpretation card is recorded under the scratch draft (so it never becomes the target's card and never blocks the Draft, Stuck or Review card edits); its `Confirm` · `Edit` callbacks bind to the target Task with no `states`, so a refused tap gets `stateToast(target)` and the poller strips the card's buttons. The question message is recorded under the target when there is one (a reply to it targets that Task), else under the scratch draft.
+- Interpretation rows are written by `Coordinator.recordInterpretation` (row and `notify`, deduplicated by Stage, one transaction); `settleInterpretation` marks `edited` / `answered`; `confirmInterpretation` re-checks state and version, applies the event and the new draft (`#createNow`, the body of `createTask`) in one transaction, and marks a refused row `stale`.
+- The row stores the scratch draft's `config_sha` and the Recipe's `evidence_kinds` read by the hook; the new draft and the amended criteria are written against them (the core cannot read the repo at tap time).
+- A clarifying question needs a first Owner message (an inbox-file draft keeps today's path, its question appended to the draft) and at least one quick answer. A tap on an answered question naming no Task only loses its buttons and toasts `Answered.`; with a target it is stale (`#n is ${state} now.`).
+- Targeting: a Draft-card reply targets only once the Task left the draft states. `#n` tokens: `(?<![\w#])#(\d+)\b`, one distinct number.
+- `amendment` additionally refused for draft states (outside `ACTIVE`), with the same reply. AD-9 still lists `amendment` as `(task, changes)`; the schema now also carries `criteria` (spec Code Map) — the spine line was left for the Owner.
 
 ## Spec Change Log
 
