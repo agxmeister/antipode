@@ -134,10 +134,12 @@
 - source_spec: `docs/implementation-artifacts/spec-1-14b-cancel-states-and-draft-numbers.md`
   summary: Add the `/cancel`-on-draft reply copy (`Discarded · undo within 1 min` with `Undo`, closing to `Restored` / `Discarded`) to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`.
   evidence: The Owner chose this copy on 2026-12-08 during the 1-14b review; it lives only in the spec and code, while AGENTS.md says Owner-facing copy comes from the UX docs.
+  resolved: added to EXPERIENCE.md State Patterns (Draft discarded) by `docs/planning-artifacts/sprint-change-proposal-2026-12-11.md`.
 
 - source_spec: `docs/planning-artifacts/sprint-change-proposal-2026-12-09.md`
   summary: Add the spec 1-14c copy to EXPERIENCE.md / DESIGN.md through `bmad-correct-course`: the Interpretation card (`<b>#n</b> · understood as:`, `Cancel #n · branch kept`, `New draft: "${title}"`, `Restarts #n from implementing.`, closes `Confirmed` / `Edited`), the Review card's `⏳ Amended · resuming`, and the clarifying question (`Answered.` toast, `Answer: ${answer}`).
   evidence: The Owner accepted this copy on 2026-12-09; it lives only in the spec, the proposal and the code, while AGENTS.md says Owner-facing copy comes from the UX docs. EXPERIENCE's Interpretation card example (`Drop AC2 from #9 · Draft new Task: "…"`) still shows the older one-line shape.
+  resolved: added to EXPERIENCE.md and DESIGN.md by `docs/planning-artifacts/sprint-change-proposal-2026-12-11.md`.
 
 - source_spec: `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md`
   summary: A confirmed amendment of a Task stuck by `deps_unsatisfiable` (or paused from it) enters `implementing` directly, skipping the dependency gate that held it.

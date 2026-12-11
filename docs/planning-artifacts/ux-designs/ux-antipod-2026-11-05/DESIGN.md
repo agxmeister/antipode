@@ -137,7 +137,7 @@ Each card lists its blocks top to bottom. "Buttons" are inline-keyboard rows; on
   5. Cost line `{components.cost-line.pattern}`.
   6. Buttons. Row 1: `Accept` · `Request changes`. Row 2: Parking Lot buttons.
 
-  Prose beyond the labels is capped at `{components.review-card.maxProseLines}` lines (FR-26). After a tap, the buttons are removed and a state line is appended.
+  Prose beyond the labels is capped at `{components.review-card.maxProseLines}` lines (FR-26). After a tap, the buttons are removed and a state line is appended. A confirmed amendment appends `⏳ Amended · resuming`.
 - **Draft card.**
   1. Title `{components.draft-card.titlePattern}`; after approval `{components.draft-card.approvedTitlePattern}`.
   2. `Goal: ${one line}`.
@@ -148,8 +148,11 @@ Each card lists its blocks top to bottom. "Buttons" are inline-keyboard rows; on
   7. After a closing tap, the buttons give way to a state line: `⏳ Queued · starts next` after Approve (no buttons); `Discarded · undo within 1 min` with a single `Undo` button after Discard; `Discarded` with no buttons once the undo window expires.
 - **Interpretation card.**
   1. Title `{components.interpretation-card.titlePattern}`.
-  2. One line per instruction (`Drop AC2` · `New draft: "…"`).
-  3. Buttons: `Confirm` · `Edit`.
+  2. One line per instruction: the amendment's one-line summary (`Drop AC2`), `Cancel #${task-id} · branch kept`, `New draft: "${title}"`.
+  3. After a blank line, `Restarts #${task-id} from implementing.` when confirming restarts the Task.
+  4. Buttons: `Confirm` · `Edit`.
+  5. After a tap, the buttons give way to `Confirmed` or `Edited`, with no buttons.
+- **Clarifying question.** The question text, a silent reply to the Owner's message, with one quick-answer button per row (at most 8). After a tap: `Answer: ${answer}`, no buttons.
 - **Stuck card.**
   1. Title `{components.stuck-card.titlePattern}`.
   2. Triage reason (one line).
