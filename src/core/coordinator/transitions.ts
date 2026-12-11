@@ -111,9 +111,14 @@ export function amendRefused(task: Pick<Task, 'state' | 'resume_state'>): boolea
 /** States a Task has not started from: an amendment writes the new version and keeps the state (Owner decision 2026-12-09). */
 const NOT_STARTED_STATES: readonly TaskState[] = ['queued', 'waiting_on_dependencies'];
 
-/** Whether a confirmed amendment restarts `task` from `implementing`; false when it keeps a not-started state. */
-export function amendRestarts(task: Pick<Task, 'state' | 'resume_state'>): boolean {
+/**
+ * Whether a confirmed amendment restarts `task` from `implementing`; false when it keeps a not-started state.
+ * `stuckCause` is the event that entered the Task's `stuck` visit: one entered by `deps_unsatisfiable` came
+ * from `waiting_on_dependencies`, so the Task has not started either (Owner decision 2026-12-11).
+ */
+export function amendRestarts(task: Pick<Task, 'state' | 'resume_state'>, stuckCause?: string): boolean {
   const resting = task.state === 'paused' ? task.resume_state : task.state;
+  if (resting === 'stuck' && stuckCause === 'deps_unsatisfiable') return false;
   return resting === null || !NOT_STARTED_STATES.includes(resting);
 }
 
@@ -529,9 +534,10 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
         : { ignored: 'invalid' };
     case 'amended': {
       // Criteria changed and confirmed (AD-3): refused once Integration starts; a Task that has not started
-      // keeps its state with the new version (Owner decisions 2026-12-09); any other restarts with a fresh budget.
+      // keeps its state with the new version (Owner decisions 2026-12-09, and 2026-12-11 for `stuck` by
+      // `deps_unsatisfiable`, whose Stuck card stays open); any other restarts with a fresh budget.
       if (amendRefused(task)) return { ignored: 'invalid' };
-      if (!amendRestarts(task)) return { next: task.state, patch: {}, effects: [], derived: [] };
+      if (!amendRestarts(task, ctx.stuckCause?.())) return { next: task.state, patch: {}, effects: [], derived: [] };
       const amended = enter('implementing', task, stage, ctx, { cause: event.type, patch: { budget_used: 0 } });
       // The Review card loses its state line's buttons: `⏳ Amended · resuming` (spec 1-14c).
       if (task.state === 'in_review' || (task.state === 'paused' && task.resume_state === 'in_review')) {

@@ -23,6 +23,7 @@ import {
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import { ulid } from '../core/domain/ids.ts';
+import { stuckCause } from '../core/domain/loop.ts';
 import { EVIDENCE_KINDS, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
 import { ownerInstructionSchema, type DraftQuestion, type Instruction } from '../core/domain/stage-output/index.ts';
 import type { Stage, StageUsage } from '../core/domain/stage.ts';
@@ -440,7 +441,7 @@ export class Intake {
         config_sha: task.config_sha,
         instructions: [...instructions],
         target_state: target.state,
-        restarts: amendment !== undefined && amendRestarts(target),
+        restarts: amendment !== undefined && amendRestarts(target, stuckCause(this.#store.stageEventsOfTask(target.id))),
         evidence_kinds: evidenceKinds,
       },
       contract_version: this.#store.latestContract(target.id)?.version ?? null,

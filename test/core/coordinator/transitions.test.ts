@@ -546,6 +546,18 @@ describe('amended (AD-3, spec 1-14c)', () => {
     expect(amendRestarts(task('paused', { resume_state: 'in_review' }))).toBe(true);
   });
 
+  it('a Task stuck by deps_unsatisfiable, paused or not, keeps its state and its Stuck card (Owner decision 2026-12-11)', () => {
+    const deps = ctx({ stuckCause: () => 'deps_unsatisfiable' });
+    for (const fixture of [task('stuck', { current_stage_id: null }), task('paused', { current_stage_id: null, resume_state: 'stuck' })]) {
+      expect(applied(transition(fixture, undefined, sample('amended'), deps))).toEqual({ next: fixture.state, patch: {}, effects: [], derived: [] });
+      expect(amendRestarts(fixture, 'deps_unsatisfiable')).toBe(false);
+    }
+    // Any other stuck restarts from implementing with a fresh budget.
+    const other = applied(transition(task('stuck', { current_stage_id: null }), undefined, sample('amended'), ctx({ stuckCause: () => 'reason_written' })));
+    expect(other.next).toBe('implementing');
+    expect(amendRestarts(task('stuck'), 'reason_written')).toBe(true);
+  });
+
   it('is refused from Integration on, paused from integrating, and outside ACTIVE (Owner decision 2026-12-09)', () => {
     for (const state of ['integrating', 'accept_pending', 'merged', 'release_failed', 'draft', 'awaiting_approval', 'discard_pending', 'released', 'cancelled'] as const) {
       expect(amendRefused(task(state))).toBe(true);

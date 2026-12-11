@@ -144,6 +144,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md`
   summary: A confirmed amendment of a Task stuck by `deps_unsatisfiable` (or paused from it) enters `implementing` directly, skipping the dependency gate that held it.
   evidence: `generic` `amended` in `transitions.ts` predates 1-14c (`amended → implementing` from `ACTIVE`); 1-14c makes it reachable. The Owner decision kept not-started Tasks in place for the same gate reason, but `stuck` by `deps_unsatisfiable` was not covered. Medium.
+  resolved: Owner decision 2026-12-11, it keeps its state like a not-started Task (`docs/planning-artifacts/sprint-change-proposal-2026-12-11-b.md`; `amendRestarts` takes the stuck cause).
 
 - source_spec: `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md`
   summary: A confirmed amendment of a Task paused by Project `/pause` restarts it in `implementing` while `projects.paused_at` is set, and Project `/resume` no longer tracks it.
