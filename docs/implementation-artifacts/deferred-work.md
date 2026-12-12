@@ -149,3 +149,4 @@
 - source_spec: `docs/implementation-artifacts/spec-1-14c-intake-owner-messages.md`
   summary: A confirmed amendment of a Task paused by Project `/pause` restarts it in `implementing` while `projects.paused_at` is set, and Project `/resume` no longer tracks it.
   evidence: Pre-existing `amended` rule from `paused` (AD-3), now reachable through the Interpretation card. Medium.
+  resolved: Owner decision 2026-12-12, kept as is: a confirmed amendment acts on one Task like an individual `/resume` and wins over the Project hold; recorded in AD-3 (`docs/planning-artifacts/sprint-change-proposal-2026-12-12.md`).
