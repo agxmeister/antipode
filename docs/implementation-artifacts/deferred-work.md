@@ -150,3 +150,7 @@
   summary: A confirmed amendment of a Task paused by Project `/pause` restarts it in `implementing` while `projects.paused_at` is set, and Project `/resume` no longer tracks it.
   evidence: Pre-existing `amended` rule from `paused` (AD-3), now reachable through the Interpretation card. Medium.
   resolved: Owner decision 2026-12-12, kept as is: a confirmed amendment acts on one Task like an individual `/resume` and wins over the Project hold; recorded in AD-3 (`docs/planning-artifacts/sprint-change-proposal-2026-12-12.md`).
+
+- source_spec: `docs/implementation-artifacts/spec-1-15-read-only-commands.md`
+  summary: Spine AD-3 says `testing` and `verifying` both appear in `/status` as "validating"; EXPERIENCE State words (correct-course 2026-11-24) say `being tested` and `checking Evidence`, the status list included.
+  evidence: Owner decision 2026-12-13 for story 1-15, EXPERIENCE words win everywhere; the stale spine sentence (ARCHITECTURE-SPINE.md, the paragraph under the AD-3 diagram) needs `bmad-correct-course`.

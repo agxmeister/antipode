@@ -50,7 +50,7 @@ development_status:
   1-12-integration-and-release: done
   1-13-bootstrap-gate-and-end-to-end-smoke-test: done
   1-14-owner-messages-and-controls: done
-  1-15-read-only-commands: backlog
+  1-15-read-only-commands: ready-for-dev
   1-16-usage-window-and-cost: backlog
   1-17-parking-lot-promotion: backlog
   epic-1-retrospective: optional
