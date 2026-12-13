@@ -54,9 +54,9 @@ export function shownCandidates(tasks: readonly Task[]): Task[] {
     .slice(0, MAX_CANDIDATES);
 }
 
-/** `Which Task?` with one `pick_cancel` button per candidate, one per row. */
-export function candidatesMessage(tasks: readonly Task[], replyToMessage: number | undefined, env: CardEnv): OutboxDraft[] {
-  const rows = shownCandidates(tasks).map((task) => [{ text: candidateLabel(task), command: PICK_CANCEL, task_id: task.id }]);
+/** `Which Task?` with one `command` button (`pick_cancel` by default) per candidate, one per row. */
+export function candidatesMessage(tasks: readonly Task[], replyToMessage: number | undefined, env: CardEnv, command: string = PICK_CANCEL): OutboxDraft[] {
+  const rows = shownCandidates(tasks).map((task) => [{ text: candidateLabel(task), command, task_id: task.id }]);
   return [textMessage(TASK_CANDIDATES, escapeHtml(CONTROL_COPY.whichTask), { reply_to: replyToMessage, reply_markup: keyboard(env, rows) })];
 }
 

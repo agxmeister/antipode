@@ -39,6 +39,7 @@ import { TestStep } from './test-step.ts';
 import { Integration, VALIDATOR_ROLE } from './integration.ts';
 import { releaseCallbacks } from './release.ts';
 import { Controls } from './controls.ts';
+import { ReadCommands } from './read-commands.ts';
 
 export type StopSignal = 'SIGTERM' | 'SIGINT';
 
@@ -175,6 +176,13 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       await draftIntake.prepareBranch(effect);
     });
     executor.register('commit_contract', (effect) => draftIntake.commitContract(effect));
+    // One agent runner (AD-4): Stages run on it and a Peek observes its live streams (AD-8).
+    const agentRunner = new ClaudeCliRunner({
+      clock,
+      log: logger,
+      ...(options.claude === undefined ? {} : { claude: options.claude }),
+      ...(options.stageKillGraceMs === undefined ? {} : { killGraceMs: options.stageKillGraceMs }),
+    });
     const api = options.telegramApi ?? telegramApiFromSecrets(paths.secrets);
     if (api === undefined) {
       // No bot token: the daemon runs without Telegram and keeps notices on record in the log.
@@ -240,6 +248,17 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       const controls = new Controls({ store, coordinator, reply: (chatId, render) => telegram.replyControl(chatId, render) });
       for (const [command, handler] of controls.commands()) telegram.registerCommand(command, handler);
       for (const [command, definition] of controls.callbacks()) telegram.registerCallback(command, definition);
+      // `/peek`, `/status`, `/evidence`, `/log` and their buttons: read-only, no Coordinator event (spec 1-15).
+      const readCommands = new ReadCommands({
+        store,
+        runner: agentRunner,
+        evidence: evidenceStore,
+        dataDir: paths.data,
+        clock,
+        reply: (chatId, render) => telegram.replyControl(chatId, render),
+      });
+      for (const [command, handler] of readCommands.commands()) telegram.registerCommand(command, handler);
+      for (const [command, definition] of readCommands.callbacks()) telegram.registerCallback(command, definition);
       executor.register('notify', (effect, row) => telegram.notify(effect, row));
       executor.register('back_online', (effect, row) => telegram.backOnline(effect, row));
       executor.register('retire_card', (effect, row) => telegram.retireCard(effect, row));
@@ -280,12 +299,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     stages = new Stages({
       store,
       coordinator,
-      runner: new ClaudeCliRunner({
-        clock,
-        log: logger,
-        ...(options.claude === undefined ? {} : { claude: options.claude }),
-        ...(options.stageKillGraceMs === undefined ? {} : { killGraceMs: options.stageKillGraceMs }),
-      }),
+      runner: agentRunner,
       resolver: new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: paths.roles }),
       repo: gitRepo,
       home: paths.root,

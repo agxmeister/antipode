@@ -12,13 +12,16 @@ import {
   visibleLength,
   type CardEnv,
 } from '../../../src/adapters/telegram/cards/card.ts';
+import { candidatesMessage, PICK_CANCEL } from '../../../src/adapters/telegram/cards/controls.ts';
 import { deliveryFailedCard } from '../../../src/adapters/telegram/cards/delivery-failed.ts';
+import { logText, messageLink, peekCaption, PICK_LOG, roleName, statusText, STATUS_PLACES } from '../../../src/adapters/telegram/cards/read-replies.ts';
 import { renderStuckCard, STUCK_CARD, STUCK_FOOTER } from '../../../src/adapters/telegram/cards/stuck-card.ts';
 import { TASK_STATES, taskSchema, type Task } from '../../../src/core/domain/task.ts';
 import { usageWindowResumedCard } from '../../../src/adapters/telegram/cards/usage-window-resumed.ts';
 import { usageWindowWaitCard } from '../../../src/adapters/telegram/cards/usage-window-wait.ts';
 import { ULID_PATTERN } from '../../../src/core/domain/ids.ts';
 import { fakeClock } from '../../helpers/clock.ts';
+import { insertProject, insertTask } from './fixtures.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
 
 let open: TestStore[] = [];
@@ -197,5 +200,71 @@ describe('State words (EXPERIENCE.md → Voice and Tone)', () => {
     const table = Object.fromEntries(rows.map((m) => [m[1], m[2]]));
     expect(Object.keys(STATE_WORDS).sort()).toEqual([...TASK_STATES].sort());
     expect(STATE_WORDS).toEqual(table);
+  });
+});
+
+describe('read-only replies (spec 1-15)', () => {
+  function task(overrides: Partial<Task> = {}): Task {
+    return taskSchema.parse({
+      id: 'T1', project_id: 'P1', kind: 'feature', task_no: 12, state: 'in_review', current_stage_id: null, budget_used: 2, budget_limit: 5,
+      review_round: 1, resume_state: null, stuck_reason: null, waiting_reason: null, undo_expires_at: null, config_sha: null, title: 'Rest timer',
+      created_at: '2026-11-08T12:00:00.000Z', updated_at: '2026-11-08T12:00:00.000Z', ...overrides,
+    });
+  }
+
+  it('roleName capitalizes the role with dashes as spaces', () => {
+    expect(roleName('evidence-producer')).toBe('Evidence producer');
+    expect(roleName('implementer')).toBe('Implementer');
+  });
+
+  it('the Peek caption clips its line so the caption fits 1024', () => {
+    const caption = peekCaption({ task: task(), role: 'implementer', line: 'x'.repeat(5000), elapsedMs: 59_000 });
+    expect(caption.startsWith('Implementer · x')).toBe(true);
+    expect(caption.endsWith('… · lap 2/5 · 0 min')).toBe(true);
+    expect(visibleLength(caption)).toBeLessThanOrEqual(CAPTION_LIMIT);
+  });
+
+  it('a Needs you line from a non -100 chat has no link', () => {
+    expect(messageLink(-100_123, 7)).toBe('https://t.me/c/123/7');
+    expect(messageLink(-4567, 7)).toBeUndefined();
+    expect(messageLink(4567, 7)).toBeUndefined();
+    const links = new Map<string, string>();
+    const link = messageLink(-4567, 7);
+    if (link !== undefined) links.set('T1', link);
+    expect(statusText({ tasks: [task()], links, elsewhere: [] })).toBe('<b>Needs you</b>\n❓ #12 Rest timer · ready for review');
+  });
+
+  it('every state but discard_pending has a group', () => {
+    expect(TASK_STATES.filter((state) => STATUS_PLACES[state] === undefined)).toEqual(['discard_pending']);
+  });
+
+  it('the /status text is clipped at 4096 on a whole line, ending with …', () => {
+    const tasks = Array.from({ length: 200 }, (_, i) => task({ id: `T${i}`, task_no: i + 1, state: 'queued', title: `${'long title '.repeat(10)}<${i}>` }));
+    const text = statusText({ tasks, links: new Map(), elsewhere: [{ name: 'Unity', running: 1 }] });
+    expect(visibleLength(text)).toBeLessThanOrEqual(TEXT_LIMIT);
+    expect(text.startsWith('<b>Queued</b>\n⏳ #1 ')).toBe(true);
+    expect(text.endsWith('\n…')).toBe(true);
+    expect(text).not.toContain('Elsewhere');
+  });
+
+  it('the /log text drops the oldest lines behind … n earlier when it overflows', () => {
+    const entries = Array.from({ length: 300 }, (_, i) => ({ role: 'implementer', status: 'failed' as const, reason: `reason ${i}`, durationMs: 90_000 }));
+    const text = logText(task(), entries);
+    expect(visibleLength(text)).toBeLessThanOrEqual(TEXT_LIMIT);
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('<b>#12 · Rest timer</b> · Stage log');
+    expect(lines[1]).toMatch(/^… \d+ earlier$/);
+    const dropped = Number(/\d+/.exec(lines[1]!)![0]);
+    expect(lines.length - 2 + dropped).toBe(300);
+    expect(lines.at(-1)).toBe('Implementer · failed: reason 299 · ~2 min');
+  });
+
+  it('candidatesMessage binds its buttons to the given command, pick_cancel by default', () => {
+    const e = env();
+    const t = insertTask(e.ts.store, insertProject(e.ts.store, null).id, { task_no: 12 });
+    const id = (drafts: ReturnType<typeof candidatesMessage>) =>
+      String((drafts[0]!.payload.params['reply_markup'] as { inline_keyboard: Array<Array<{ callback_data: string }>> }).inline_keyboard[0]![0]!.callback_data).slice(3);
+    expect(e.store.getCallback(id(candidatesMessage([t], 1, e)))?.command).toBe(PICK_CANCEL);
+    expect(e.store.getCallback(id(candidatesMessage([t], 1, e, PICK_LOG)))?.command).toBe(PICK_LOG);
   });
 });
