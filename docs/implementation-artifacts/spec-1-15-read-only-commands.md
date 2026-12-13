@@ -2,9 +2,10 @@
 title: 'Read-only commands: /status, /peek, /evidence and /log'
 type: 'feature'
 created: '2026-12-13'
-status: 'ready-for-dev'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
+baseline_commit: 'd61a33d8bdd216a065beaf38d149fe59fc36d775'
 context:
   - '{project-root}/docs/planning-artifacts/ux-designs/ux-antipod-2026-11-05/EXPERIENCE.md'
   - '{project-root}/docs/planning-artifacts/ux-designs/ux-antipod-2026-11-05/DESIGN.md'
@@ -82,11 +83,11 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/adapters/telegram/cards/controls.ts` -- `candidatesMessage(tasks, replyTo, env, command)` -- one picker for all commands
-- [ ] `src/adapters/telegram/cards/read-replies.ts` -- new: kinds, copy and pure renderers for peek, status, evidence archive and log -- spine Messages convention, one template module
-- [ ] `src/app/read-commands.ts` -- new `ReadCommands` (`commands()`, `callbacks()` for `pick_peek`/`pick_evidence`/`pick_log`): resolution, candidates, Peek visual lookup (fs `stat`), log file existence -- read-only
-- [ ] `src/app/daemon.ts` -- hoist the runner, construct and register `ReadCommands`
-- [ ] `test/app/read-commands.test.ts`, `test/adapters/telegram/cards.test.ts` -- one test per matrix row, plus: no `stage_events`/`effects` rows written by any command; archive rows never become `latestCardOfTask`; a Needs you line from a non-`-100` chat has no link; the `/status` text is clipped at 4096
+- [x] `src/adapters/telegram/cards/controls.ts` -- `candidatesMessage(tasks, replyTo, env, command)` -- one picker for all commands
+- [x] `src/adapters/telegram/cards/read-replies.ts` -- new: kinds, copy and pure renderers for peek, status, evidence archive and log -- spine Messages convention, one template module
+- [x] `src/app/read-commands.ts` -- new `ReadCommands` (`commands()`, `callbacks()` for `pick_peek`/`pick_evidence`/`pick_log`): resolution, candidates, Peek visual lookup (fs `stat`), log file existence -- read-only
+- [x] `src/app/daemon.ts` -- hoist the runner, construct and register `ReadCommands`
+- [x] `test/app/read-commands.test.ts`, `test/adapters/telegram/cards.test.ts` -- one test per matrix row, plus: no `stage_events`/`effects` rows written by any command; archive rows never become `latestCardOfTask`; a Needs you line from a non-`-100` chat has no link; the `/status` text is clipped at 4096
 
 **Acceptance Criteria:**
 - Given `pnpm build && pnpm typecheck && pnpm lint && pnpm test`, when run, then every command exits 0.
@@ -96,6 +97,30 @@ context:
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Evidence | Route |
+|---|--------|---------|---------|----------|-------|
+| 1 | edge | Reply to an unnumbered draft card renders `#null …` | medium | `resolveTarget` returns any Task of the Project by reply; `#run` uses `task_no as number` | patch |
+| 2 | edge, blind | Peek `out/` file not size-checked (0 B, photo >10 MB, video >50 MB) | medium | `#peekVisual` filters only by extension and mtime; the send fails and raises a loud `delivery_failed` | patch |
+| 3 | blind | GIF sent via `sendPhoto` | low | `IMAGE_EXTENSIONS` has `gif`; direct deletion | patch |
+| 4 | blind | `VISUAL_EVIDENCE` duplicates `PHOTO_KINDS` plus screencast | low | a new photo kind in `evidence-media.ts` would diverge Peek from Review; direct reuse | patch |
+| 5 | blind | A clipped `/status` drops `Elsewhere:` | low | spec: "It ends with `Elsewhere: …`"; the clip loop cuts it first | patch |
+| 6 | blind | `/log` title falls back to `Untitled`, copy defined nowhere | low | `statusLine` omits the title instead; direct correction | patch |
+| 7 | verification-gap, blind | No `bootDaemon` wiring test (registration, shared runner) | medium | grep finds no daemon test sending a read command | patch |
+| 8 | verification-gap | No test confines candidates or Next up to the Project | medium | only the `/status` test has a second Project | patch |
+| 9 | blind | `exists()` returns a size; the `rows` comment is wrong | low | names mislead; trivial rename | patch |
+| 10 | edge | Degraded Evidence row sent by Peek | false | Reviews send degraded rows too (`evidenceCaption`); the file exists | reject |
+| 11 | edge | Peek elapsed keeps growing after the current Stage ended | low | only in the short window before the next transition; fix adds a branch | reject |
+| 12 | edge | `/log n` with no Stages replies with the bare title | low | an honest empty log; new copy not in spec | reject |
+| 13 | edge, blind | `/log` sends an unbounded number of documents | false | Owner decision 2026-12-13: one `sendDocument` per existing file | reject |
+| 14 | edge | `/status` clip can end right after a header | low | needs >4096 chars; fix adds a guard loop | reject |
+| 15 | edge, blind | Tap with an undefined Task or chat answers silently | low | Task rows are never deleted; rare; fix adds copy | reject |
+| 16 | blind | Read queries load every Task | low | single-Owner scale; fix needs a port change | reject |
+| 17 | blind | Peek floors minutes while `/log` rounds | low | the matrix row (6 min 30 s → `6 min`) requires the floor | reject |
+| 18 | blind | `COORDINATOR_STEPS` hard-coded | false | only `test` and `release` call `steps.run` without a Stage (`test-step.ts:162`, `integration.ts:276,344`); `stepRunsOfTask` needs the step name | reject |
+| 19 | blind | Raw state name shown as the Role | false | every `PEEK_STATES` entry has a `STAGE_ROLES` role (`transitions.ts:180`) | reject |
+| 20 | blind | `logText` final fallback drops `… n earlier` | false | unreachable: the title is clipped to 80 chars, so the marker plus title always fits | reject |
+| 21 | blind | Misc untested paths (`PICK_LOG` tap, `out/` video, escaping, oversize) | low | the behaviors are shared with tested paths; added breadth only | reject |
 
 ## Verification
 
