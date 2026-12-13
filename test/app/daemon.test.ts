@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import { PID_FILE, writePidFile } from '../../src/adapters/host/runner.ts';
 import { fakeClock } from '../helpers/clock.ts';
 import { createTempHome, readLogLines, type TempHome } from '../helpers/home.ts';
 import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate } from '../helpers/telegram.ts';
+import { fakeCalls, fakeClaudeDir, pathWithFakeClaude, setFakeRuns } from '../helpers/claude.ts';
 
 function logOf(home: TempHome): Array<Record<string, unknown>> {
   return readLogLines(readFileSync(join(home.root, 'logs', 'antipod.log'), 'utf8'));
@@ -499,6 +501,40 @@ describe('daemon', () => {
       await vi.waitFor(() => expect(daemon.store.getTask(task.id)?.state).toBe('cancelled'));
       await vi.waitFor(() => expect(tg.callsOf('editMessageText').map((call) => call['text'])).toContain('Cancelled'));
       expect(tg.callsOf('answerCallbackQuery').at(-1)).toMatchObject({ text: 'Cancelled.' });
+      await daemon.stop('test');
+    });
+
+    it('wires the read-only commands: /status replies, /peek 1 reads the live Stage through the shared runner (spec 1-15)', async () => {
+      const home = createTempHome();
+      const fake = fakeClaudeDir(home.root);
+      setFakeRuns(fake, [{ text: 'adding fillet\nmore detail', sleepMs: 20_000 }]);
+      const tg = fakeTelegram();
+      const env = { ...home.env, PATH: pathWithFakeClaude(), TMPDIR: tmpdir() };
+      const daemon = await bootDaemon({ env, telegramApi: tg.api, stageKillGraceMs: 300 });
+      const project = await daemon.coordinator.createProject('training');
+      daemon.store.bindProjectChat(project.id, CHAT_ID);
+      const draft = await daemon.coordinator.createTask({ project_id: project.id, kind: 'feature' });
+      const now = new Date().toISOString();
+      daemon.store.updateTask(draft.id, { state: 'queued', task_no: daemon.store.nextTaskNo(project.id), title: 'Hinge', updated_at: now });
+      daemon.store.setBootstrapAccepted(project.id, now);
+      mkdirSync(join(home.root, 'data', 'worktrees', 'training', '1'), { recursive: true });
+      const date = Math.floor(Date.now() / 1000);
+
+      tg.pushUpdates(textUpdate(61, '/status', { messageId: 21, date }));
+      await vi.waitFor(() => expect(daemon.store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'status_reply')?.status).toBe('sent'));
+      expect(tg.callsOf('sendMessage').at(-1)).toMatchObject({ text: '<b>Queued</b>\n⏳ #1 Hinge · queued', reply_parameters: { message_id: 21 }, disable_notification: true });
+
+      await daemon.tick();
+      await vi.waitFor(() => expect(daemon.stages.running()).toHaveLength(1));
+      // The fake has written its assistant text to the live stream.
+      await vi.waitFor(() => expect(fakeCalls(fake)).toHaveLength(1));
+      const stageId = daemon.stages.running()[0]!;
+      await vi.waitFor(() => expect(readFileSync(join(home.root, 'data', 'stages', `${stageId}.jsonl`), 'utf8')).toContain('adding fillet'));
+      tg.pushUpdates(textUpdate(62, '/peek 1', { messageId: 22, date }));
+      await vi.waitFor(() => expect(daemon.store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'peek_reply')?.status).toBe('sent'));
+      expect(tg.callsOf('sendMessage').at(-1)).toMatchObject({ text: 'Implementer · adding fillet · lap 1/5 · 0 min', reply_parameters: { message_id: 22 } });
+      await daemon.coordinator.applyEvent(draft.id, { type: 'cancel' });
+      await vi.waitFor(() => expect(daemon.stages.running()).toEqual([]));
       await daemon.stop('test');
     });
 

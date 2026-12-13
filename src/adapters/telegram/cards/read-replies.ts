@@ -159,7 +159,7 @@ export function elsewhereLine(elsewhere: StatusInput['elsewhere']): string | und
 
 /**
  * The Status list (DESIGN `Status list`): bold **Needs you**, **Running**, **Queued** and **Done** (the newest
- * five) blocks, empty ones omitted, then `Elsewhere: …`; clipped to 4096 whole lines, ending with `…`.
+ * five) blocks, empty ones omitted, then `Elsewhere: …`; clipped to 4096 on whole group lines, `…` kept before the `Elsewhere:` line.
  */
 export function statusText(input: StatusInput): string {
   const numbered = input.tasks.filter((task) => task.task_no !== null);
@@ -180,17 +180,18 @@ export function statusText(input: StatusInput): string {
     }
   }
   const elsewhere = elsewhereLine(input.elsewhere);
-  if (elsewhere !== undefined) blocks.push([elsewhere]);
   // Whole lines, so a link or bold tag is never cut; a blank line separates blocks.
   const lines = blocks.flatMap((block, index) => (index === 0 ? block : ['', ...block]));
-  const full = lines.join('\n');
+  // The text always ends with `Elsewhere: …`: the group lines are clipped to leave room for it.
+  const tail = elsewhere === undefined ? [] : ['', elsewhere];
+  const full = [...lines, ...tail].join('\n');
   if (visibleLength(full) <= TEXT_LIMIT) return full;
   const kept: string[] = [];
   for (const line of lines) {
-    if (visibleLength([...kept, line, ELLIPSIS].join('\n')) > TEXT_LIMIT) break;
+    if (visibleLength([...kept, line, ELLIPSIS, ...tail].join('\n')) > TEXT_LIMIT) break;
     kept.push(line);
   }
-  return [...kept, ELLIPSIS].join('\n');
+  return [...kept, ELLIPSIS, ...tail].join('\n');
 }
 
 /** The Status list as a silent reply to the command message. */
@@ -255,7 +256,8 @@ export function logLine(entry: LogEntry): string {
  * they overflow 4096, the oldest are dropped behind `… n earlier`.
  */
 export function logText(task: Task, entries: readonly LogEntry[]): string {
-  const title = `<b>#${task.task_no} · ${escapeHtml(clip(titleOf(task) || 'Untitled', TITLE_MAX))}</b> · Stage log`;
+  const name = titleOf(task);
+  const title = `<b>#${task.task_no}${name === '' ? '' : ` · ${escapeHtml(clip(name, TITLE_MAX))}`}</b> · Stage log`;
   const lines = entries.map(logLine);
   const full = [title, ...lines].join('\n');
   if (visibleLength(full) <= TEXT_LIMIT) return full;

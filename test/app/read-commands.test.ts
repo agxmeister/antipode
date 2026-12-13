@@ -136,7 +136,7 @@ function harness() {
       const markup = ts.store.rendersOfMessage(CHAT_ID, messageId).at(-1)?.payload.params['reply_markup'] as Markup | undefined;
       return (markup?.inline_keyboard ?? []).flat();
     },
-    /** Every outbox row of the chat queued after the ones there were before. */
+    /** Every outbox row of the chat, in sequence order. */
     rows: () => ts.store.outboxOfChat(CHAT_ID),
     last: () => ts.store.outboxOfChat(CHAT_ID).at(-1)!,
     /** The last text reply: its text, kind, and the message it answered; asserts it was silent. */
@@ -203,6 +203,56 @@ describe('/peek (spec 1-15)', () => {
     expect(row.payload.method).toBe('sendVideo');
     expect(row.payload.params['video']).toEqual({ file_path: join(h.dataDir, 'evidence/training/21/r2/v.mp4') });
     expect(row.payload.params['caption']).toBe('Evidence producer · collecting Evidence · lap 1/5 · 3 min');
+  });
+
+  it('skips out/ files Telegram would refuse: empty, a gif, an image over 10 MB', async () => {
+    const h = harness();
+    const t = h.task(21, 'implementing', { budget_used: 2, budget_limit: 5 });
+    const stage = h.stage(t, {}, true);
+    const run = h.stepRun(t, stage.id);
+    const fallback = h.outFile(run, 'ok.png', 60_000);
+    h.outFile(run, 'anim.gif', 10_000);
+    const empty = h.outFile(run, 'empty.png', 9_000);
+    writeFileSync(empty, '');
+    const big = h.outFile(run, 'big.jpg', 8_000);
+    writeFileSync(big, Buffer.alloc(10 * 1024 * 1024 + 1));
+    for (const path of [empty, big]) {
+      const mtime = (h.clock.now().getTime() - 8_000) / 1000;
+      utimesSync(path, mtime, mtime);
+    }
+    await h.say('/peek 21');
+    expect(h.last().payload.params['photo']).toEqual({ file_path: fallback });
+  });
+
+  it('a reply to an unnumbered draft card counts as no target', async () => {
+    const h = harness();
+    const draft = insertTask(h.store, h.project.id, { task_no: null, state: 'draft' });
+    const card = h.card(draft, 600);
+    let cmd = await h.say('/peek', { replyTo: card });
+    expect(h.lastText()).toEqual({ text: 'Nothing running.', kind: CONTROL_REPLY, replyTo: cmd });
+    cmd = await h.say('/log', { replyTo: card });
+    expect(h.lastText()).toEqual({ text: 'No Stage logs yet.', kind: CONTROL_REPLY, replyTo: cmd });
+    const t = h.task(9, 'released', { review_round: 1, title: 'One' });
+    cmd = await h.say('/evidence', { replyTo: card });
+    expect(h.lastText()).toEqual({ text: '<b>#9 · One</b>', kind: REVIEW_ARCHIVE, replyTo: cmd });
+    expect(h.last().task_id).toBe(t.id);
+    expect(h.rows().some((r) => String(r.payload.params['text'] ?? r.payload.params['caption']).includes('#null'))).toBe(false);
+  });
+
+  it('candidates and Next up come from the command\'s Project only', async () => {
+    const h = harness();
+    const other = insertProject(h.store, -100_999, 'unity');
+    insertTask(h.store, other.id, { task_no: 1, state: 'implementing' });
+    insertTask(h.store, other.id, { task_no: 2, state: 'queued' });
+    insertTask(h.store, other.id, { task_no: 3, state: 'released', review_round: 1 });
+    const staged = insertTask(h.store, other.id, { task_no: 4, state: 'queued', review_round: 0 });
+    h.stage(staged, { status: 'succeeded', ended_at: NOW });
+    await h.say('/peek');
+    expect(h.lastText().text).toBe('Nothing running.');
+    await h.say('/evidence');
+    expect(h.lastText().text).toBe('No Evidence yet.');
+    await h.say('/log');
+    expect(h.lastText().text).toBe('No Stage logs yet.');
   });
 
   it('Peek not running: /peek 21 on a queued Task', async () => {

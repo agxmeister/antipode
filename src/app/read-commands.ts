@@ -2,6 +2,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CardEnv } from '../adapters/telegram/cards/card.ts';
 import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
+import { PHOTO_KINDS } from '../adapters/telegram/cards/evidence-media.ts';
 import { candidatesMessage, CONTROL_COPY, controlReply } from '../adapters/telegram/cards/controls.ts';
 import {
   evidenceArchive,
@@ -39,10 +40,12 @@ export const LOG_COMMAND = 'log';
 
 /** A file under `ANTIPOD_OUT` is shown by a Peek only once it is this old: closed, not half-written (AD-8). */
 export const PEEK_SETTLE_MS = 2_000;
-const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'webp']);
+/** Telegram's `sendPhoto` limit; a bigger image is not shown. */
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const PEEK_VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(VIDEO_EXTENSIONS);
 /** Evidence kinds a Peek can show: images as photos, a screencast as a video. */
-const VISUAL_EVIDENCE: ReadonlySet<string> = new Set(['screenshot', 'composite', 'render', 'screencast']);
+const VISUAL_EVIDENCE: ReadonlySet<string> = new Set([...PHOTO_KINDS, 'screencast']);
 /** Coordinator-run steps have no `stage_id`; `/log` attaches their logs by name. */
 const COORDINATOR_STEPS: readonly string[] = ['test', 'release'];
 
@@ -72,29 +75,31 @@ type TaskCommand = typeof PEEK_COMMAND | typeof EVIDENCE_COMMAND | typeof LOG_CO
 
 const PICKS: Readonly<Record<TaskCommand, string>> = { peek: PICK_PEEK, evidence: PICK_EVIDENCE, log: PICK_LOG };
 
-async function exists(path: string): Promise<{ size: number } | undefined> {
+/** The size of a regular file at `path`; undefined when there is none. */
+async function fileSize(path: string): Promise<number | undefined> {
   try {
     const info = await stat(path);
-    return info.isFile() ? { size: info.size } : undefined;
+    return info.isFile() ? info.size : undefined;
   } catch {
     return undefined;
   }
 }
 
 /** Every regular file under `dir`, recursively; none when it does not exist. */
-async function filesUnder(dir: string): Promise<Array<{ path: string; mtimeMs: number }>> {
+async function filesUnder(dir: string): Promise<Array<{ path: string; mtimeMs: number; size: number }>> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true, recursive: true });
   } catch {
     return [];
   }
-  const files: Array<{ path: string; mtimeMs: number }> = [];
+  const files: Array<{ path: string; mtimeMs: number; size: number }> = [];
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const path = join(entry.parentPath, entry.name);
     try {
-      files.push({ path, mtimeMs: (await stat(path)).mtimeMs });
+      const info = await stat(path);
+      files.push({ path, mtimeMs: info.mtimeMs, size: info.size });
     } catch {
       // Gone since the listing: not shown.
     }
@@ -168,7 +173,8 @@ export class ReadCommands {
       this.#text(answer, CONTROL_COPY.unknown(target.label, projectDisplayName(project.name)));
       return;
     }
-    if (target.kind === 'task') {
+    // An unnumbered draft has no `#n` to show: a reply to its card counts as no target.
+    if (target.kind === 'task' && target.task.task_no !== null) {
       await this.#run(command, answer, target.task);
       return;
     }
@@ -222,7 +228,9 @@ export class ReadCommands {
       const newest = (await filesUnder(join(this.#dataDir, 'steps', run.id, 'out')))
         .filter((file) => {
           const ext = extensionOf(file.path);
-          return (IMAGE_EXTENSIONS.has(ext) || PEEK_VIDEO_EXTENSIONS.has(ext)) && file.mtimeMs < now - PEEK_SETTLE_MS;
+          // A file Telegram would refuse (empty, or over the photo or upload limit) is skipped, not sent.
+          const sendable = IMAGE_EXTENSIONS.has(ext) ? file.size <= MAX_PHOTO_BYTES : PEEK_VIDEO_EXTENSIONS.has(ext) && file.size <= MAX_UPLOAD_BYTES;
+          return sendable && file.size > 0 && file.mtimeMs < now - PEEK_SETTLE_MS;
         })
         .sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
       if (newest !== undefined) return { file_path: newest.path, video: PEEK_VIDEO_EXTENSIONS.has(extensionOf(newest.path)) };
@@ -304,9 +312,9 @@ export class ReadCommands {
     candidates.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const files: LogAttachment[] = [];
     for (const candidate of candidates) {
-      const info = await exists(candidate.file_path);
+      const size = await fileSize(candidate.file_path);
       // Telegram refuses an empty upload and one over its limit; only files that exist and fit are attached.
-      if (info !== undefined && info.size > 0 && info.size <= MAX_UPLOAD_BYTES) files.push({ file_path: candidate.file_path, caption: candidate.caption });
+      if (size !== undefined && size > 0 && size <= MAX_UPLOAD_BYTES) files.push({ file_path: candidate.file_path, caption: candidate.caption });
     }
     this.#reply(answer.chatId, () => logReply(task, entries, files, answer.replyTo));
   }

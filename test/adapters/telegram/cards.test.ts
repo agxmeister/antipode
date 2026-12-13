@@ -238,13 +238,19 @@ describe('read-only replies (spec 1-15)', () => {
     expect(TASK_STATES.filter((state) => STATUS_PLACES[state] === undefined)).toEqual(['discard_pending']);
   });
 
-  it('the /status text is clipped at 4096 on a whole line, ending with …', () => {
+  it('the /status text is clipped at 4096 on a whole line, then …, and still ends with the Elsewhere line', () => {
     const tasks = Array.from({ length: 200 }, (_, i) => task({ id: `T${i}`, task_no: i + 1, state: 'queued', title: `${'long title '.repeat(10)}<${i}>` }));
     const text = statusText({ tasks, links: new Map(), elsewhere: [{ name: 'Unity', running: 1 }] });
     expect(visibleLength(text)).toBeLessThanOrEqual(TEXT_LIMIT);
     expect(text.startsWith('<b>Queued</b>\n⏳ #1 ')).toBe(true);
-    expect(text.endsWith('\n…')).toBe(true);
-    expect(text).not.toContain('Elsewhere');
+    expect(text.endsWith('\n…\n\nElsewhere: Unity 1 running')).toBe(true);
+    const plain = statusText({ tasks, links: new Map(), elsewhere: [] });
+    expect(visibleLength(plain)).toBeLessThanOrEqual(TEXT_LIMIT);
+    expect(plain.endsWith('\n…')).toBe(true);
+  });
+
+  it('the /log title omits a missing title', () => {
+    expect(logText(task({ title: null }), [])).toBe('<b>#12</b> · Stage log');
   });
 
   it('the /log text drops the oldest lines behind … n earlier when it overflows', () => {

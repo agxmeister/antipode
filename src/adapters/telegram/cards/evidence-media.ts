@@ -8,7 +8,7 @@ import { CAPTION_LIMIT, escapeHtml, fit, type CardEnv } from './card.ts';
 export const EVIDENCE = 'evidence';
 
 /** Kinds Telegram shows as a photo; a screencast is a video; everything else goes as a file. */
-const PHOTO_KINDS: ReadonlySet<string> = new Set(['screenshot', 'composite', 'render']);
+export const PHOTO_KINDS: ReadonlySet<string> = new Set(['screenshot', 'composite', 'render']);
 
 /**
  * The caption of one Evidence message (DESIGN `evidence-caption`): `<b>#n · ACn</b> ✅ caption`, or
