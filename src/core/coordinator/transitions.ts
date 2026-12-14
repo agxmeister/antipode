@@ -524,7 +524,8 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
   switch (event.type) {
     case 'cancel':
       if (TERMINAL_STATES.includes(task.state) || cancelRefused(task)) return { ignored: 'invalid' };
-      // Naming the current Stage: that Stage concluded the Task is not actionable (AD-9), so it succeeded.
+      // Naming the current Stage: the Stage's own result, not an ending (AD-3). An Intake Stage whose output
+      // makes no draft retires its `draft` Task this way, so the Stage succeeded.
       return enter('cancelled', task, stage, ctx, { cause: event.type, ...(event.stage_id === undefined ? {} : { stageUpdate: SUCCEEDED }) });
     case 'pause':
       return active && task.state !== 'paused' ? enter('paused', task, stage, ctx, { cause: event.type }) : { ignored: 'invalid' };
