@@ -154,3 +154,4 @@
 - source_spec: `docs/implementation-artifacts/spec-1-15-read-only-commands.md`
   summary: Spine AD-3 says `testing` and `verifying` both appear in `/status` as "validating"; EXPERIENCE State words (correct-course 2026-11-24) say `being tested` and `checking Evidence`, the status list included.
   evidence: Owner decision 2026-12-13 for story 1-15, EXPERIENCE words win everywhere; the stale spine sentence (ARCHITECTURE-SPINE.md, the paragraph under the AD-3 diagram) needs `bmad-correct-course`.
+  resolved: spine sentence replaced by `docs/planning-artifacts/sprint-change-proposal-2026-12-14.md`.
