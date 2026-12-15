@@ -101,8 +101,8 @@
   evidence: `src/core/coordinator/transitions.ts` edits the Review card only for `accepted`, `undone`/`resume` and `undo_expired`; the Stuck card already handles `cancel`/`pause` through `STUCK_CLOSES`.
   resolved: story 1-14 edits the Review card to `Cancelled · branch kept` on `cancel` from `in_review`/`accept_pending` (or paused from them) and to `⏸ Paused by you` on `pause` from `in_review` (`enter()` in `transitions.ts`).
 - source_spec: `docs/implementation-artifacts/spec-1-11-failure-feedback.md`
-  summary: Confirm that a Stage failure detail (launch error or `claude`'s last stderr line) can never carry environment values, as AD-4 requires, or redact them.
-  evidence: Unverified (maybe-false, medium if true). The detail is copied verbatim; Stages get no secrets (AD-14). Settle by auditing what `claude -p` prints to stderr on failure and what launch errors include.
+  summary: Confirm that a Stage failure detail (launch error or `claude`'s last stderr line) can never carry environment values, as AD-4 requires, or redact them. The same audit covers `/log` (spec 1-15), which uploads raw Stage transcripts and step logs to Telegram.
+  evidence: Unverified (maybe-false, medium if true). The detail is copied verbatim; Stages get no secrets (AD-14). Settle by auditing what `claude -p` prints to stderr on failure and what launch errors include. `/log` (`src/app/read-commands.ts`, `#log`) attaches every existing `data/stages/<id>.jsonl` and `data/steps/<run>/log` unredacted, so file contents, tool output or environment values a Stage or step printed leave the machine (spec 1-15 walkthrough, 2026-12-14).
 - source_spec: `docs/implementation-artifacts/spec-1-11-failure-feedback.md`
   summary: Move test-step failure text from `reason` into the one-line `detail` so `reason` stays in the fixed vocabulary and the cause is clipped to one line.
   evidence: `src/app/test-step.ts:103,129` emit `stage_failed` with raw error text as `reason`, predating this story; the Stuck card clips it at 300 characters.
