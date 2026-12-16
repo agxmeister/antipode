@@ -155,3 +155,19 @@
   summary: Spine AD-3 says `testing` and `verifying` both appear in `/status` as "validating"; EXPERIENCE State words (correct-course 2026-11-24) say `being tested` and `checking Evidence`, the status list included.
   evidence: Owner decision 2026-12-13 for story 1-15, EXPERIENCE words win everywhere; the stale spine sentence (ARCHITECTURE-SPINE.md, the paragraph under the AD-3 diagram) needs `bmad-correct-course`.
   resolved: spine sentence replaced by `docs/planning-artifacts/sprint-change-proposal-2026-12-14.md`.
+
+- source_spec: `docs/implementation-artifacts/spec-1-16-usage-window-and-cost.md`
+  summary: The `anthropic-usage` reader requires `resets_at` as a datetime; if the endpoint sends `resets_at: null` for an idle five-hour window, every reading then fails the schema and the meter falls back to the estimator.
+  evidence: Unverified (maybe-false, medium if true): the 2026-11-06 spike in `config-defaults.md` does not record the idle-window shape. Settle by capturing a real response after a quiet stretch.
+
+- source_spec: `docs/implementation-artifacts/spec-1-16-usage-window-and-cost.md`
+  summary: Whether the endpoint's `resets_at` stays byte-stable between readings of one window; the share rule compares it exactly (frozen spec), so any sub-second drift would null every share and leave the estimator uncalibrated.
+  evidence: Unverified (maybe-false, medium if true): nothing in the spike notes shows drift or stability. Settle by logging two readings minutes apart from the real endpoint.
+
+- source_spec: `docs/implementation-artifacts/spec-1-16-usage-window-and-cost.md`
+  summary: The fresh reading `record_cost_sample` takes after a Stage is stored but does not update the Scheduler's last reading, so the next `start_stage` can launch on a reading up to `poll_interval_ms` old.
+  evidence: `UsageMeter.recordStage` calls `#sample()`; `Scheduler.#reading` changes only on its own `#poll`. Config-defaults says the reader is "also sampled after every Stage"; whether that sample should feed the gate is not settled. Medium.
+
+- source_spec: `docs/implementation-artifacts/spec-1-16-usage-window-and-cost.md`
+  summary: `usage_samples` gets a row on every Scheduler poll (about 1,440 a day) with no retention, and the estimator loads all of `cost_samples` on each unreadable poll and each Stage.
+  evidence: `UsageMeter.#sample` inserts on every read; `estimate()` calls `costSamples()` without `since`. Harmless at MVP scale; needs a retention rule or a bounded query as history grows. Low.

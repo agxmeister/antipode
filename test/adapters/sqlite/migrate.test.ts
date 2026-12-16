@@ -111,7 +111,7 @@ describe('sqlite migrations', () => {
   it('0015 adds interpretations: one row per Stage, kind and status checked (spec 1-14c, AD-23)', () => {
     const db = freshDb();
     migrate(db, migrations.slice(0, 14));
-    expect(migrate(db).applied).toEqual([15]);
+    expect(migrate(db, migrations.slice(0, 15)).applied).toEqual([15]);
     db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('p', 'p', '2026-12-01T00:00:00.000Z')").run();
     db.prepare(
       "INSERT INTO tasks (id, project_id, kind, state, budget_used, budget_limit, review_round, created_at, updated_at) VALUES ('t', 'p', 'feature', 'cancelled', 0, 5, 0, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')",

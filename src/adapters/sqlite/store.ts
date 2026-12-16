@@ -34,6 +34,7 @@ import {
   type OutboxRow,
   type TelegramMessageRow,
 } from '../../core/domain/telegram.ts';
+import { costSampleSchema, usageSampleSchema, type CostSample, type UsageSample } from '../../core/domain/usage.ts';
 import type { Store } from '../../core/ports/store.ts';
 import type { SqliteDatabase } from './db.ts';
 
@@ -103,6 +104,24 @@ const OUTBOX_COLUMNS = [
   'created_at',
   'sent_at',
 ] as const;
+
+const COST_SAMPLE_COLUMNS = [
+  'stage_id',
+  'task_id',
+  'project_id',
+  'role',
+  'input_tokens',
+  'output_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+  'cost_usd',
+  'duration_ms',
+  'share',
+  'weekly_share',
+  'created_at',
+] as const;
+
+const USAGE_SAMPLE_COLUMNS = ['id', 'five_hour_utilization', 'five_hour_resets_at', 'weekly_utilization', 'weekly_resets_at', 'source', 'taken_at'] as const;
 
 const STEP_RUN_COLUMNS = ['id', 'task_id', 'stage_id', 'step', 'runner', 'status', 'outcome', 'exit_code', 'reason', 'started_at', 'ended_at'] as const;
 
@@ -243,6 +262,17 @@ export class SqliteStore implements Store {
     getInterpretation: Statement;
     interpretationOfStage: Statement;
     setInterpretationStatus: Statement;
+    insertCostSample: Statement;
+    setCostSampleShares: Statement;
+    costSampleOfStage: Statement;
+    costSamplesOfTask: Statement;
+    costSamplesOfProject: Statement;
+    costSamples: Statement;
+    costSamplesSince: Statement;
+    insertUsageSample: Statement;
+    latestUsageSample: Statement;
+    latestUsageSampleBefore: Statement;
+    latestReading: Statement;
     latestNotify: Statement;
     latestNotifyAnyKey: Statement;
     insertStage: Statement;
@@ -344,6 +374,18 @@ export class SqliteStore implements Store {
       getInterpretation: db.prepare('SELECT * FROM interpretations WHERE id = ?'),
       interpretationOfStage: db.prepare('SELECT * FROM interpretations WHERE stage_id = ?'),
       setInterpretationStatus: db.prepare('UPDATE interpretations SET status = @status, updated_at = @updated_at WHERE id = @id'),
+      insertCostSample: db.prepare(insertSql('cost_samples', COST_SAMPLE_COLUMNS).replace('INSERT INTO', 'INSERT OR IGNORE INTO')),
+      setCostSampleShares: db.prepare('UPDATE cost_samples SET share = @share, weekly_share = @weekly_share WHERE stage_id = @stage_id'),
+      costSampleOfStage: db.prepare('SELECT * FROM cost_samples WHERE stage_id = ?'),
+      costSamplesOfTask: db.prepare('SELECT * FROM cost_samples WHERE task_id = ? ORDER BY created_at, stage_id'),
+      costSamplesOfProject: db.prepare('SELECT * FROM cost_samples WHERE project_id = ? ORDER BY created_at, stage_id'),
+      costSamples: db.prepare('SELECT * FROM cost_samples ORDER BY created_at, stage_id'),
+      costSamplesSince: db.prepare('SELECT * FROM cost_samples WHERE created_at >= ? ORDER BY created_at, stage_id'),
+      insertUsageSample: db.prepare(insertSql('usage_samples', USAGE_SAMPLE_COLUMNS)),
+      // `id` is a monotonic ULID: the tie-break between samples taken in the same millisecond.
+      latestUsageSample: db.prepare('SELECT * FROM usage_samples ORDER BY taken_at DESC, id DESC LIMIT 1'),
+      latestUsageSampleBefore: db.prepare('SELECT * FROM usage_samples WHERE taken_at <= ? ORDER BY taken_at DESC, id DESC LIMIT 1'),
+      latestReading: db.prepare("SELECT * FROM usage_samples WHERE source = 'reading' AND taken_at <= ? ORDER BY taken_at DESC, id DESC LIMIT 1"),
       latestNotify: db.prepare(
         `SELECT * FROM effects WHERE task_id = ? AND kind = 'notify'
          AND json_extract(payload, '$.notice_kind') = ? AND json_extract(payload, '$.payload.key') = ?
@@ -895,6 +937,46 @@ export class SqliteStore implements Store {
       )
       .get(projectId, ...names);
     return row !== undefined;
+  }
+
+  insertCostSample(row: CostSample): boolean {
+    return this.#stmt.insertCostSample.run(costSampleSchema.parse(row)).changes === 1;
+  }
+
+  setCostSampleShares(stageId: string, share: number | null, weeklyShare: number | null): void {
+    this.#stmt.setCostSampleShares.run({ stage_id: stageId, share, weekly_share: weeklyShare });
+  }
+
+  costSampleOfStage(stageId: string): CostSample | undefined {
+    const row = this.#stmt.costSampleOfStage.get(stageId);
+    return row === undefined ? undefined : costSampleSchema.parse(row);
+  }
+
+  costSamplesOfTask(taskId: string): CostSample[] {
+    return this.#stmt.costSamplesOfTask.all(taskId).map((row) => costSampleSchema.parse(row));
+  }
+
+  costSamplesOfProject(projectId: string): CostSample[] {
+    return this.#stmt.costSamplesOfProject.all(projectId).map((row) => costSampleSchema.parse(row));
+  }
+
+  costSamples(since?: string): CostSample[] {
+    const rows = since === undefined ? this.#stmt.costSamples.all() : this.#stmt.costSamplesSince.all(since);
+    return rows.map((row) => costSampleSchema.parse(row));
+  }
+
+  insertUsageSample(row: UsageSample): void {
+    this.#stmt.insertUsageSample.run(usageSampleSchema.parse(row));
+  }
+
+  latestUsageSample(atOrBefore?: string): UsageSample | undefined {
+    const row = atOrBefore === undefined ? this.#stmt.latestUsageSample.get() : this.#stmt.latestUsageSampleBefore.get(atOrBefore);
+    return row === undefined ? undefined : usageSampleSchema.parse(row);
+  }
+
+  latestReading(atOrBefore: string): UsageSample | undefined {
+    const row = this.#stmt.latestReading.get(atOrBefore);
+    return row === undefined ? undefined : usageSampleSchema.parse(row);
   }
 
   insertTelegramMessage(row: TelegramMessageRow): void {

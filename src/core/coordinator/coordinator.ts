@@ -707,6 +707,13 @@ export class Coordinator {
     });
     rows?.(task);
     let effects = 0;
+    // The Stage's usage is recorded as an effect of its result event (AD-12); only for the current Stage,
+    // so a stale event's usage is never counted. First, so the reading after it is taken promptly.
+    const reported = stageIdOf(event);
+    if ('usage' in event && event.usage != null && reported !== undefined && reported === task.current_stage_id) {
+      this.#insertEffect(task.id, { kind: 'record_cost_sample', stage_id: reported });
+      effects++;
+    }
     for (const effect of outcome.effects) {
       this.#insertEffect(task.id, effect);
       effects++;

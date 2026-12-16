@@ -11,3 +11,15 @@ const canonical = (path: string): string => (existsSync(path) ? realpathSync(pat
 if (canonical(configured) === canonical(join(homedir(), '.antipod'))) {
   throw new Error(`ANTIPOD_HOME resolves to the Owner's instance (${configured}); tests refuse to run`);
 }
+
+// AD-24 guard for the `anthropic-usage` reader (spec 1-16): a daemon booted without a fake `windowReader`
+// (in process or as a child) runs `security` on PATH; the fake one first on PATH finds no Keychain item, so
+// the Owner's credentials are never read. In process, the usage endpoint is refused outright as well.
+const FAKE_SECURITY_DIR = resolve(import.meta.dirname, 'fixtures', 'fake-security');
+process.env['PATH'] = `${FAKE_SECURITY_DIR}:${process.env['PATH'] ?? ''}`;
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (new URL(url).hostname === 'api.anthropic.com') return Promise.reject(new Error('tests never call api.anthropic.com'));
+  return realFetch(input, init);
+};

@@ -4,6 +4,7 @@ import type { CardEnv } from '../adapters/telegram/cards/card.ts';
 import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
 import { PHOTO_KINDS } from '../adapters/telegram/cards/evidence-media.ts';
 import { candidatesMessage, CONTROL_COPY, controlReply } from '../adapters/telegram/cards/controls.ts';
+import { costReply, PICK_COST, projectCostText, taskCostText } from '../adapters/telegram/cards/cost.ts';
 import {
   evidenceArchive,
   logReply,
@@ -37,6 +38,7 @@ export const PEEK_COMMAND = 'peek';
 export const STATUS_COMMAND = 'status';
 export const EVIDENCE_COMMAND = 'evidence';
 export const LOG_COMMAND = 'log';
+export const COST_COMMAND = 'cost';
 
 /** A file under `ANTIPOD_OUT` is shown by a Peek only once it is this old: closed, not half-written (AD-8). */
 export const PEEK_SETTLE_MS = 2_000;
@@ -52,7 +54,19 @@ const COORDINATOR_STEPS: readonly string[] = ['test', 'release'];
 export interface ReadCommandsOptions {
   store: Pick<
     Store,
-    'getTask' | 'taskByNo' | 'tasksInStates' | 'queuedTasks' | 'getStage' | 'stagesOfTask' | 'stepRunsOfStage' | 'stepRunsOfTask' | 'latestCardOfTask' | 'listProjects'
+    | 'getTask'
+    | 'taskByNo'
+    | 'tasksInStates'
+    | 'queuedTasks'
+    | 'getStage'
+    | 'stagesOfTask'
+    | 'stepRunsOfStage'
+    | 'stepRunsOfTask'
+    | 'latestCardOfTask'
+    | 'listProjects'
+    | 'costSamplesOfTask'
+    | 'costSamplesOfProject'
+    | 'latestUsageSample'
   >;
   /** The live stream of a running Stage (`AgentRunner.observe`, AD-8). */
   runner: Pick<AgentRunner, 'observe'>;
@@ -71,9 +85,9 @@ interface Answer {
   replyTo: number | undefined;
 }
 
-type TaskCommand = typeof PEEK_COMMAND | typeof EVIDENCE_COMMAND | typeof LOG_COMMAND;
+type TaskCommand = typeof PEEK_COMMAND | typeof EVIDENCE_COMMAND | typeof LOG_COMMAND | typeof COST_COMMAND;
 
-const PICKS: Readonly<Record<TaskCommand, string>> = { peek: PICK_PEEK, evidence: PICK_EVIDENCE, log: PICK_LOG };
+const PICKS: Readonly<Record<TaskCommand, string>> = { peek: PICK_PEEK, evidence: PICK_EVIDENCE, log: PICK_LOG, cost: PICK_COST };
 
 /** The size of a regular file at `path`; undefined when there is none. */
 async function fileSize(path: string): Promise<number | undefined> {
@@ -108,7 +122,7 @@ async function filesUnder(dir: string): Promise<Array<{ path: string; mtimeMs: n
 }
 
 /**
- * The read-only commands (CAP-25, CAP-28 Peek and status, CAP-32): `/peek`, `/status`, `/evidence` and `/log`
+ * The read-only commands (CAP-25, CAP-28 Peek and status, CAP-31, CAP-32): `/peek`, `/status`, `/evidence`, `/log` and `/cost`
  * over the `/cancel` resolver, and their `Which Task?` buttons. Each reads rows and files and queues one silent
  * reply group; none applies a Coordinator event, writes an effect or runs Intake.
  */
@@ -135,6 +149,7 @@ export class ReadCommands {
       [STATUS_COMMAND, (input) => this.#status(input)],
       [EVIDENCE_COMMAND, (input) => this.#taskCommand(input, EVIDENCE_COMMAND)],
       [LOG_COMMAND, (input) => this.#taskCommand(input, LOG_COMMAND)],
+      [COST_COMMAND, (input) => this.#cost(input)],
     ];
   }
 
@@ -196,6 +211,7 @@ export class ReadCommands {
     const current = this.#store.getTask(task.id) ?? task;
     if (command === PEEK_COMMAND) await this.#peek(answer, current);
     else if (command === EVIDENCE_COMMAND) this.#evidenceArchive(answer, current);
+    else if (command === COST_COMMAND) this.#taskCost(answer, current);
     else await this.#log(answer, current);
   }
 
@@ -266,6 +282,37 @@ export class ReadCommands {
         running: all.filter((task) => task.project_id === other.id && RUNNING_STATES.includes(task.state)).length,
       }));
     this.#reply(input.chatId, () => statusReply({ tasks, links, elsewhere }, input.messageId));
+  }
+
+  // ------------------------------------------------------------------------------------------- /cost
+
+  /**
+   * `/cost` (CAP-31, AD-12): targeted like the other read commands (reply → `#n`), one Task's Stage samples;
+   * with no target, the Project's window, top Tasks and total. Reads `cost_samples` and `usage_samples` only.
+   */
+  #cost(input: CommandInput): void {
+    const project = input.project;
+    if (project === undefined) return;
+    const answer: Answer = { chatId: input.chatId, replyTo: input.messageId };
+    const target = resolveTarget(this.#store, project, input.replyTo, input.args);
+    if (target.kind === 'unknown') {
+      this.#text(answer, CONTROL_COPY.unknown(target.label, projectDisplayName(project.name)));
+      return;
+    }
+    // An unnumbered draft has no `#n` to show: a reply to its card counts as no target.
+    if (target.kind === 'task' && target.task.task_no !== null) {
+      this.#taskCost(answer, target.task);
+      return;
+    }
+    const samples = this.#store.costSamplesOfProject(project.id);
+    const tasks = new Map(this.#store.tasksInStates(TASK_STATES).filter((task) => task.project_id === project.id).map((task) => [task.id, task]));
+    const latest = this.#store.latestUsageSample();
+    this.#reply(answer.chatId, (env) => costReply(projectCostText({ samples, tasks, latest }, env), answer.replyTo));
+  }
+
+  #taskCost(answer: Answer, task: Task): void {
+    const samples = this.#store.costSamplesOfTask(task.id);
+    this.#reply(answer.chatId, () => costReply(taskCostText(task, samples), answer.replyTo, task.id));
   }
 
   // --------------------------------------------------------------------------------------- /evidence

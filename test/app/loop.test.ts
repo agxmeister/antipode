@@ -8,6 +8,7 @@ import { bootDaemon, type BootOptions, type Daemon } from '../../src/app/daemon.
 import { STUCK_TOAST } from '../../src/app/stuck.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import type { StepResult, StepRunner, StepSpec } from '../../src/core/ports/step-runner.ts';
+import type { WindowReader } from '../../src/core/ports/window-reader.ts';
 import { fakeCalls, setFakeRuns, type FakeRun } from '../helpers/claude.ts';
 import type { FakeClock } from '../helpers/clock.ts';
 import { createTempRemote, git, validRecipe, type TempRemote } from '../helpers/git.ts';
@@ -171,12 +172,16 @@ let updateId = 0;
 
 async function harness(
   runs: FakeRun[],
-  options: { budget?: number; tests?: ScriptedRun[]; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript; releases?: ReleaseRun[] } = {},
+  options: { budget?: number; tests?: ScriptedRun[]; recipe?: string; runner?: StepRunner; evidence?: EvidenceScript; releases?: ReleaseRun[]; windowReader?: WindowReader } = {},
 ): Promise<Harness> {
   const remote = createTempRemote();
   remote.commit({ 'antipod.yaml': options.recipe ?? validRecipe(), '.antipod/inbox/timer.yaml': contract(options.budget) });
   const { runner, specs, releaseSpecs } = scriptedRunner(options.tests ?? [{ outcome: 'exited', exit_code: 0 }], options.evidence, options.releases);
-  const { daemon, boot, clock, tg, fake } = await bootFakeDaemon({ runs, containerRunner: options.runner ?? runner });
+  const { daemon, boot, clock, tg, fake } = await bootFakeDaemon({
+    runs,
+    containerRunner: options.runner ?? runner,
+    ...(options.windowReader === undefined ? {} : { windowReader: options.windowReader }),
+  });
   const registered = await daemon.registration.register({ repo: remote.dir, chatId: CHAT_ID });
   if (!registered.ok) throw new Error(registered.reason);
   await holdBootstrap(daemon, registered.project.id);
@@ -639,6 +644,22 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     h.tg.pushUpdates(textUpdate(updateId, text, { replyTo: to, messageId }));
   }
 
+  it('with a window reader, the Review card ends with the cost line of the Task samples and their window share (spec 1-16)', async () => {
+    // Every read finds one more percent used in the same five-hour window: each Stage's share is known.
+    let used = 10;
+    const resets_at = '2026-11-08T17:00:00.000Z';
+    const windowReader: WindowReader = { read: async () => ({ five_hour: { utilization: used++, resets_at }, weekly: { utilization: 1, resets_at: '2026-11-12T00:00:00.000Z' } }) };
+    const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES, windowReader });
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    const samples = h.daemon.store.costSamplesOfTask(h.task.id);
+    expect(samples.map((sample) => sample.role)).toEqual(['implementer', 'validator', 'evidence-producer', 'validator']);
+    for (const sample of samples) expect(sample.share).toBeGreaterThan(0);
+    const share = samples.reduce((sum, sample) => sum + (sample.share ?? 0), 0);
+    const text = String(cards(h)[0]!.payload.params['text']);
+    expect(text.split('\n').at(-1)).toBe(`~620 tok · <1 min · ${share}% window`);
+  });
+
   it('in_review sends one silent media per row, then the loud card; Request changes and a Correction reply re-enter implementing with no budget unit (AC 1, AC 2)', async () => {
     const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
     const n = h.task.task_no!;
@@ -653,7 +674,12 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     expect(review.map((call) => call.payload['disable_notification'])).toEqual([true, true, false]);
     expect(review[0]!.payload['caption']).toBe(`<b>#${n} · AC1</b> ✅ the timer starts after a set`);
     expect(review[1]!.payload['caption']).toBe(`<b>#${n} · AC2</b> ⚠️ the default is 90 s · degraded: emulator only`);
-    expect(review[2]!.payload['text']).toBe([`<b>#${n} · Rest timer</b>`, '', 'Add a rest timer after each set.', '', 'AC1 ✅ AC2 ⚠️'].join('\n'));
+    // The cost line closes the card (spec 1-16): four agent Stages of the fake's 100 + 50 + 5 counted tokens,
+    // 1234 ms each; no reading (the fake Keychain has no item) and no calibration, so no share.
+    expect(review[2]!.payload['text']).toBe(
+      [`<b>#${n} · Rest timer</b>`, '', 'Add a rest timer after each set.', '', 'AC1 ✅ AC2 ⚠️', '', '~620 tok · <1 min · — window'].join('\n'),
+    );
+    expect(h.daemon.store.costSamplesOfTask(h.task.id)).toHaveLength(4);
     expect(cardButtons(h, 1)).toEqual(['Accept', 'Request changes']);
     const oldAccept = callbackOf(h, 1, 'Accept');
 

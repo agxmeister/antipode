@@ -1,0 +1,6 @@
+#!/bin/sh
+# A fake macOS `security` for tests (spine AD-24): the daemon's `anthropic-usage` reader runs `security` on
+# PATH, and a test must never read the Owner's Keychain or reach the usage endpoint. `test/setup.ts` puts this
+# directory first on PATH, so every read finds no Keychain item, as `security` reports a missing one.
+echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+exit 44

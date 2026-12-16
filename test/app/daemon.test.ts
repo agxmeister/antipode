@@ -159,6 +159,72 @@ describe('daemon', () => {
     expect(logOf(home).find((l) => l['event'] === 'notice')).toMatchObject({ notice_kind: 'usage_window_wait', task_id: task.id });
   });
 
+  it('Hold via estimate: no reading, a calibrated estimate at 88% holds a queued Task with the estimated resets_at (spec 1-16)', async () => {
+    const home = createTempHome();
+    const clock = fakeClock();
+    const daemon = await bootDaemon({ env: home.env, clock, windowReader: { read: async () => null } });
+    const project = await daemon.coordinator.createProject('p');
+    const earlier = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+    await daemon.coordinator.applyEvent(earlier.id, { type: 'pause' });
+    const now = clock.now().getTime();
+    const hour = 60 * 60 * 1000;
+    // 10k tokens took 4%; 220k tokens in the last 5 h → 88%, resetting 5 h after the oldest of them.
+    for (const [offset, tokens, share] of [
+      [-6 * hour, 10_000, 4],
+      [-4 * hour, 100_000, null],
+      [-1 * hour, 120_000, null],
+    ] as const) {
+      const id = ulid();
+      const at = new Date(now + offset).toISOString();
+      daemon.store.insertStage({ id, task_id: earlier.id, role: 'implementer', attempt: 1, status: 'succeeded', reason: null, created_at: at, started_at: at, ended_at: at });
+      daemon.store.insertCostSample({
+        stage_id: id,
+        task_id: earlier.id,
+        project_id: project.id,
+        role: 'implementer',
+        input_tokens: tokens,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cost_usd: null,
+        duration_ms: 60_000,
+        share,
+        weekly_share: share === null ? null : 1,
+        created_at: at,
+      });
+    }
+    const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+    await daemon.tick();
+    await daemon.coordinator.idle();
+    await daemon.executor.drain();
+    const resets_at = new Date(now - 4 * hour + 5 * hour).toISOString();
+    expect(daemon.store.getTask(task.id)).toMatchObject({ state: 'queued', waiting_reason: 'usage_window' });
+    expect(daemon.store.effectsOfTask(task.id)).toMatchObject([{ kind: 'notify', status: 'done', effect: { notice_kind: 'usage_window_wait', payload: { resets_at } } }]);
+    expect(daemon.store.latestUsageSample()).toMatchObject({ source: 'estimate', five_hour_resets_at: resets_at });
+    await daemon.stop('test');
+    const unreadable = logOf(home).filter((line) => line['event'] === 'usage_window_unreadable');
+    expect(unreadable).toHaveLength(1);
+    expect(logOf(home).some((line) => line['event'] === 'notice' && line['notice_kind'] !== 'usage_window_wait')).toBe(false);
+  });
+
+  it('No calibration: no reading and no sample with a known share leaves the gate open (spec 1-16)', async () => {
+    const home = createTempHome();
+    const daemon = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader: { read: async () => null } });
+    const project = await daemon.coordinator.createProject('p');
+    const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+    await daemon.tick();
+    expect(daemon.store.getTask(task.id)).toMatchObject({ state: 'implementing', waiting_reason: null });
+    expect(daemon.store.latestUsageSample()).toBeUndefined();
+    await daemon.stop('test');
+  });
+
+  it('without a windowReader the daemon reads the Keychain through `security` on PATH: the test fake has no item, so no reading', async () => {
+    const home = createTempHome();
+    const daemon = await bootDaemon({ env: home.env, clock: fakeClock() });
+    expect(await daemon.usage.read()).toBeNull();
+    await daemon.stop('test');
+  });
+
   it('wires the launch guard: with a full window a start_stage stays pending instead of failing no_handler', async () => {
     const home = createTempHome();
     const resets_at = '2026-11-08T15:00:00.000Z';

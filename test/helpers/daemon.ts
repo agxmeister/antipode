@@ -1,6 +1,7 @@
 import { expect } from 'vitest';
 import { bootDaemon, type BootOptions, type Daemon } from '../../src/app/daemon.ts';
 import type { StepRunner } from '../../src/core/ports/step-runner.ts';
+import type { WindowReader } from '../../src/core/ports/window-reader.ts';
 import { fakeClaudeDir, pathWithFakeClaude, setFakeRuns, type FakeRun } from './claude.ts';
 import { fakeClock, type FakeClock } from './clock.ts';
 import { createTempHome, OWNER_ID, type TempHome } from './home.ts';
@@ -27,6 +28,8 @@ export interface DaemonHarnessOptions {
   config?: Record<string, unknown>;
   /** The container step Runner (Podman has its own adapter test). */
   containerRunner?: StepRunner;
+  /** The usage-window reader; without one the fake `security` on PATH finds no Keychain item (no reading). */
+  windowReader?: WindowReader;
 }
 
 /** Daemons to stop after each test; a test that restarts one swaps it here. */
@@ -52,6 +55,7 @@ export async function bootFakeDaemon(options: DaemonHarnessOptions = {}): Promis
     timeZone: 'UTC',
     stageKillGraceMs: 300,
     ...(options.containerRunner === undefined ? {} : { containerRunner: options.containerRunner }),
+    ...(options.windowReader === undefined ? {} : { windowReader: options.windowReader }),
   };
   const daemon = await bootDaemon(boot);
   running.push(daemon);

@@ -64,6 +64,7 @@ describe('SqliteStore', () => {
       'capability_leases',
       'contract_sources',
       'contracts',
+      'cost_samples',
       'criteria',
       'demos',
       'draft_questions',
@@ -81,11 +82,36 @@ describe('SqliteStore', () => {
       'task_dependencies',
       'tasks',
       'telegram_messages',
+      'usage_samples',
     ]);
-    for (const table of ['tasks', 'task_dependencies', 'outbox', 'callbacks', 'telegram_messages', 'step_runs', 'capability_leases', 'contracts', 'criteria', 'draft_questions', 'contract_sources', 'intake_messages', 'parking_lot', 'evidence', 'demos']) {
+    for (const table of ['cost_samples', 'usage_samples', 'tasks', 'task_dependencies', 'outbox', 'callbacks', 'telegram_messages', 'step_runs', 'capability_leases', 'contracts', 'criteria', 'draft_questions', 'contract_sources', 'intake_messages', 'parking_lot', 'evidence', 'demos']) {
       const sql = ts.db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(table) as { sql: string };
       expect(sql.sql).toContain('STRICT');
     }
+  });
+
+  it('latestReading: the newest reading at or before the cutoff, skipping estimates, a taken_at tie broken by id (spec 1-16)', () => {
+    const ts = setup();
+    const row = (id: string, source: 'reading' | 'estimate', takenAt: string, used: number) =>
+      ts.store.insertUsageSample({
+        id,
+        five_hour_utilization: used,
+        five_hour_resets_at: '2026-11-08T14:00:00.000Z',
+        weekly_utilization: 1,
+        weekly_resets_at: '2026-11-12T00:00:00.000Z',
+        source,
+        taken_at: takenAt,
+      });
+    row('01A', 'reading', '2026-11-08T11:00:00.000Z', 10);
+    row('01C', 'reading', '2026-11-08T11:30:00.000Z', 30);
+    row('01B', 'reading', '2026-11-08T11:30:00.000Z', 20);
+    row('01D', 'estimate', '2026-11-08T11:45:00.000Z', 40);
+    row('01E', 'reading', '2026-11-08T12:00:00.001Z', 50);
+    expect(ts.store.latestReading('2026-11-08T12:00:00.000Z')).toMatchObject({ id: '01C', five_hour_utilization: 30 });
+    expect(ts.store.latestReading('2026-11-08T11:30:00.000Z')).toMatchObject({ id: '01C' });
+    expect(ts.store.latestReading('2026-11-08T11:29:59.999Z')).toMatchObject({ id: '01A' });
+    expect(ts.store.latestReading('2026-11-08T10:00:00.000Z')).toBeUndefined();
+    expect(ts.store.latestUsageSample('2026-11-08T12:00:00.000Z')).toMatchObject({ id: '01D', source: 'estimate' });
   });
 
   it('round-trips projects and tasks, patches tasks, and numbers them per Project', () => {

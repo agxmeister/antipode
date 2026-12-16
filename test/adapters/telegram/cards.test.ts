@@ -14,6 +14,9 @@ import {
 } from '../../../src/adapters/telegram/cards/card.ts';
 import { candidatesMessage, PICK_CANCEL } from '../../../src/adapters/telegram/cards/controls.ts';
 import { deliveryFailedCard } from '../../../src/adapters/telegram/cards/delivery-failed.ts';
+import { formatMinutes, formatShare, formatTokens, projectCostText, taskCostText } from '../../../src/adapters/telegram/cards/cost.ts';
+import { reviewCardText } from '../../../src/adapters/telegram/cards/review.ts';
+import type { CostSample, UsageSample } from '../../../src/core/domain/usage.ts';
 import { logText, messageLink, peekCaption, PICK_LOG, roleName, statusText, STATUS_PLACES } from '../../../src/adapters/telegram/cards/read-replies.ts';
 import { renderStuckCard, STUCK_CARD, STUCK_FOOTER } from '../../../src/adapters/telegram/cards/stuck-card.ts';
 import { TASK_STATES, taskSchema, type Task } from '../../../src/core/domain/task.ts';
@@ -272,5 +275,122 @@ describe('read-only replies (spec 1-15)', () => {
       String((drafts[0]!.payload.params['reply_markup'] as { inline_keyboard: Array<Array<{ callback_data: string }>> }).inline_keyboard[0]![0]!.callback_data).slice(3);
     expect(e.store.getCallback(id(candidatesMessage([t], 1, e)))?.command).toBe(PICK_CANCEL);
     expect(e.store.getCallback(id(candidatesMessage([t], 1, e, PICK_LOG)))?.command).toBe(PICK_LOG);
+  });
+});
+
+describe('the cost line and the Cost reply (spec 1-16, DESIGN cost-line)', () => {
+  const sample = (over: Partial<CostSample> & { stage_id: string; task_id: string; project_id: string }): CostSample => ({
+    role: 'implementer',
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 500_000,
+    cache_creation_input_tokens: 0,
+    cost_usd: null,
+    duration_ms: 0,
+    share: null,
+    weekly_share: null,
+    created_at: '2026-11-08T12:00:00.000Z',
+    ...over,
+  });
+
+  /** A Task with one inserted Stage per sample, so the rows satisfy their foreign keys. */
+  function withSamples(e: CardEnv & { ts: TestStore }, rows: Array<Partial<CostSample>>, overrides: Partial<Task> = {}) {
+    const project = insertProject(e.ts.store, null, `p-${Math.random()}`);
+    const task = insertTask(e.ts.store, project.id, { task_no: 12, title: 'Rest timer', ...overrides });
+    const samples = rows.map((row, index) => {
+      const stage_id = `${task.id}-s${index}`;
+      e.ts.store.insertStage({ id: stage_id, task_id: task.id, role: row.role ?? 'implementer', attempt: 1, status: 'succeeded', reason: null, created_at: '2026-11-08T12:00:00.000Z', started_at: null, ended_at: null });
+      const full = sample({ ...row, stage_id, task_id: task.id, project_id: project.id });
+      e.ts.store.insertCostSample(full);
+      return full;
+    });
+    return { project, task, samples };
+  }
+
+  it('formats tokens 850, 38k, 1.2M; minutes rounded, <1 min under one; share one decimal under 1', () => {
+    expect([formatTokens(850), formatTokens(38_400), formatTokens(1_200_000), formatTokens(999_600)]).toEqual(['850', '38k', '1.2M', '1M']);
+    expect([formatMinutes(59_999), formatMinutes(14 * 60_000 + 20_000), formatMinutes(90_000)]).toEqual(['<1 min', '~14 min', '~2 min']);
+    expect([formatShare([3, null, 1]), formatShare([0.4]), formatShare([null]), formatShare([])]).toEqual(['4% window', '0.4% window', '— window', '— window']);
+    expect(formatShare([0.96])).toBe('1% window');
+  });
+
+  it('Review line: three samples, 38k tokens, 14 min, shares 3 + 1 → the last block of the Review card', () => {
+    const e = env();
+    const { task } = withSamples(e, [
+      { input_tokens: 20_000, output_tokens: 2_000, cache_creation_input_tokens: 0, duration_ms: 8 * 60_000, share: 3 },
+      { role: 'validator', input_tokens: 10_000, output_tokens: 1_000, duration_ms: 4 * 60_000, share: null },
+      { role: 'evidence-producer', input_tokens: 4_000, output_tokens: 500, cache_creation_input_tokens: 500, duration_ms: 2 * 60_000, share: 1 },
+    ]);
+    const card = reviewCardText(task, 12, 1, e);
+    expect(card.split('\n').at(-1)).toBe('~38k tok · ~14 min · 4% window');
+    expect(card.split('\n').at(-2)).toBe('');
+  });
+
+  it('No share: estimator only, the line reads `— window`; no samples, no line', () => {
+    const e = env();
+    const { task } = withSamples(e, [{ input_tokens: 38_000, duration_ms: 14 * 60_000 }]);
+    expect(reviewCardText(task, 12, 1, e).split('\n').at(-1)).toBe('~38k tok · ~14 min · — window');
+    const bare = insertTask(e.ts.store, task.project_id, { task_no: 13, title: 'Other' });
+    expect(reviewCardText(bare, 13, 1, e)).toBe('<b>#13 · Other</b>');
+  });
+
+  it('/cost: This window, By Task (top 5 by tokens), This Project', () => {
+    const e = env();
+    const project = insertProject(e.ts.store, null, 'training');
+    const tasks = new Map<string, Task>();
+    const samples: CostSample[] = [];
+    for (let n = 1; n <= 6; n++) {
+      const task = insertTask(e.ts.store, project.id, { task_no: n, title: `Task ${n}` });
+      tasks.set(task.id, task);
+      samples.push(sample({ stage_id: `s${n}`, task_id: task.id, project_id: project.id, input_tokens: n * 1_000, duration_ms: 60_000, share: 1 }));
+    }
+    const latest: UsageSample = {
+      id: 'u',
+      five_hour_utilization: 42,
+      five_hour_resets_at: '2026-11-08T19:05:00.000Z',
+      weekly_utilization: 10,
+      weekly_resets_at: '2026-11-12T00:00:00.000Z',
+      source: 'reading',
+      taken_at: '2026-11-08T12:00:00.000Z',
+    };
+    expect(projectCostText({ samples, tasks, latest }, e).split('\n')).toEqual([
+      '<b>This window</b>',
+      '42% used · resets ~19:05',
+      '',
+      '<b>By Task</b>',
+      '#6 Task 6 · ~6k tok · ~1 min · 1% window',
+      '#5 Task 5 · ~5k tok · ~1 min · 1% window',
+      '#4 Task 4 · ~4k tok · ~1 min · 1% window',
+      '#3 Task 3 · ~3k tok · ~1 min · 1% window',
+      '#2 Task 2 · ~2k tok · ~1 min · 1% window',
+      '',
+      '<b>This Project</b>',
+      '~21k tok · ~6 min · 6% window',
+    ]);
+    expect(projectCostText({ samples, tasks, latest: undefined }, e).split('\n').slice(0, 2)).toEqual(['<b>This window</b>', '—']);
+    expect(projectCostText({ samples: [], tasks, latest }, e)).toBe('No usage recorded yet.');
+  });
+
+  it('/cost <n>: the title line, then one role line per Stage sample, oldest first; clipped to 4096', () => {
+    const e = env();
+    const { task, samples } = withSamples(
+      e,
+      [
+        { input_tokens: 12_000, duration_ms: 6 * 60_000, share: 3 },
+        { role: 'validator', input_tokens: 850, duration_ms: 30_000, share: null },
+        { role: 'evidence-producer', input_tokens: 2_000, duration_ms: 2 * 60_000, share: 0.5 },
+      ],
+      { title: 'Rest <timer>' },
+    );
+    expect(taskCostText(task, samples).split('\n')).toEqual([
+      '<b>#12 · Rest &lt;timer&gt;</b> · ~15k tok · ~9 min · 4% window',
+      'Implementer · ~12k tok · ~6 min · 3% window',
+      'Validator · ~850 tok · <1 min · — window',
+      'Evidence producer · ~2k tok · ~2 min · 0.5% window',
+    ]);
+    const many = Array.from({ length: 200 }, (_, i) => sample({ stage_id: `m${i}`, task_id: task.id, project_id: task.project_id, input_tokens: 1_000 }));
+    expect(visibleLength(taskCostText(task, many))).toBeLessThanOrEqual(TEXT_LIMIT);
+    expect(taskCostText(task, many).endsWith('…')).toBe(true);
+    expect(taskCostText(task, [])).toBe('No usage recorded yet.');
   });
 });

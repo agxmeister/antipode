@@ -9,6 +9,7 @@ import { RoleConfigResolver } from '../adapters/claude-cli/role-config.ts';
 import { GitRepo } from '../adapters/git/repo.ts';
 import { HostRunner, killSteps } from '../adapters/host/runner.ts';
 import { PodmanRunner } from '../adapters/podman/runner.ts';
+import { AnthropicUsageReader } from '../adapters/anthropic-usage/reader.ts';
 import { REGISTER_COMMAND } from '../adapters/telegram/poller.ts';
 import { TelegramMessenger } from '../adapters/telegram/messenger.ts';
 import { Coordinator } from '../core/coordinator/coordinator.ts';
@@ -16,6 +17,7 @@ import { Deadlines } from '../core/coordinator/deadlines.ts';
 import { EffectExecutor } from '../core/coordinator/effects.ts';
 import { recover } from '../core/coordinator/recovery.ts';
 import { Scheduler } from '../core/coordinator/scheduler.ts';
+import { UsageMeter } from '../core/coordinator/usage.ts';
 import { AntipodError } from '../core/domain/errors.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import type { StepRunner } from '../core/ports/step-runner.ts';
@@ -61,6 +63,8 @@ export interface Daemon {
   readonly executor: EffectExecutor;
   readonly deadlines: Deadlines;
   readonly scheduler: Scheduler;
+  /** Usage and cost (AD-12): the Scheduler's WindowReader and the `record_cost_sample` handler. */
+  readonly usage: UsageMeter;
   /** The Telegram surface; undefined when `secrets/antipod.env` has no `TELEGRAM_BOT_TOKEN` and no `telegramApi` was given. */
   readonly messenger: TelegramMessenger | undefined;
   /** The one registration path (AD-10); `/register` jobs run through it. */
@@ -90,7 +94,10 @@ export interface BootOptions {
   env?: NodeJS.ProcessEnv;
   /** Time source for the Coordinator, executor and deadlines; tests pass a fake. */
   clock?: Clock;
-  /** Usage-window reader; defaults to one that has no reading (the `anthropic-usage` adapter is story 1-16). */
+  /**
+   * The real usage-window reader the meter wraps; the `anthropic-usage` adapter (Keychain + OAuth usage
+   * endpoint) by default. Tests pass a fake: the endpoint is never called from a test.
+   */
   windowReader?: WindowReader;
   /** The grammY `Api` to use instead of one built from `TELEGRAM_BOT_TOKEN`; tests pass one with a transformer (AD-24). */
   telegramApi?: Api;
@@ -105,9 +112,6 @@ export interface BootOptions {
   /** The container step Runner instead of Podman; tests pass a fake (Podman has its own adapter test, AD-24). */
   containerRunner?: StepRunner;
 }
-
-/** No reading: the usage gate stays open (AD-12 fallback arrives with the estimator). */
-const noWindowReader: WindowReader = { read: async () => null };
 
 function errorFields(error: unknown): Record<string, unknown> {
   if (error instanceof AntipodError) {
@@ -141,6 +145,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
   let executor: EffectExecutor;
   let deadlines: Deadlines;
   let scheduler: Scheduler;
+  let usage: UsageMeter;
   let messenger: TelegramMessenger | undefined;
   let registration: Registration;
   let steps: Steps;
@@ -248,7 +253,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       const controls = new Controls({ store, coordinator, reply: (chatId, render) => telegram.replyControl(chatId, render) });
       for (const [command, handler] of controls.commands()) telegram.registerCommand(command, handler);
       for (const [command, definition] of controls.callbacks()) telegram.registerCallback(command, definition);
-      // `/peek`, `/status`, `/evidence`, `/log` and their buttons: read-only, no Coordinator event (spec 1-15).
+      // `/peek`, `/status`, `/evidence`, `/log`, `/cost` and their buttons: read-only, no Coordinator event (specs 1-15, 1-16).
       const readCommands = new ReadCommands({
         store,
         runner: agentRunner,
@@ -271,11 +276,20 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       log: logger,
     });
     deadlines = new Deadlines(clock, undefined, logger);
+    // One meter of usage and cost (AD-12): it stores every reading and falls back to its estimator.
+    const meter = new UsageMeter({
+      store,
+      reader: options.windowReader ?? new AnthropicUsageReader({ env: options.env ?? process.env, log: logger }),
+      clock,
+      log: logger,
+    });
+    usage = meter;
+    executor.register('record_cost_sample', (effect) => meter.recordStage(effect.stage_id));
     scheduler = new Scheduler({
       store,
       coordinator,
       executor,
-      windowReader: options.windowReader ?? noWindowReader,
+      windowReader: meter,
       clock,
       log: logger,
       policy: () => ({ limits: config.limits, usage: config.usage }),
@@ -412,6 +426,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     executor,
     deadlines,
     scheduler,
+    usage,
     messenger,
     registration,
     steps,

@@ -7,6 +7,7 @@ import type { Stage, StagePatch, StageStatus } from '../domain/stage.ts';
 import type { CapabilityLease, StepRun, StepRunEnd, StepRunStatus } from '../domain/step.ts';
 import type { Project, Task, TaskPatch, TaskState } from '../domain/task.ts';
 import type { CallbackRow, OutboxDraft, OutboxRow, TelegramMessageRow } from '../domain/telegram.ts';
+import type { CostSample, UsageSample } from '../domain/usage.ts';
 
 /**
  * The only data access the core uses (AD-1, AD-2). Synchronous, because `applyEvent` runs inside
@@ -173,6 +174,27 @@ export interface Store {
   clearLeases(): void;
   /** Whether any of `names` is leased by a Task of a Project other than `projectId` (AD-11 hint gate). */
   capabilityLeasedByOtherProject(projectId: string, names: readonly string[]): boolean;
+
+  /**
+   * Inserts the Stage's cost sample (AD-12); false, inserting nothing, when the Stage already has one.
+   * Only `core/coordinator/usage.ts` calls it.
+   */
+  insertCostSample(row: CostSample): boolean;
+  /** Sets the window shares of the Stage's cost sample once the reading after it is in (AD-12). */
+  setCostSampleShares(stageId: string, share: number | null, weeklyShare: number | null): void;
+  costSampleOfStage(stageId: string): CostSample | undefined;
+  /** The Task's cost samples, oldest first. */
+  costSamplesOfTask(taskId: string): CostSample[];
+  /** The Project's cost samples, oldest first. */
+  costSamplesOfProject(projectId: string): CostSample[];
+  /** Every cost sample, oldest first; only those created at or after `since` when given (the estimator, AD-12). */
+  costSamples(since?: string): CostSample[];
+  /** Records a window reading or estimate (AD-12). Only `core/coordinator/usage.ts` calls it. */
+  insertUsageSample(row: UsageSample): void;
+  /** The newest usage sample, of any source; the newest taken at or before `atOrBefore` when given. */
+  latestUsageSample(atOrBefore?: string): UsageSample | undefined;
+  /** The newest `reading` usage sample taken at or before `atOrBefore`; estimates are skipped (a Stage share's before side). */
+  latestReading(atOrBefore: string): UsageSample | undefined;
 
   /** Records a sent message; a repeat of the same `(chat_id, message_id)` replaces it. */
   insertTelegramMessage(row: TelegramMessageRow): void;

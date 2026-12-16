@@ -7,6 +7,7 @@ import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { CAPTION_LIMIT, clip, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type CardEnv, type InlineKeyboard } from './card.ts';
 import { correctionPrompt } from './correction-prompt.ts';
+import { costLine } from './cost.ts';
 import { evidenceMedia } from './evidence-media.ts';
 import { labelOf, RELEASE_LINES } from './release.ts';
 import type { NoticeInput } from './index.ts';
@@ -77,8 +78,8 @@ function changedLine(task: Task, env: CardEnv): string | undefined {
 /**
  * The Review card's text (DESIGN `review-card`): title, the `Re-review:` line when Integration after the
  * previous Accept sent the Task back, `Changed: …` from round 2 on, the contract goal,
- * the criteria strip (`⚠️` when any row of the criterion is Degraded), and the open Parking Lot lines; at
- * most five prose lines, a block that does not apply omitted.
+ * the criteria strip (`⚠️` when any row of the criterion is Degraded), the open Parking Lot lines and the
+ * cost line over the Task's samples; at most five prose lines, a block that does not apply omitted.
  */
 export function reviewCardText(task: Task, taskNo: number, round: number, env: CardEnv): string {
   const { store } = env;
@@ -119,6 +120,9 @@ export function reviewCardText(task: Task, taskNo: number, round: number, env: C
     if (shown.length < parked.length) lines.push(`🅿️ … and ${parked.length - shown.length} more parked`);
     blocks.push(lines);
   }
+  // The cost line closes the card, outside the prose budget; omitted while the Task has no samples (AD-12).
+  const cost = costLine(store.costSamplesOfTask(task.id));
+  if (cost !== undefined) blocks.push([cost]);
   let html = blocks.map((block) => block.join('\n')).join('\n\n');
   if (visibleLength(html) > TEXT_LIMIT) html = escapeHtml(clip(html.replace(/<[^>]*>/g, ''), TEXT_LIMIT));
   return html;

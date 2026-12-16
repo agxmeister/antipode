@@ -37,6 +37,11 @@ export const effectSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('back_online'), project_id: id, gap_ms: z.int().nonnegative() }),
   /** Strip the keyboard of the Task's card of Review round `round`; a new round has begun (AD-10). */
   z.strictObject({ kind: z.literal('retire_card'), task_id: id, round: z.int().positive() }),
+  /**
+   * Record the cost sample of a Stage whose result event carried `usage`, then take a fresh window reading
+   * for its share (AD-12); queued with the event, written by `core/coordinator/usage.ts` only.
+   */
+  z.strictObject({ kind: z.literal('record_cost_sample'), stage_id: id }),
   /** An Owner-facing card or notice of kind `notice_kind`, rendered by a `cards/` template of the Telegram adapter. */
   z.strictObject({
     kind: z.literal('notify'),

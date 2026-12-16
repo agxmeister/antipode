@@ -2,7 +2,7 @@
 title: 'Usage window and cost: real window reading, estimator, cost samples, Review cost line and /cost'
 type: 'feature'
 created: '2026-12-15'
-status: 'ready-for-dev'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
 baseline_commit: 'b66c9ea9a6d3b7f1bb41bf027f3d400e527fdba1'
@@ -76,13 +76,13 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/adapters/sqlite/migrations/0016-usage.ts`, `index.ts`, `src/core/ports/store.ts`, `src/adapters/sqlite/store.ts` -- tables and queries
-- [ ] `src/adapters/anthropic-usage/reader.ts` -- new adapter (injectable `fetch`, Keychain command, timeout)
-- [ ] `src/core/coordinator/usage.ts` -- `UsageMeter` (read + store + estimator, `recordStage`)
-- [ ] `src/core/domain/effects.ts`, `src/core/coordinator/coordinator.ts` -- `record_cost_sample`
-- [ ] `src/adapters/telegram/cards/cost.ts`, `review.ts`, `read-replies.ts` -- cost line, cost reply
-- [ ] `src/app/read-commands.ts`, `src/app/daemon.ts` -- `/cost`, wiring
-- [ ] `test/adapters/anthropic-usage/reader.test.ts`, `test/core/coordinator/usage.test.ts`, `test/app/read-commands.test.ts`, `test/adapters/telegram/cards.test.ts`, `test/app/daemon.test.ts` -- one test per matrix row, plus: a Stage result writes exactly one sample and a repeat effect run writes no second; the token never appears in logs; `/cost` writes no `stage_events`/`effects` rows
+- [x] `src/adapters/sqlite/migrations/0016-usage.ts`, `index.ts`, `src/core/ports/store.ts`, `src/adapters/sqlite/store.ts` -- tables and queries
+- [x] `src/adapters/anthropic-usage/reader.ts` -- new adapter (injectable `fetch`, Keychain command, timeout)
+- [x] `src/core/coordinator/usage.ts` -- `UsageMeter` (read + store + estimator, `recordStage`)
+- [x] `src/core/domain/effects.ts`, `src/core/coordinator/coordinator.ts` -- `record_cost_sample`
+- [x] `src/adapters/telegram/cards/cost.ts`, `review.ts`, `read-replies.ts` -- cost line, cost reply
+- [x] `src/app/read-commands.ts`, `src/app/daemon.ts` -- `/cost`, wiring
+- [x] `test/adapters/anthropic-usage/reader.test.ts`, `test/core/coordinator/usage.test.ts`, `test/app/read-commands.test.ts`, `test/adapters/telegram/cards.test.ts`, `test/app/daemon.test.ts` -- one test per matrix row, plus: a Stage result writes exactly one sample and a repeat effect run writes no second; the token never appears in logs; `/cost` writes no `stage_events`/`effects` rows
 
 **Acceptance Criteria:**
 - Given a booted daemon with a fake reader and the fake `claude`, when a Task reaches review, then its Review card ends with a cost line built from its samples.
@@ -90,9 +90,43 @@ context:
 
 ## Implementation Notes
 
+- Share "before" side: the newest `usage_samples` row with `source = 'reading'` taken at or before the Stage's `started_at` (`created_at` if it never started), via `Store.latestReading`. `resets_at` must be exactly equal (normalized ISO) on both sides, else the share is null.
+- The sample is inserted with null shares and `created_at` = the Stage's `ended_at` (now if unset), then the fresh reading is taken and `setCostSampleShares` fills them. A repeat run is a no-op when a share is set; when both shares are null (e.g. a crash between insert and update) it takes the reading again and sets them, never writing a second sample. The `record_cost_sample` effect is inserted before the transition's own effects, so the reading follows the Stage promptly.
+- `usage_window_unreadable` is logged (warn) by the meter once per stretch of unreadable reads, not on every poll. The adapter logs `usage_read_failed` at debug with a failure kind and its own message only.
+- Estimator: a window whose known-share samples total zero tokens counts as uncalibrated; the estimate is clamped at 0; an estimate needs both windows calibrated.
+- Test guard (AD-24): `test/setup.ts` puts `test/fixtures/fake-security/security` (no Keychain item, exit 44) first on `PATH` and refuses `fetch` to `api.anthropic.com`, so a daemon booted without a fake `windowReader` (including the child-process test) never reads the Owner's Keychain or calls the endpoint.
+- `pick_cost` is registered as the spec's Code Map asks, but `/cost` without a target answers with the Project view, so no `Which Task?` for it is sent today.
+
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Route | Evidence |
+|---|---|---|---|---|---|
+| 1 | verification-gap | before-reading cutoff (`taken_at <= start`) untested | medium | patch | pre-verified gap; test added (40/42/43 → share 3) and store `latestReading` test |
+| 2 | verification-gap | `resets_at` tolerance untested | medium | patch | tolerance removed (see 6); exact-equality test added |
+| 3 | verification-gap | `usage_window_unreadable` re-arm untested | low | patch | pre-verified gap; null → reading → null logs twice |
+| 4 | edge-case, blind | before side used newest sample of any source, nulling on an estimate | medium | patch | frozen text says "latest `reading` sample"; now `latestReading(atOrBefore)` |
+| 5 | edge-case, blind | crash/throw between insert and share update left shares null forever | medium | patch | repeat run returned on any existing sample; now refills when both shares null |
+| 6 | blind (self) | `SAME_RESET_MS` loosened frozen "resets_at differs" | medium | patch | conformed to exact equality; drift question deferred |
+| 7 | blind | `created_at` was effect run time, skewing estimator windows after backlog | low | patch | now `stage.ended_at` ?? now |
+| 8 | edge-case | `formatPercent` printed `1.0` for 0.95–1 | low | patch | `(0.96).toFixed(1)` = `1.0`; now rounds first |
+| 9 | edge-case, blind | endpoint may send `resets_at: null` for an idle window | maybe-false | defer | spike notes do not show the idle shape |
+| 10 | blind | post-Stage reading does not refresh the Scheduler's gate reading | medium | defer | `Scheduler.#reading` only changes in `#poll`; whether it should is unsettled |
+| 11 | edge-case, blind | `usage_samples` unbounded; estimator full scan | low | defer | ~1,440 rows/day; harmless at MVP scale |
+| 12 | edge-case | Review card notify drains before the last share is set | false | reject | executor drains `pendingEffects()` sequentially in insertion order; `record_cost_sample` is inserted first |
+| 13 | edge-case, blind | negative share within one window | low | reject | utilization within one `resets_at` does not fall in practice; guard adds a branch |
+| 14 | edge-case, blind | one uncalibrated window disables the whole estimate | low | reject | weekly is calibrated whenever five-hour is, except across a weekly reset; rare |
+| 15 | edge-case, blind | `/cost` window block can show a passed `resets_at` | low | reject | needs a long reader outage; spec says "latest sample" |
+| 16 | edge-case | over-limit Review card clip drops the cost line | low | reject | the prose budget keeps cards far under 4096 |
+| 17 | edge-case | `PICK_COST` registered but never sent | false | reject | Code Map asks for it; a stale button routes correctly |
+| 18 | edge-case | `read-replies.ts` listed but unchanged | false | reject | cost texts live in `cards/cost.ts`, which reuses `roleName`; no defect |
+| 19 | blind | concurrent Stages and interactive use counted in every overlapping share | false | reject | AD-12 keeps the delta method `[ASSUMPTION]`, unproven while Stages run concurrently |
+| 20 | edge-case | `record_cost_sample` reading delays later effects up to 10 s | low | reject | by design (Implementation Notes); typical read is sub-second |
+| 21 | blind | Stages ending without a result event record no sample | false | reject | the spec scopes samples to result events carrying `usage` |
+| 22 | blind | `/cost` loads every Task of every Project | low | reject | MVP scale; no user-visible effect |
+| 23 | blind | Keychain access prompt not surfaced as a notice | false | reject | frozen matrix: `usage_window_unreadable` logged, no notice |
+| 24 | blind | untested: Keychain timeout, `env` reaching `execFile`, `/cost` reply to an unnumbered draft | low | reject | thin wrappers over `execFile`; draft fallback is commented behaviour |
 
 ## Verification
 

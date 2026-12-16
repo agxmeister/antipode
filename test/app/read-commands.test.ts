@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteEvidenceStore } from '../../src/adapters/sqlite/evidence-store.ts';
 import { CONTROL_REPLY, TASK_CANDIDATES } from '../../src/adapters/telegram/cards/controls.ts';
 import { evidenceCaption } from '../../src/adapters/telegram/cards/evidence-media.ts';
+import { COST_REPLY } from '../../src/adapters/telegram/cards/cost.ts';
 import { EVIDENCE_ARCHIVE, LOG_FILE, LOG_REPLY, PEEK_REPLY, REVIEW_ARCHIVE, STATUS_REPLY } from '../../src/adapters/telegram/cards/read-replies.ts';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
 import { ReadCommands } from '../../src/app/read-commands.ts';
@@ -149,6 +150,25 @@ function harness() {
       const call = tg.callsOf('sendMessage').filter((c) => c['text'] === text).at(-1)!;
       expect(call['disable_notification']).toBe(true);
       return { text, kind: row.kind, replyTo: (call['reply_parameters'] as { message_id: number } | undefined)?.message_id };
+    },
+    /** A cost sample of a finished Stage of `task` (the meter's row, written directly). */
+    costSample(task: Task, role: string, inputTokens: number, durationMs: number, share: number | null, createdAt = NOW): void {
+      const stage = h.stage(task, { role, status: 'succeeded', created_at: createdAt });
+      ts.store.insertCostSample({
+        stage_id: stage.id,
+        task_id: task.id,
+        project_id: task.project_id,
+        role,
+        input_tokens: inputTokens,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cost_usd: null,
+        duration_ms: durationMs,
+        share,
+        weekly_share: share,
+        created_at: createdAt,
+      });
     },
     counts(): { events: number; effects: number } {
       const events = (ts.db.prepare('SELECT COUNT(*) AS n FROM stage_events').get() as { n: number }).n;
@@ -464,6 +484,81 @@ describe('/log (spec 1-15)', () => {
     expect(h.lastText().text).toBe('No Task #99 in Training.');
     await h.say('/evidence #x1');
     expect(h.lastText().text).toBe('No Task #x1 in Training.');
+  });
+});
+
+describe('/cost (spec 1-16)', () => {
+  it('/cost: two Tasks with samples → This window, By Task, This Project', async () => {
+    const h = harness();
+    const a = h.task(12, 'in_review', { title: 'Rest timer' });
+    const b = h.task(14, 'implementing', { title: 'Hinge' });
+    h.costSample(a, 'implementer', 30_000, 10 * MIN, 3);
+    h.costSample(a, 'validator', 8_000, 4 * MIN, 1, at(MIN));
+    h.costSample(b, 'implementer', 2_000, 30_000, null, at(2 * MIN));
+    h.ts.store.insertUsageSample({
+      id: ulid(),
+      five_hour_utilization: 42,
+      five_hour_resets_at: '2026-11-08T14:20:00.000Z',
+      weekly_utilization: 10,
+      weekly_resets_at: '2026-11-12T00:00:00.000Z',
+      source: 'reading',
+      taken_at: NOW,
+    });
+    const cmd = await h.say('/cost');
+    expect(h.lastText()).toEqual({
+      text: [
+        '<b>This window</b>',
+        '42% used · resets ~14:20',
+        '',
+        '<b>By Task</b>',
+        '#12 Rest timer · ~38k tok · ~14 min · 4% window',
+        '#14 Hinge · ~2k tok · <1 min · — window',
+        '',
+        '<b>This Project</b>',
+        '~40k tok · ~15 min · 4% window',
+      ].join('\n'),
+      kind: COST_REPLY,
+      replyTo: cmd,
+    });
+  });
+
+  it('/cost 12 and a reply to its card: the title line and one role line per Stage sample, oldest first', async () => {
+    const h = harness();
+    const t = h.task(12, 'in_review', { title: 'Rest timer' });
+    h.costSample(t, 'implementer', 30_000, 10 * MIN, 3);
+    h.costSample(t, 'validator', 8_000, 4 * MIN, null, at(MIN));
+    h.costSample(t, 'evidence-producer', 500, 20_000, 1, at(2 * MIN));
+    const expected = [
+      '<b>#12 · Rest timer</b> · ~39k tok · ~14 min · 4% window',
+      'Implementer · ~30k tok · ~10 min · 3% window',
+      'Validator · ~8k tok · ~4 min · — window',
+      'Evidence producer · ~500 tok · <1 min · 1% window',
+    ].join('\n');
+    let cmd = await h.say('/cost 12');
+    expect(h.lastText()).toEqual({ text: expected, kind: COST_REPLY, replyTo: cmd });
+    cmd = await h.say('/cost', { replyTo: h.card(t, 500, 'review_card') });
+    expect(h.lastText()).toEqual({ text: expected, kind: COST_REPLY, replyTo: cmd });
+  });
+
+  it('/cost empty: no samples in the Project, or none for the Task; an unknown number names the Project', async () => {
+    const h = harness();
+    h.task(12, 'queued');
+    let cmd = await h.say('/cost');
+    expect(h.lastText()).toEqual({ text: 'No usage recorded yet.', kind: COST_REPLY, replyTo: cmd });
+    cmd = await h.say('/cost #12');
+    expect(h.lastText()).toEqual({ text: 'No usage recorded yet.', kind: COST_REPLY, replyTo: cmd });
+    cmd = await h.say('/cost 99');
+    expect(h.lastText()).toEqual({ text: 'No Task #99 in Training.', kind: CONTROL_REPLY, replyTo: cmd });
+  });
+
+  it('/cost writes no stage_events or effects row and changes no Task', async () => {
+    const h = harness();
+    const t = h.task(12, 'in_review');
+    h.costSample(t, 'implementer', 30_000, 10 * MIN, 3);
+    const before = h.counts();
+    for (const text of ['/cost', '/cost 12', '/cost 99']) await h.say(text);
+    expect(h.counts()).toEqual(before);
+    expect(h.store.getTask(t.id)).toMatchObject({ state: 'in_review' });
   });
 });
 
