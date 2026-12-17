@@ -3,9 +3,11 @@
 - source_spec: `docs/implementation-artifacts/spec-1-1-scaffold-and-operations-envelope.md`
   summary: Add CLI tests for usage, help, unknown-command and extra-argument exit codes.
   evidence: `src/app/cli.ts` argument handling has no test, so an inverted exit code or a dropped `rest.length` guard would ship green (review pass 1, #3).
+  resolved: `test/app/cli.test.ts` "antipod argument handling" covers help/`-h`/no command, unknown command and option, and extra arguments.
 - source_spec: `docs/implementation-artifacts/spec-1-1-scaffold-and-operations-envelope.md`
   summary: Add a verify script or CI step that chains typecheck, lint, build and test, and smoke-runs `node dist/app/cli.js help`.
   evidence: `pnpm test` runs `src/` only, while launchd and upgrade run `dist/` (review pass 1, #5).
+  resolved: `pnpm verify` chains typecheck, lint, build and test, then runs `node dist/app/cli.js help`.
 - source_spec: `docs/implementation-artifacts/spec-1-1-scaffold-and-operations-envelope.md`
   summary: Revisit `antipod upgrade` ordering (migrate before kickstart) before the first destructive migration; consider stopping the agent first, or a pre-upgrade backup.
   evidence: unverified, medium if true. The old daemon checks the schema only at boot, so a failed kickstart leaves it on a newer schema; AD-23 fixes the order. Settle by checking whether any migration drops or renames columns (review pass 1, #10).
@@ -116,6 +118,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-13-bootstrap-gate-and-end-to-end-smoke-test.md`
   summary: Test that the Onboarding-blocked log document is the newest `test` run's log when a bootstrap fails `test` on a later lap.
   evidence: `failedRun` relies on `stepRunsOfTask` ordering `id DESC`; every smoke test has one matching run and asserts only the caption, so a flipped order would go unnoticed.
+  resolved: `test/adapters/sqlite/evidence-store.test.ts` asserts `stepRunsOfTask` returns one step's runs newest first, which `failedRun` takes as `[0]`.
 - source_spec: `docs/implementation-artifacts/spec-1-14-owner-messages-and-controls.md`
   summary: Messages about existing Tasks: Intake `amendment` and `cancel` with the Interpretation card (Confirm · Edit), amendments as a new contract version with restart, Stuck and Review card replies through Intake, and one clarifying question with Task or criterion buttons (CAP-10, CAP-14 amend, CAP-28 Stuck replies).
   evidence: Split from story 1-14 by the Owner on 2026-12-05 (spec ~2x the size limit); build it as a follow-up spec under 1-14 after the controls spec.

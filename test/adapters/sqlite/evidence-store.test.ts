@@ -144,4 +144,13 @@ describe('SqliteEvidenceStore (AD-8)', () => {
     }
     expect(ts.store.stepRunsOfStage(stageId).map((run) => run.id)).toEqual([ids[1], ids[0]]);
   });
+
+  it('stepRunsOfTask lists a Task’s runs of one step newest first (the Onboarding-blocked log is the newest)', () => {
+    const { ts, task } = setup();
+    const ids = [ulid(), ulid(), ulid(), ulid()];
+    for (const [i, id] of ids.entries()) {
+      ts.store.insertStepRun({ id, task_id: task.id, stage_id: null, step: i === 2 ? 'evidence' : 'test', runner: 'host', status: 'finished', outcome: 'exited', exit_code: 1, reason: null, started_at: NOW, ended_at: NOW });
+    }
+    expect(ts.store.stepRunsOfTask(task.id, 'test').map((run) => run.id)).toEqual([ids[3], ids[1], ids[0]]);
+  });
 });

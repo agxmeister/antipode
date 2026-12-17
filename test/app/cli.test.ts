@@ -7,6 +7,59 @@ import { createTempRemote, validRecipe } from '../helpers/git.ts';
 import { createTempHome } from '../helpers/home.ts';
 import { CHAT_ID, fakeTelegram } from '../helpers/telegram.ts';
 
+describe('antipod argument handling', () => {
+  function capture() {
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps = {
+      env: { ANTIPOD_HOME: '/nonexistent/antipod-cli-test' },
+      out: (l: string) => out.push(l),
+      err: (l: string) => err.push(l),
+      run: async () => {
+        throw new Error('argument handling must not run commands');
+      },
+    };
+    return { out, err, deps };
+  }
+
+  it('prints usage and exits 0 for help, --help and -h', async () => {
+    for (const argv of [['help'], ['--help'], ['-h'], ['migrate', '--help']]) {
+      const c = capture();
+      expect(await main(argv, c.deps)).toBe(0);
+      expect(c.out[0]).toMatch(/^Usage: antipod <command>/);
+      expect(c.err).toEqual([]);
+    }
+  });
+
+  it('prints usage and exits 2 with no command', async () => {
+    const c = capture();
+    expect(await main([], c.deps)).toBe(2);
+    expect(c.out[0]).toMatch(/^Usage: antipod <command>/);
+  });
+
+  it('exits 2 on an unknown command, naming it, then usage', async () => {
+    const c = capture();
+    expect(await main(['frobnicate'], c.deps)).toBe(2);
+    expect(c.err[0]).toBe('antipod: unknown command "frobnicate"');
+    expect(c.err[1]).toMatch(/^Usage: antipod <command>/);
+  });
+
+  it('exits 2 on an unknown option', async () => {
+    const c = capture();
+    expect(await main(['migrate', '--nope'], c.deps)).toBe(2);
+    expect(c.err[0]).toMatch(/^antipod: /);
+    expect(c.err[1]).toMatch(/^Usage: antipod <command>/);
+  });
+
+  it('exits 2 on extra arguments, before touching the instance', async () => {
+    for (const command of ['migrate', 'backup', 'plist', 'daemon', 'upgrade']) {
+      const c = capture();
+      expect(await main([command, 'extra', 'more'], c.deps)).toBe(2);
+      expect(c.err).toEqual([`antipod ${command}: unexpected arguments: extra more`]);
+    }
+  });
+});
+
 describe('antipod migrate', () => {
   it('migrates the instance database to the latest version', async () => {
     const home = createTempHome();

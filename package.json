@@ -16,7 +16,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "depcruise src --config .dependency-cruiser.cjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify": "pnpm typecheck && pnpm lint && pnpm build && pnpm test && node dist/app/cli.js help"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",
