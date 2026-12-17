@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { ANSWER, APPROVE, DISCARD, DRAFT_CARD, DROP, UNDO, USE_PROPOSAL } from '../adapters/telegram/cards/draft-card.ts';
 import { INTAKE_REPLY } from '../adapters/telegram/cards/intake-reply.ts';
@@ -561,6 +562,24 @@ export class Intake {
     const base = task.config_sha ?? (await this.#mainSha(project));
     if (base === null) throw new Error(`${project.name} has no main to branch from`);
     return this.#repo.addTaskWorktree(project.name, task.task_no, task.slug ?? slugOf(task.title ?? 'task'), base);
+  }
+
+  /**
+   * The launch gate in front of a non-Intake Stage (spec 1-8 follow-up): the Implementer of a feature Task
+   * launches on a Branch holding the latest contract version; any other Stage gets its worktree back when
+   * `cwd` is missing. Both steps are idempotent, so every Implementer launch (retries included) re-checks
+   * the contract and commits only when the Branch lacks it. A throw names the step, and the Stage runner
+   * turns it into a `launch` failure the Stuck card shows.
+   */
+  async prepareWorkspace(task: Task, stage: Stage, cwd: string): Promise<void> {
+    const contract = stage.role === 'implementer' && task.kind === 'feature';
+    if (!contract && existsSync(cwd)) return;
+    try {
+      if (contract) await this.commitContract({ kind: 'commit_contract', task_id: task.id });
+      else await this.prepareBranch({ kind: 'prepare_branch', task_id: task.id });
+    } catch (error) {
+      throw new Error(`${contract ? 'contract commit' : 'Branch setup'} failed: ${errorText(error)}`, { cause: error });
+    }
   }
 
   /**

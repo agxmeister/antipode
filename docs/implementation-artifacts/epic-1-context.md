@@ -4,7 +4,7 @@
 
 ## Goal
 
-Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon registers a Project from a Telegram group and turns Owner requests and repo-inbox files into approved Task Contracts. A deterministic, persisted Coordinator runs each Stage as a `claude -p` subprocess, Stages produce Evidence linked to each criterion, and the Owner judges the Review on a phone, then Accepts (Integration and Release follow) or requests changes. This is cut-line step 1. It must ship even if Android, voice, Unity and OpenSCAD are cut, and later epics only add Project types and voice on top of it. Stories 1.1–1.15 are done. What remains is usage window and cost (1.16) and Parking Lot promotion (1.17).
+Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon registers a Project from a Telegram group and turns Owner requests and repo-inbox files into approved Task Contracts. A deterministic, persisted Coordinator runs each Stage as a `claude -p` subprocess, Stages produce Evidence linked to each criterion, and the Owner judges the Review on a phone, then Accepts (Integration and Release follow) or requests changes. This is cut-line step 1. It must ship even if Android, voice, Unity and OpenSCAD are cut, and later epics only add Project types and voice on top of it. Stories 1.1–1.15 are done and usage window and cost (1.16) is implemented and in review. What remains is Parking Lot promotion (1.17), the epic's last story.
 
 ## Stories
 
@@ -48,8 +48,8 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 - **Usage and cost** go only through `core/coordinator/usage.ts`, the sole writer of `cost_samples` and `usage_samples`.
   - Stage tokens, estimated cost and duration arrive in the Stage result event and are recorded as an effect of it.
   - `WindowReader.read()` returns `{five_hour, weekly: {utilization, resets_at}}` or `null`. The adapter calls the undocumented OAuth usage endpoint with the Keychain token read on every call, mapping `five_hour` and `seven_day` (endpoint, headers and fields in `config-defaults.md`). A 401 or any schema change maps to `null`, and the core estimator over `cost_samples` takes over.
-  - The window is polled every `usage.poll_interval_ms` and sampled after every Stage; a Stage's share is the utilization delta. The resume estimate is `resets_at`.
-  - `/cost` reads `cost_samples` grouped by Task, Project or window. Read-only commands change no Task state.
+  - The window is polled every `usage.poll_interval_ms` and sampled after every Stage; a Stage's share is the five-hour utilization delta. The resume estimate is `resets_at`.
+  - `/cost` reads `cost_samples` grouped by Task or Project, and the latest `usage_samples` row for its window block. Read-only commands change no Task state.
 - **Intake is the only interpreter.** `promote_finding` (carrying Task and finding ids) is one of the three events that start Intake. `parking_lot.status` changes only by `promote_finding` (→ `promoted`, the draft storing `source_finding_id`) and `dismiss_finding` (→ `dismissed`). Findings are numbered `P<n>` per Task; `#n` is assigned at first draft and never reused.
 - **Telegram.** Every send or edit is an `outbox` row. Callbacks are `cb:<ulid>` resolving to a `callbacks` row bound to the expected state and `review_round`. HTML parse mode, one template module per card kind in `adapters/telegram/cards/`; captions ≤1024 and texts ≤4096 characters, truncated with `…`. `disable_notification` is set on everything except the Review card, Stuck, Release failed, Onboarding blocked and Registration failed.
 - **Tests** use in-memory port fakes in core; adapter tests use the fake `claude` on PATH, a grammY transformer, a temporary git remote, file-backed SQLite and a fake `WindowReader`. Never `~/.antipod`, the Owner's login or the real bot token.
@@ -67,7 +67,7 @@ Build the whole Antipode MVP loop end to end on the Owner's Mac. A single daemon
 
 ## Cross-Story Dependencies
 
-- **Done.** Stories 1.1–1.15 are done; new work builds on them and must not redo them.
-- **Story 1.16** fills the usage gate (1.3) with a real `WindowReader`, records cost from Stage results (1.7), adds the cost line to the Review card template (1.11) and the `/cost` command alongside the read-only commands (1.15).
-- **Story 1.17** builds on Triage parking (1.9), the Review card's Parking Lot block (1.11), Intake drafting (1.8, 1.14) and Task targeting (1.14).
+- **Done.** Stories 1.1–1.15 are done and 1.16 is in review; new work builds on them and must not redo them.
+- **Story 1.16** filled the usage gate (1.3) with a real `WindowReader`, records cost from Stage results (1.7), and added the Review card cost line (1.11) and `/cost` next to the read-only commands (1.15).
+- **Story 1.17** builds on Triage parking (1.9), the Review card's Parking Lot block (1.11), Intake drafting (1.8, 1.14), Task targeting (1.14) and the read-only command set (1.15) for `/parked`. It closes epic 1.
 - **Later epics.** Epic 2 (Android) reuses the Recipe, Runners and bootstrap. Epic 3 puts a `Transcriber` in front of Intake. Epic 4 adds Recipes and Role-Config MCPs.

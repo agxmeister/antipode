@@ -575,6 +575,56 @@ describe('Stages launch gating', () => {
   });
 });
 
+describe('Stages workspace gate (spec 1-8 follow-up)', () => {
+  it('a throwing prepareWorkspace fails the launch with its message as detail and never runs claude', async () => {
+    const home = createTempHome();
+    const paths = ensureHome(home.root);
+    const fake = fakeClaudeDir(home.root);
+    setFakeRuns(fake, [{ structured_output: DONE }]);
+    const ts = openTestStore();
+    const coordinator = new Coordinator({
+      store: ts.store,
+      clock: systemClock,
+      policy: () => ({ limits: { iteration_budget: 5, undo_accept_ms: 10_000, undo_discard_ms: 60_000 }, roles: {} }),
+    });
+    const calls: Array<[string, string, string]> = [];
+    const stages = new Stages({
+      store: ts.store,
+      coordinator,
+      runner: new ClaudeCliRunner({ clock: systemClock }),
+      resolver: new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: paths.roles }),
+      repo: { readFile: async () => undefined },
+      home: paths.root,
+      dataDir: paths.data,
+      secretsDir: paths.secrets,
+      runBin: paths.runBin,
+      config: () => ({ roles: { implementer: { timeout_ms: 60_000, retries: 0, max_turns: 10 } }, agent: { auth: 'subscription' } }),
+      baseEnv: { PATH: pathWithFakeClaude(), HOME: home.root },
+      prepareWorkspace: async (task, stage, cwd) => {
+        calls.push([task.id, stage.id, cwd]);
+        throw new Error('contract commit failed: disk full');
+      },
+    });
+    const project = await coordinator.createProject('training');
+    const now = new Date().toISOString();
+    const task = taskSchema.parse({
+      id: ulid(), project_id: project.id, kind: 'feature', task_no: 1, state: 'implementing', current_stage_id: null, budget_used: 1, budget_limit: 5,
+      review_round: 0, resume_state: null, stuck_reason: null, waiting_reason: null, undo_expires_at: null, config_sha: null, created_at: now, updated_at: now,
+    });
+    ts.store.insertTask(task);
+    const stageId = ulid();
+    ts.store.insertStage({ id: stageId, task_id: task.id, role: 'implementer', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    ts.store.updateTask(task.id, { current_stage_id: stageId, updated_at: now });
+
+    await stages.startStage({ kind: 'start_stage', stage_id: stageId, task_id: task.id, role: 'implementer', attempt: 1 });
+    await coordinator.idle();
+    expect(calls).toEqual([[task.id, stageId, join(paths.data, 'worktrees', 'training', '1')]]);
+    expect(ts.store.getStage(stageId)).toMatchObject({ status: 'failed', reason: LAUNCH, detail: 'contract commit failed: disk full' });
+    expect(fakeCalls(fake)).toEqual([]);
+    ts.close();
+  });
+});
+
 describe('the Implementer brief after Integration failed (AD-13)', () => {
   const base: LoopBrief = { role: 'implementer', title: 'Rest timer', goal: 'g', branch: 'antipod/3-rest-timer', criteria: [], laps: [], parked: [], budget: { used: 2, limit: 5 }, budgetSpent: false, blocked: false };
   const lap = { implementer: { status: 'done' as const, summary: 'one' }, blocking: [], nonblocking: [] };

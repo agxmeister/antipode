@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bootDaemon, type Daemon } from '../../src/app/daemon.ts';
@@ -9,7 +9,7 @@ import { INTAKE_FAILED_REPLY } from '../../src/adapters/telegram/messenger.ts';
 import { projectContract } from '../../src/core/domain/contract.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
 import type { Task } from '../../src/core/domain/task.ts';
-import { UNHANDLED_OUTPUT } from '../../src/app/stages.ts';
+import { LAUNCH, UNHANDLED_OUTPUT } from '../../src/app/stages.ts';
 import { holdBootstrap } from '../helpers/daemon.ts';
 import { fakeCalls, fakeClaudeDir, pathWithFakeClaude, setFakeRuns, type FakeRun } from '../helpers/claude.ts';
 import { fakeClock, type FakeClock } from '../helpers/clock.ts';
@@ -692,5 +692,65 @@ describe('Intake drafts from the inbox (CAP-6, AD-5)', () => {
     expect(git(h.remote.dir, 'ls-tree', '-r', '--name-only', 'main')).toContain('.antipod/inbox/a.yaml');
     // The Implementer launched on the committed tree.
     expect(fakeCalls(h.fake)[0]!.cwd).toBe(git(worktree, 'rev-parse', '--show-toplevel'));
+  });
+
+  /** An approved inbox contract, queued, with its worktree path. */
+  async function approved(h: Harness): Promise<{ task: Task; worktree: string }> {
+    await scanned(h);
+    await vi.waitFor(() => expect(h.cardSends()).toHaveLength(1));
+    const [draft] = h.tasks();
+    h.tap('Approve');
+    await vi.waitFor(() => expect(h.daemon.store.getTask(draft!.id)?.state).toBe('queued'));
+    await h.daemon.executor.drain();
+    const task = h.daemon.store.getTask(draft!.id)!;
+    return { task, worktree: join(h.daemon.paths.data, 'worktrees', 'training', String(task.task_no)) };
+  }
+
+  it('the launch gate rebuilds a missing worktree on its Branch, and retries a failed contract commit (spec 1-8 follow-up)', async () => {
+    const h = await harness([], { '.antipod/inbox/a.yaml': COMPLETE_CONTRACT });
+    const { task, worktree } = await approved(h);
+    const now = new Date().toISOString();
+    const stage = (role: string) => ({ id: ulid(), task_id: task.id, role, attempt: 1, status: 'starting' as const, reason: null, created_at: now, started_at: null, ended_at: null });
+    const branch = git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD');
+
+    // Implementer: a commit that fails names the step; once the cause is gone, the next launch commits.
+    rmSync(join(worktree, '.antipod', 'tasks'), { recursive: true, force: true });
+    writeFileSync(join(worktree, '.antipod', 'tasks'), 'not a directory');
+    await expect(h.daemon.intake.prepareWorkspace(task, stage('implementer'), worktree)).rejects.toThrow(/^contract commit failed: /);
+    rmSync(join(worktree, '.antipod', 'tasks'));
+    await h.daemon.intake.prepareWorkspace(task, stage('implementer'), worktree);
+    expect(git(worktree, 'log', '-1', '--format=%s')).toBe('antipod: contract v1');
+    const head = git(worktree, 'rev-parse', 'HEAD');
+    // Idempotent: a retry on a Branch that holds the version commits nothing.
+    await h.daemon.intake.prepareWorkspace(task, stage('implementer'), worktree);
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(head);
+
+    // Any other Stage: a missing worktree comes back on the same Branch, with its commits.
+    rmSync(worktree, { recursive: true, force: true });
+    await h.daemon.intake.prepareWorkspace(task, stage('validator'), worktree);
+    expect(git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(branch);
+    expect(git(worktree, 'rev-parse', 'HEAD')).toBe(head);
+
+    // A setup that fails names the step: the bare clone is unreadable.
+    rmSync(worktree, { recursive: true, force: true });
+    const clone = join(h.daemon.paths.data, 'repos', 'training.git');
+    renameSync(clone, `${clone}.away`);
+    await expect(h.daemon.intake.prepareWorkspace(task, stage('triage'), worktree)).rejects.toThrow(/^Branch setup failed: git /);
+    renameSync(`${clone}.away`, clone);
+  });
+
+  it('a contract commit that keeps failing fails each launch with the step named, never runs claude, and ends at the Stuck card (spec 1-8 follow-up)', async () => {
+    const h = await harness([{ structured_output: { status: 'done', summary: 'did it' } }], { '.antipod/inbox/a.yaml': COMPLETE_CONTRACT });
+    const { task, worktree } = await approved(h);
+    // A file where the projection's directory goes: every write of `.antipod/tasks/<n>.yaml` fails.
+    rmSync(join(worktree, '.antipod', 'tasks'), { recursive: true, force: true });
+    writeFileSync(join(worktree, '.antipod', 'tasks'), 'not a directory');
+    await h.daemon.coordinator.applyEvent(task.id, { type: 'scheduler_start' });
+    await vi.waitFor(() => expect(h.daemon.store.getTask(task.id)?.state).toBe('stuck'), { timeout: 10_000 });
+    expect(fakeCalls(h.fake)).toEqual([]);
+    const stages = h.daemon.store.stagesOfTask(task.id).filter((stage) => stage.role === 'implementer');
+    expect(stages.map((stage) => stage.reason)).toEqual([LAUNCH, LAUNCH, LAUNCH]);
+    for (const stage of stages) expect(stage.detail).toMatch(/^contract commit failed: /);
+    await vi.waitFor(() => expect(h.tg.callsOf('sendMessage').some((call) => String(call['text']).includes('last failure: launch (contract commit failed: '))).toBe(true));
   });
 });

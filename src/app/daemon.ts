@@ -324,6 +324,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       config: () => ({ roles: config.roles, agent: config.agent, intake: config.intake }),
       clock,
       baseEnv: options.env ?? process.env,
+      prepareWorkspace: (task, stage, cwd) => draftIntake.prepareWorkspace(task, stage, cwd),
       log: logger,
     });
     stages.setOutputHook(INTAKE_ROLE, draftIntake.outputHook);

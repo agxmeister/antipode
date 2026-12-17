@@ -63,6 +63,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-8-intake-drafts-from-text-and-the-inbox.md`
   summary: Make a failed `commit_contract` or `prepare_branch` block the Implementer `start_stage` and reach the Owner as an outbox notice, not only a `failed` effect row.
   evidence: `EffectExecutor.#runOne` marks a throwing effect `failed` and drains the next row, so the Implementer can start without the Branch projection and the Owner sees `⏳ Queued` with nothing following (review pass 1, #8).
+  resolved: implemented in `docs/implementation-artifacts/spec-1-8-branch-and-contract-before-launch.md`: the Stage launch gate commits the contract or rebuilds the worktree, and a failure is a `launch` failure that ends at the Stuck card with its detail.
 - source_spec: `docs/implementation-artifacts/spec-1-9-implement-validate-and-triage-loop.md`
   summary: Decide what `Raise budget +2` does on a Stuck card from `deps_unsatisfiable`; today it starts `implementing` with dependencies still unsatisfiable.
   evidence: The 1-9 frozen intent sends the card with both buttons on every entry to `stuck`, and AD-3 draws `stuck --budget_raised--> implementing` with no cause check (review pass 1, #10). Needs a correct-course.

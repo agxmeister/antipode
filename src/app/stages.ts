@@ -80,6 +80,12 @@ export interface StagesOptions {
    * Evidence-mode brief and verdict rule read the round's rows. Without it, a Task has no Evidence.
    */
   evidence?: EvidenceStore;
+  /**
+   * Runs before every non-Intake launch, ahead of the working-directory check, with that directory: makes
+   * sure the Branch and worktree exist and, for an Implementer, that they hold the contract (spec 1-8
+   * follow-up). A throw is a launch failure, so AD-4 retries the git work and the Stuck card carries the reason.
+   */
+  prepareWorkspace?: (task: Task, stage: Stage, cwd: string) => Promise<void>;
   /** Stamps Parking Lot rows; the system clock by default. */
   clock?: Clock;
   /** Where `PATH`, `HOME`, `LANG` and `TMPDIR` come from; `process.env` by default. */
@@ -361,6 +367,7 @@ export class Stages {
     await options.coordinator.setStageRetries(stage.id, limits.retries);
 
     const cwd = this.#cwd(project, task, stage.role);
+    if (stage.role !== INTAKE_ROLE && options.prepareWorkspace !== undefined) await options.prepareWorkspace(task, stage, cwd);
     if (!existsSync(cwd)) {
       throw new Error(`the working directory ${cwd} does not exist`);
     }
