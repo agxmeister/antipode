@@ -63,13 +63,61 @@ export function firstErrorLine(stderr: string): string {
   return lines.find((line) => /^(fatal|error):/.test(line)) ?? lines[0] ?? 'git failed';
 }
 
+/** Progress and advice lines that never say why git failed. */
+const NOISE = /^(Cloning into|To |hint:|remote: *$|remote: (Enumerating|Counting|Compressing|Total|Resolving|Processing|Writing))/;
+/** A ref line of a failed push: `! [remote rejected] a -> b (why)`; `why` may be missing. */
+const REJECTED_REF = /^! \[(remote rejected|rejected|remote failure)\][^(]*(?:\((.+)\))?$/;
+/** git's own summary of a failed push: the reason, if any, is on another line. */
+const GENERIC_PUSH = /^error: failed to push some refs/;
+
+/**
+ * Why git failed, for the one line the Owner sees (Owner decision 2026-12-18): the remote's own `remote:`
+ * lines first, then the `(<why>)` of a `! [remote rejected]`/`! [rejected]` ref line, then a `fatal:` or
+ * `error:` line other than the generic push summary, then that summary or the first line.
+ */
+export function gitReason(stderr: string): string {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !NOISE.test(line));
+  const remote = lines.filter((line) => line.startsWith('remote:')).map((line) => line.slice('remote:'.length).trim());
+  // A host's banner may come first: its `error:` line, when there is one, is the reason.
+  const said = remote.find((line) => /^(fatal|error)\b/i.test(line)) ?? remote[0];
+  if (said !== undefined) return said;
+  const rejected = lines.map((line) => REJECTED_REF.exec(line)).find((match) => match !== null);
+  if (rejected != null) return rejected[2] ?? rejected[1]!;
+  return lines.find((line) => /^(fatal|error):/.test(line) && !GENERIC_PUSH.test(line)) ?? lines[0] ?? 'git failed';
+}
+
+/** Whether the remote answered a push with a refusal (a `remote:` line or a rejected ref), not silence. */
+export function remoteRefused(stderr: string): boolean {
+  return stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .some((line) => (/^remote: *\S/.test(line) && !NOISE.test(line)) || REJECTED_REF.test(line));
+}
+
+/** The subcommand a git call ran, past `--git-dir <dir>` / `-C <dir>` and `-c` options; two words for `worktree`. */
+export function gitVerb(args: readonly string[]): string {
+  let i = 0;
+  while (i < args.length && args[i]!.startsWith('-')) i += args[i] === '--git-dir' || args[i] === '-C' || args[i] === '-c' ? 2 : 1;
+  const verb = args[i] ?? 'git';
+  return verb === 'worktree' && args[i + 1] !== undefined ? `${verb} ${args[i + 1]}` : verb;
+}
+
 class GitError extends Error {
+  readonly args: readonly string[];
   readonly stderr: string;
   readonly exitCode: number | string | undefined;
   readonly timedOut: boolean;
+  readonly reason: string;
 
+  /** Cause first, no command line (Owner decision 2026-12-18); the command and stderr go to the log. */
   constructor(args: readonly string[], stderr: string, exitCode: number | string | undefined, timedOut = false) {
-    super(`git ${args.join(' ')} failed: ${timedOut ? 'git timed out' : firstErrorLine(stderr)}`);
+    const reason = timedOut ? 'git timed out' : gitReason(stderr);
+    super(`git ${gitVerb(args)} failed: ${reason}`);
+    this.args = args;
+    this.reason = reason;
     this.stderr = stderr;
     this.exitCode = exitCode;
     this.timedOut = timedOut;
@@ -138,7 +186,7 @@ export class GitRepo implements Repo {
 
   async mainSha(name: string): Promise<string | undefined> {
     try {
-      return (await this.#git(['--git-dir', this.cloneDir(name), 'rev-parse', '--verify', '--quiet', `${MAIN_REF}^{commit}`])).trim();
+      return (await this.#git(['--git-dir', this.cloneDir(name), 'rev-parse', '--verify', '--quiet', `${MAIN_REF}^{commit}`], PROBE)).trim();
     } catch (error) {
       if (error instanceof GitError && error.exitCode === 1) return undefined;
       throw error;
@@ -270,7 +318,7 @@ export class GitRepo implements Repo {
     await rm(path, { recursive: true, force: true });
     await mkdir(this.worktreesDir(name), { recursive: true, mode: 0o700 });
     await this.#git(['--git-dir', dir, 'worktree', 'prune']);
-    const exists = await this.#git(['--git-dir', dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+    const exists = await this.#git(['--git-dir', dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], PROBE).then(
       () => true,
       () => false,
     );
@@ -305,7 +353,7 @@ export class GitRepo implements Repo {
     }
     for (const branch of new Set([...local, ...tracked])) {
       try {
-        await this.#git(['--git-dir', dir, 'push', '--quiet', 'origin', '--delete', `refs/heads/${branch}`]);
+        await this.#git(['--git-dir', dir, 'push', '--quiet', 'origin', '--delete', `refs/heads/${branch}`], PROBE);
       } catch (error) {
         // Already gone on the remote: nothing left to delete.
         if (!(error instanceof GitError && /remote ref does not exist|unable to delete .*: remote ref does not exist/i.test(error.stderr))) throw error;
@@ -327,7 +375,7 @@ export class GitRepo implements Repo {
 
   async isAncestor(name: string, ancestor: string, descendant: string): Promise<boolean> {
     try {
-      await this.#git(['--git-dir', this.cloneDir(name), 'merge-base', '--is-ancestor', ancestor, descendant]);
+      await this.#git(['--git-dir', this.cloneDir(name), 'merge-base', '--is-ancestor', ancestor, descendant], PROBE);
       return true;
     } catch (error) {
       if (error instanceof GitError && error.exitCode === 1) return false;
@@ -338,7 +386,8 @@ export class GitRepo implements Repo {
   async rebaseWorktree(name: string, taskNo: number): Promise<RebaseResult> {
     const path = join(this.worktreesDir(name), String(taskNo));
     try {
-      await this.#git(['-C', path, ...COMMIT_IDENTITY, 'rebase', '--quiet', '--autostash', MAIN_REF]);
+      // A conflict is an answer (`{ conflicts }`), not a failure to log.
+      await this.#git(['-C', path, ...COMMIT_IDENTITY, 'rebase', '--quiet', '--autostash', MAIN_REF], PROBE);
       return { ok: true };
     } catch (error) {
       // Not a stop on a conflict (no rebase in progress): a real failure.
@@ -367,7 +416,8 @@ export class GitRepo implements Repo {
         throw error;
       }
       if (!(await this.isAncestor(name, MAIN_REF, ref))) return 'moved';
-      throw error;
+      // `refused` only when the remote said no; a timeout or a lost connection keeps `git push failed: …`.
+      throw error instanceof GitError && !error.timedOut && remoteRefused(error.stderr) ? new Error(`push to main refused: ${error.reason}`, { cause: error }) : error;
     }
     // `main` has moved on the remote: a failing refresh of the tracking ref changes nothing about that.
     await this.fetch(name).catch(() => undefined);
@@ -387,7 +437,7 @@ export class GitRepo implements Repo {
   async #isWorktree(name: string, path: string): Promise<boolean> {
     if (!existsSync(path)) return false;
     try {
-      const out = await this.#git(['-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
+      const out = await this.#git(['-C', path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], PROBE);
       const [top, common] = out.trim().split('\n');
       return top !== undefined && common !== undefined && realpathSync(top) === realpathSync(path) && realpathSync(common) === realpathSync(this.cloneDir(name));
     } catch {
@@ -395,7 +445,22 @@ export class GitRepo implements Repo {
     }
   }
 
-  #git(args: readonly string[]): Promise<string> {
+  /**
+   * Runs git; a failure rejects with a `GitError` and logs the full command and stderr, at `debug` for a
+   * `probe` whose failure is an answer (a missing ref, not an ancestor, not a worktree), else at `warn`.
+   */
+  #git(args: readonly string[], options: { probe?: boolean } = {}): Promise<string> {
+    return this.#run(args).catch((error: unknown) => {
+      if (error instanceof GitError) {
+        const fields = { event: 'git_failed', args: [...args], exit_code: error.exitCode ?? null, timed_out: error.timedOut, stderr: tail(error.stderr.trim(), LOG_STDERR_MAX) };
+        if (options.probe === true) this.#log.debug(fields, 'git_failed');
+        else this.#log.warn(fields, 'git_failed');
+      }
+      throw error;
+    });
+  }
+
+  #run(args: readonly string[]): Promise<string> {
     return new Promise((resolve, reject) => {
       // No git call waits on an editor (a rebase picking up a commit message).
       const options = { env: { ...gitEnv(this.#secretsDir), GIT_EDITOR: 'true' }, maxBuffer: MAX_BUFFER, encoding: 'utf8' as const, timeout: this.#timeoutMs, killSignal: 'SIGKILL' as const };
@@ -408,6 +473,14 @@ export class GitRepo implements Repo {
       });
     });
   }
+}
+
+const PROBE = { probe: true } as const;
+/** The most of a failed call's stderr one log line carries: its end, where git says why. */
+const LOG_STDERR_MAX = 4096;
+
+function tail(text: string, max: number): string {
+  return text.length <= max ? text : `…${text.slice(text.length - max + 1)}`;
 }
 
 function unreachable(error: unknown): Error {

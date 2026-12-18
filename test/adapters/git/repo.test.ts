@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FETCH_REFSPEC, firstErrorLine, GitRepo, gitEnv, remoteUrl } from '../../../src/adapters/git/repo.ts';
+import { COMMIT_IDENTITY, FETCH_REFSPEC, firstErrorLine, GitRepo, gitEnv, gitReason, gitVerb, remoteRefused, remoteUrl } from '../../../src/adapters/git/repo.ts';
 import { RepoUnreachableError } from '../../../src/core/domain/errors.ts';
 import { ORIGIN_MAIN } from '../../../src/core/ports/repo.ts';
 import { createTempRemote, git, validRecipe } from '../../helpers/git.ts';
@@ -41,6 +41,47 @@ describe('firstErrorLine', () => {
   it('skips progress lines and prefers fatal/error lines', () => {
     expect(firstErrorLine("Cloning into bare repository 'x'...\nfatal: repository '/nope' does not exist\n")).toBe("fatal: repository '/nope' does not exist");
     expect(firstErrorLine('')).toBe('git failed');
+  });
+});
+
+describe('gitReason (Owner decision 2026-12-18)', () => {
+  it("prefers the remote's own lines, then a rejected ref's reason, then fatal/error over the generic push summary", () => {
+    const refused = [
+      'remote: protected branch: main',
+      'To /tmp/remote',
+      ' ! [remote rejected] antipod/2-rest-timer -> main (pre-receive hook declined)',
+      "error: failed to push some refs to '/tmp/remote'",
+    ].join('\n');
+    expect(gitReason(refused)).toBe('protected branch: main');
+    expect(gitReason(refused.split('\n').slice(1).join('\n'))).toBe('pre-receive hook declined');
+    expect(gitReason(" ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'\nhint: Updates were rejected")).toBe('fetch first');
+    expect(gitReason("remote: Enumerating objects: 5, done.\nremote: Total 3\nremote:\nerror: failed to push some refs to 'x'")).toBe("error: failed to push some refs to 'x'");
+    expect(gitReason("Cloning into bare repository 'x'...\nfatal: repository '/nope' does not exist\n")).toBe("fatal: repository '/nope' does not exist");
+    expect(gitReason("error: failed to push some refs to 'x'\nfatal: the remote end hung up")).toBe('fatal: the remote end hung up');
+    expect(gitReason('')).toBe('git failed');
+  });
+
+  it("takes a host's error line over a banner, and a rejected ref with no reason or a remote failure", () => {
+    expect(gitReason('remote: ----------------\nremote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: ----------------')).toBe('error: GH006: Protected branch update failed for refs/heads/main.');
+    expect(gitReason(" ! [remote failure]  a -> main (remote failed to report status)\nerror: failed to push some refs to 'x'")).toBe('remote failed to report status');
+    expect(gitReason(" ! [remote rejected] a -> main\nerror: failed to push some refs to 'x'")).toBe('remote rejected');
+  });
+
+  it('remoteRefused: a remote line or a rejected ref is a refusal; a lost connection or progress alone is not', () => {
+    expect(remoteRefused('remote: protected branch: main\nerror: failed to push some refs')).toBe(true);
+    expect(remoteRefused(' ! [rejected] a -> main (fetch first)')).toBe(true);
+    expect(remoteRefused("fatal: Could not read from remote repository.\nerror: failed to push some refs to 'x'")).toBe(false);
+    expect(remoteRefused('remote: Enumerating objects: 3, done.\nremote:\nfatal: the remote end hung up unexpectedly')).toBe(false);
+  });
+});
+
+describe('gitVerb', () => {
+  it('skips --git-dir, -C and -c options and names worktree subcommands', () => {
+    expect(gitVerb(['--git-dir', '/a/b.git', 'push', '--quiet', 'origin', 'x:y'])).toBe('push');
+    expect(gitVerb(['-C', '/w', ...COMMIT_IDENTITY, 'commit', '-m', 'm'])).toBe('commit');
+    expect(gitVerb(['--git-dir', '/a', 'worktree', 'add', '--quiet', '/p', 'b'])).toBe('worktree add');
+    expect(gitVerb(['clone', '--bare', '--', 'url', '/dir'])).toBe('clone');
+    expect(gitVerb(['--version'])).toBe('git');
   });
 });
 
@@ -368,12 +409,30 @@ describe('GitRepo (temporary local remote, AD-24)', () => {
       const { remote, repo } = await branchOnMain();
       const before = git(remote.dir, 'rev-parse', 'main');
       preReceive(remote, 'echo "protected branch: main" >&2\nexit 1');
-      // The message keeps git's own `error:` line; the remote's reason stays in the stderr only (deferred-work).
-      await expect(repo.fastForwardMain('p', 'antipod/4-timer')).rejects.toMatchObject({
-        message: expect.stringMatching(/ push .* failed: error: failed to push some refs/),
-        stderr: expect.stringContaining('protected branch: main'),
-      });
+      // Cause first, no command line (Owner decision 2026-12-18).
+      await expect(repo.fastForwardMain('p', 'antipod/4-timer')).rejects.toThrow(/^push to main refused: protected branch: main$/);
       expect(git(remote.dir, 'rev-parse', 'main')).toBe(before);
+    });
+
+    it('any other git failure reads `git <subcommand> failed: <reason>`, and the log keeps the command and stderr', async () => {
+      const { data, secrets } = setup();
+      const logged: Array<[string, Record<string, unknown>]> = [];
+      const log = { debug: (f: Record<string, unknown>) => logged.push(['debug', f]), info() {}, warn: (f: Record<string, unknown>) => logged.push(['warn', f]), error() {} };
+      const repo = new GitRepo({ dataDir: data, secretsDir: secrets, log });
+      const failure = (await repo.addTaskWorktree('missing', 1, 'x', 'HEAD').then(
+        () => new Error('resolved'),
+        (error: unknown) => error,
+      )) as Error;
+      expect(failure.message).toMatch(/^git worktree prune failed: fatal: /);
+      // No command line: the absolute clone path stays out of the message unless git's own reason names it.
+      expect(failure.message).not.toContain('--git-dir');
+      const warn = logged.find(([level]) => level === 'warn')![1];
+      expect(warn).toMatchObject({ event: 'git_failed', args: expect.arrayContaining(['--git-dir', 'worktree', 'prune']) });
+      expect(String(warn['stderr'])).not.toBe('');
+      // A probe's failure is logged at debug, never warn.
+      logged.length = 0;
+      await expect(repo.mainSha('missing')).rejects.toThrow(/^git rev-parse failed: /);
+      expect(logged.map(([level, fields]) => [level, fields['event']])).toEqual([['debug', 'git_failed']]);
     });
 
     it('a push refused because main moved after the ancestor check is main_moved, not an error', async () => {

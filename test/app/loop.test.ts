@@ -1020,8 +1020,9 @@ describe('Integration and Release (CAP-29, CAP-30; AD-5, AD-13)', () => {
     await vi.waitFor(() => expect(h.stateOf()).toBe('stuck'), { timeout: 30_000 });
     const validators = h.daemon.store.stagesOfTask(h.task.id, 'validator').filter((stage) => stage.reason === 'merge');
     expect(validators.map((stage) => stage.attempt)).toEqual([1, 2, 3]);
-    // Today the clipped detail is mostly the git command line; the remote's reason is lost (deferred-work, spec 1-12).
-    for (const stage of validators) expect(stage.detail).toMatch(/^git .* push --quiet origin /);
+    // Cause first, no command line (Owner decision 2026-12-18).
+    for (const stage of validators) expect(stage.detail).toBe('push to main refused: protected branch: main');
+    await vi.waitFor(() => expect(h.daemon.store.getTask(h.task.id)?.stuck_reason).toBe('validator Stage failed 3 times; last failure: merge (push to main refused: protected branch: main)'));
     expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(before);
     // The Branch itself was pushed before the refusal.
     expect(git(h.remote.dir, 'rev-parse', `refs/heads/${branchOf(h)}`)).not.toBe(before);
