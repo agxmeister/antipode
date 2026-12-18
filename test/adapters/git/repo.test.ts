@@ -356,5 +356,33 @@ describe('GitRepo (temporary local remote, AD-24)', () => {
       expect(await repo.fastForwardMain('p', 'antipod/4-timer')).toBe('moved');
       expect(git(remote.dir, 'rev-parse', 'main')).toBe(other);
     });
+
+    /** A pre-receive hook in the remote running `body` (sh) on every push. */
+    function preReceive(remote: ReturnType<typeof createTempRemote>, body: string): void {
+      const hook = join(remote.dir, '.git', 'hooks', 'pre-receive');
+      writeFileSync(hook, `#!/bin/sh\n${body}\n`);
+      chmodSync(hook, 0o755);
+    }
+
+    it('a push the remote refuses while main stays put throws the refusal; main is unchanged', async () => {
+      const { remote, repo } = await branchOnMain();
+      const before = git(remote.dir, 'rev-parse', 'main');
+      preReceive(remote, 'echo "protected branch: main" >&2\nexit 1');
+      // The message keeps git's own `error:` line; the remote's reason stays in the stderr only (deferred-work).
+      await expect(repo.fastForwardMain('p', 'antipod/4-timer')).rejects.toMatchObject({
+        message: expect.stringMatching(/ push .* failed: error: failed to push some refs/),
+        stderr: expect.stringContaining('protected branch: main'),
+      });
+      expect(git(remote.dir, 'rev-parse', 'main')).toBe(before);
+    });
+
+    it('a push refused because main moved after the ancestor check is main_moved, not an error', async () => {
+      const { remote, repo } = await branchOnMain();
+      // Another merge lands between the ancestor check and the push: the hook moves main, then refuses.
+      const other = remote.commit({ 'other.txt': 'x' }, 'other');
+      preReceive(remote, `env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main ${other}\nexit 1`);
+      expect(await repo.fastForwardMain('p', 'antipod/4-timer')).toBe('moved');
+      expect(git(remote.dir, 'rev-parse', 'main')).toBe(other);
+    });
   });
 });

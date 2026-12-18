@@ -1009,6 +1009,24 @@ describe('Integration and Release (CAP-29, CAP-30; AD-5, AD-13)', () => {
     expect(git(h.remote.dir, 'rev-list', '--merges', '--count', 'main')).toBe('0');
   });
 
+  it('the remote refuses the push to main: stage_failed(merge) with the refusal as detail, retried, then stuck; main untouched', async () => {
+    const h = await harness([...ROUND, REVALIDATE, REVALIDATE, REVALIDATE, HOLD], { recipe: RELEASE_RECIPE, evidence: EVIDENCE_FILES });
+    const before = git(h.remote.dir, 'rev-parse', 'main');
+    // Branch pushes pass; only `main` is protected.
+    const hook = join(h.remote.dir, '.git', 'hooks', 'pre-receive');
+    writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do\n  if [ "$ref" = refs/heads/main ]; then echo "protected branch: main" >&2; exit 1; fi\ndone\n', { mode: 0o755 });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('stuck'), { timeout: 30_000 });
+    const validators = h.daemon.store.stagesOfTask(h.task.id, 'validator').filter((stage) => stage.reason === 'merge');
+    expect(validators.map((stage) => stage.attempt)).toEqual([1, 2, 3]);
+    // Today the clipped detail is mostly the git command line; the remote's reason is lost (deferred-work, spec 1-12).
+    for (const stage of validators) expect(stage.detail).toMatch(/^git .* push --quiet origin /);
+    expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(before);
+    // The Branch itself was pushed before the refusal.
+    expect(git(h.remote.dir, 'rev-parse', `refs/heads/${branchOf(h)}`)).not.toBe(before);
+  });
+
   it('release fails: release_failed with a loud notice and buttons, main kept; Retry release runs it again and releases', async () => {
     const h = await harness([...ROUND, REVALIDATE, HOLD], {
       recipe: RELEASE_RECIPE,

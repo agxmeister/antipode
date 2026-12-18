@@ -11,6 +11,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-1-scaffold-and-operations-envelope.md`
   summary: Revisit `antipod upgrade` ordering (migrate before kickstart) before the first destructive migration; consider stopping the agent first, or a pre-upgrade backup.
   evidence: unverified, medium if true. The old daemon checks the schema only at boot, so a failed kickstart leaves it on a newer schema; AD-23 fixes the order. Settle by checking whether any migration drops or renames columns (review pass 1, #10).
+  resolved: settled 2026-12-18 for the current schema: migrations 0001–0016 only add tables and nullable or defaulted columns (no drop, rename or table rebuild), so an old daemon runs on the newer schema. Reopen with the first destructive migration.
 - source_spec: `docs/implementation-artifacts/spec-1-2-coordinator-core.md`
   summary: Make Integration and Release effects safe under pause, cancel or amendment: the `integrate`/`run_release` handler must re-check Task state before each step and `resume` must not queue a second one.
   evidence: medium. `pause` from `integrating` (allowed by AD-3) leaves the pending `integrate` effect running and `resume` re-enters `integrating`, pushing another `integrate`. Settle in story 1-12 with a state check in the handler and idempotency per Task, or a new cancel effect (review pass 1, #12).
@@ -113,6 +114,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-12-integration-and-release.md`
   summary: Test the fast-forward push-error branches of `GitRepo.fastForwardMain` (`stage_failed(merge)`, and a push rejected because `main` moved after the ancestor check).
   evidence: No test reaches the `catch` in `fastForwardMain`; reproducing the race needs a pre-receive hook on the temp remote, and only the failure reason text differs.
+  resolved: `test/adapters/git/repo.test.ts` covers a refused push (throws, `main` unchanged) and `main` moving between the ancestor check and the push (`moved`); `test/app/loop.test.ts` takes a refused push to `main` through `stage_failed(merge)`, retries and `stuck`.
 - source_spec: `docs/implementation-artifacts/spec-1-12-integration-and-release.md`
   summary: A Task left in `integrating` by a build before 1-12 has no Stage row and no pending effect, so it never progresses (medium, unverified).
   evidence: Before 1-12 `integrate {task_id}` had no handler; settle by checking the Owner's instance for a Task in `integrating` and, if any, pausing and resuming it or adding a boot repair.
@@ -175,3 +177,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-16-usage-window-and-cost.md`
   summary: `usage_samples` gets a row on every Scheduler poll (about 1,440 a day) with no retention, and the estimator loads all of `cost_samples` on each unreadable poll and each Stage.
   evidence: `UsageMeter.#sample` inserts on every read; `estimate()` calls `costSamples()` without `since`. Harmless at MVP scale; needs a retention rule or a bounded query as history grows. Low.
+
+- source_spec: `docs/implementation-artifacts/spec-1-12-integration-and-release.md`
+  summary: A git failure's Stage detail should lead with the cause, not the command line: on a refused push to `main` the Stuck card reads `last failure: merge (git --git-dir /…/repos/training.git push --quiet origin refs/heads/antipod/2-rest-timer:refs/heads/main failed: error: failed to…)`, and the remote's reason (`remote: protected branch: main`, `! [remote rejected] … (pre-receive hook declined)`) never appears.
+  evidence: medium. `GitError` puts `git <args>` with absolute paths first and `firstErrorLine` prefers git's generic `error: failed to push some refs` over `remote:` lines; `oneLineDetail` clips at 200 characters. Seen in `test/app/loop.test.ts` ("the remote refuses the push to main"). The same shape reaches any launch or step detail built from a `GitError` (e.g. spec 1-8 follow-up `Branch setup failed: git …`). The fix changes every git error's text, so the wording is an Owner/UX choice.
