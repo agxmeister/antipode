@@ -29,7 +29,7 @@ companions:
 | --- | --- | --- |
 | Domain | `src/core/domain/` | Task, Contract, Criterion, Recipe, Evidence, Stage, Parking Lot, Cost — types, `zod` schemas, Stage output schemas, errors |
 | Coordinator | `src/core/coordinator/` | `transitions.ts`, `scheduler.ts`, `effects.ts`, `recovery.ts`, `usage.ts` |
-| Ports | `src/core/ports/` | `AgentRunner`, `StepRunner`, `Repo`, `Messenger`, `Store`, `EvidenceStore`, `WindowReader`, `Transcriber`, `Clock` |
+| Ports | `src/core/ports/` | `AgentRunner`, `StepRunner`, `Repo`, `Messenger`, `Store`, `EvidenceStore`, `WindowReader`, `Transcriber`, `Clock`, `Alerter` |
 | Adapters | `src/adapters/<name>/` | `telegram`, `claude-cli`, `podman`, `host`, `git`, `sqlite`, `anthropic-usage`, `whisper`, `evidence-render` |
 | Composition | `src/app/` | config loading, wiring, daemon entry, `antipod` CLI, local socket server |
 
@@ -43,6 +43,7 @@ companions:
 | `WindowReader` | `anthropic-usage` (OAuth usage endpoint), with the core estimator as fallback |
 | `Transcriber` | `whisper` |
 | `Clock` | `app` (monotonic + wall) |
+| `Alerter` | `host` (desktop notification) |
 
 ```mermaid
 flowchart LR
@@ -215,13 +216,14 @@ The generic events (`cancel`, `pause`/`resume`, `amended`, `stage_retries_exhaus
 
 ### AD-10 — Telegram adapter: long polling, persisted outbox, state-bound callbacks [ADOPTED]
 
-- **Binds:** FR-1, FR-26, FR-27, FR-28, NFR-2, NFR-6
+- **Binds:** FR-1, FR-26, FR-27, FR-28, NFR-2, NFR-5, NFR-6
 - **Prevents:** duplicate or lost messages across restarts; interleaved Reviews; a tap on an old card acting on a new round; one failed media send blocking a chat
 - **Rule:**
   - One bot per instance, long polling, no public URL. The last processed `update_id` is persisted; an update at or below it is ignored. Only the Owner's Telegram user id (`owner.telegram_user_id` in `config.yaml`) is honoured; it also gates `/register`, which is the only registration path (the `antipod register` CLI calls the same code with `--chat-id`). `/register` refuses a chat that is not a supergroup or in which the bot cannot read all messages (not admin and privacy mode on), with the reason. The adapter reacts `👀` before any processing; after `intake.retries` failures it replaces the reaction with `👎` and a reply (`❌` is not in Telegram's reaction set).
-  - Every outbound message or edit is an `outbox` row `{chat_id, sequence, kind, payload, task_id?, target_message_id?, sent_message_id?, attempts}`; the sender drains one chat in sequence order and never starts a second Review sequence in a chat before the previous Review card is sent. After `outbox.retries` failed attempts a row is marked `failed`, skipped, and a loud delivery-failure notice is queued. `disable_notification` is set on every kind except `review_card`, `stuck_card`, `release_failed`, `onboarding_blocked`, `registration_failed`.
+  - Every outbound message or edit is an `outbox` row `{chat_id, sequence, kind, payload, task_id?, target_message_id?, sent_message_id?, attempts}`; the sender drains one chat in sequence order and never starts a second Review sequence in a chat before the previous Review card is sent. After `outbox.retries` failed attempts a row is marked `failed`, skipped, and a loud delivery-failure notice is queued. `disable_notification` is set on every kind except `review_card`, `stuck_card`, `release_failed`, `onboarding_blocked`, `registration_failed`, `telegram_down`, and `telegram_back` after a `token_rejected` outage.
   - `callback_data` is `cb:<ulid>` resolving to `callbacks {command, task_id, round, expires_at?}`. A row is valid iff the Task is in the state its command expects and `round = tasks.review_round`; `expires_at` is used only by undo commands. When a new round begins, the previous round's card keyboard is stripped (effect `retire_card`); a return to `in_review` through `undone` or `resume` keeps the current card, which is edited back to its Review keyboard; a stale tap on a Review card gets the "replaced" toast and a reply pointing to the current card. A Stuck card's commands are valid only on the Task's newest Stuck card. A stale tap on any other card gets a toast naming the Task's current state, and the tapped card is re-rendered.
   - `telegram_messages` maps `message_id → {task_id, round, kind}` for reply targeting and in-place edits. Updates whose Telegram timestamp is older than `telegram.stale_after` (default 5 min) are answered by reply instead of toast, and stale `/peek` requests are dropped.
+  - **Channel health.** A `getUpdates` 409 for an active webhook calls `deleteWebhook` (pending updates kept) and polls again. A 401, from either `getUpdates` or the sender, marks the channel `down(token_rejected)` at once and stops polling until restart, since the token is read at boot. A 409 from another poller keeps the backoff and marks the channel `down(other_poller)` once it has lasted `telegram.conflict_down_after_ms`. Health is one `settings` row `telegram.channel` `{state, cause, since, error}`. On the switch to down, the adapter logs an error and raises one desktop alert through `Alerter`. For `other_poller`, where sends still work, it also queues a `telegram_down` notice in every bound chat. While the channel is `down(token_rejected)` the sender leaves outbox rows pending without counting attempts. The first successful `getUpdates` after a down state queues one `telegram_back` notice per bound chat and wakes the sender. `telegram_back` makes a sound after `token_rejected` (the Owner was told only on the Mac) and is silent after `other_poller`.
 
 ### AD-11 — Scheduler gates in a fixed order [ADOPTED]
 
@@ -278,7 +280,7 @@ The generic events (`cancel`, `pause`/`resume`, `amended`, `stage_retries_exhaus
 
 - **Binds:** FR-2, §6 constraints
 - **Prevents:** macOS assumptions that block the VM host
-- **Rule:** Recipes reference host capabilities by name (`android-emulator`, `unity-editor`, `openscad`); `config.yaml` maps each capability to a command on this host. Only `adapters/host/` and `app/` read that map. `antipod doctor` verifies every mapped command and the daemon prerequisites (`ffmpeg`, `whisper-cli`, `podman`, `claude`, `git`).
+- **Rule:** Recipes reference host capabilities by name (`android-emulator`, `unity-editor`, `openscad`); `config.yaml` maps each capability to a command on this host. Only `adapters/host/` and `app/` read that map. `antipod doctor` verifies every mapped command and the daemon prerequisites (`ffmpeg`, `whisper-cli`, `podman`, `claude`, `git`). The host adapter also implements `Alerter`: a desktop notification (`osascript` on macOS; `notify-send` where present, otherwise a log line, on Linux).
 
 ### AD-20 — One renderer for generated imagery [ADOPTED]
 
@@ -302,7 +304,7 @@ The generic events (`cancel`, `pause`/`resume`, `amended`, `stage_retries_exhaus
 
 - **Binds:** NFR-2, NFR-5, §6 constraints
 - **Prevents:** a dev instance posting into the Owner's real chat; an upgrade or backup done differently per story
-- **Rule:** `ANTIPOD_HOME` selects the instance; each instance has its own `config.yaml`, bot token, database and data dir, so development runs against a second bot. launchd (`com.agxmeister.antipod`, `KeepAlive`) writes stdout to `$ANTIPOD_HOME/logs/antipod.log`, rotated by size through `pino-roll`. Schema migrations in `adapters/sqlite/migrations/` are forward-only and run at boot; the daemon refuses to start if the database is newer than the code. `antipod backup` copies the database with `VACUUM INTO` and rsyncs `data/` to `backup.path`; `antipod upgrade` pulls, builds, migrates and `launchctl kickstart`s. Nothing else writes logs or touches the schema.
+- **Rule:** `ANTIPOD_HOME` selects the instance; each instance has its own `config.yaml`, bot token, database and data dir, so development runs against a second bot. launchd (`com.agxmeister.antipod`, `KeepAlive`) writes stdout to `$ANTIPOD_HOME/logs/antipod.log`, rotated by size through `pino-roll`. Schema migrations in `adapters/sqlite/migrations/` are forward-only and run at boot; the daemon refuses to start if the database is newer than the code. `antipod backup` copies the database with `VACUUM INTO` and rsyncs `data/` to `backup.path`; `antipod upgrade` pulls, builds, migrates and `launchctl kickstart`s. `antipod status` reads the database read-only and prints whether the daemon is running (pid lock), the `telegram.channel` health with its fix, and outbox counts (pending, failed). Nothing else writes logs or touches the schema.
 
 ### AD-24 — Testing strategy [ADOPTED]
 

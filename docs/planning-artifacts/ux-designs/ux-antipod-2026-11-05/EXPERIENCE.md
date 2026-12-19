@@ -42,7 +42,7 @@ In a chat product, a "surface" is a message type. Every Owner need in the PRD la
 | **Cost reply** | `/cost` | Per-Task, per-Project, current-window breakdown | FR-31 |
 | **Evidence archive** | `/evidence ${id}` | Resend a past Task's Evidence and Review card (read-only) | FR-25 |
 | **Log reply** | `/log ${id}` | Stage history, one line per Stage, with logs attached as files (no external links, for privacy) | NFR-5 |
-| **Lifecycle notices** | State changes the Owner should know about | Released, Release failed, paused for window, resumed, onboarding blocked, back online | FR-3, FR-17, FR-30 |
+| **Lifecycle notices** | State changes the Owner should know about | Released, Release failed, paused for window, resumed, onboarding blocked, back online, Telegram down, Telegram back | FR-3, FR-17, FR-30 |
 
 **Command menu:** `/register`, `/status`, `/peek`, `/parked`, `/cost`, `/pause`, `/resume`, `/cancel`, `/evidence`, `/log`.
 
@@ -154,6 +154,8 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 | Bootstrap Review | Review | Same shape as any Review, with the title `#1 · Bootstrap · Recipe check`. One criterion per Evidence kind the Recipe declares (FR-3). |
 | Cancelled | Card edit | `Cancelled · branch kept`. The buttons are removed. |
 | Mac asleep / bot offline | Nothing can be sent while offline | NFR-6 can't be met while offline. On wake: queued updates are processed in order. Taps the Owner made while offline are answered with a short reply to their card, not a toast (the toast has expired). `/peek` requests older than 5 min are dropped. Then one silent notice per affected Project: `Back online · 2 Tasks resumed.` `[ASSUMPTION]` |
+| Telegram down | Desktop alert; for another poller also a loud notice in each bound group | Bot token rejected: Mac notification `Antipode can't reach Telegram` · `Bot token rejected. Replace TELEGRAM_BOT_TOKEN and restart; antipod status has details.` Nothing reaches the groups; outgoing messages wait. Another poller, after 5 min: Mac notification `Antipode can't hear Telegram` · `Another program is polling this bot since 14:02.`, and in each group `⚠️ Antipode can't hear this group since 14:02: another program is polling this bot. Messages sent now may be missed.` A webhook is removed without telling the Owner. |
+| Telegram back | Notice in each bound group (loud after a rejected token, silent otherwise) | `✅ Antipode hears this group again (down 14:02–16:30: bot token rejected). Messages sent meanwhile are handled now.` After another poller: `✅ Antipode hears this group again (down 14:02–14:31: another program was polling this bot). Resend anything that got no 👀.` Messages another poller took never reach Antipode; the `👀` ack shows which ones it heard. |
 | Intake or transcription failure | Owner's message | After the retry limit, `👀` is replaced by `👎` with a reply: `Couldn't read that voice note — send it again or type it.` or `Couldn't process that — send it again.` |
 | Registration failed | Registration reply (loud) | `❌ Can't register: ${reason}`, e.g. `no Recipe at repo root` or `Recipe contains a secret value (line 14)`. The group stays unbound. |
 | Unknown Task ID | Reply | `No Task #${id} in Training.` |
@@ -175,7 +177,7 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 - **Reply** targets a Task. It is the main way to give feedback.
 - **Voice note:** anywhere text is accepted, voice works too. It is transcribed before Intake runs (FR-7). The transcript is not echoed, but the Interpretation or Draft card shows what was understood.
 - **Commands** come from the `/` menu, with an optional Task ID.
-- **Notifications:** only **Reviews**, **Stuck**, **Release failed**, **Onboarding blocked** and **Registration failed** make a sound. All of these need the Owner's decision. For a Review, the sound comes from the Review card, the last message of the Review. Everything else uses `disable_notification`. Evidence messages are silent, and the Review card that follows them makes the sound.
+- **Notifications:** only **Reviews**, **Stuck**, **Release failed**, **Onboarding blocked**, **Registration failed** and **Telegram down** make a sound, plus **Telegram back** after a rejected token. All of these need the Owner's decision or action. For a Review, the sound comes from the Review card, the last message of the Review. Everything else uses `disable_notification`. Evidence messages are silent, and the Review card that follows them makes the sound.
 - **Confirmation:** `Cancel Task` asks for confirmation in place (the buttons change to `Confirm cancel #12` · `Keep`). `Accept` is one tap (FR-27), but the edited card shows `Undo` for 10 s before Integration starts. `[ASSUMPTION: protects against a one-handed mis-tap without adding a step]`
 - **Edit in place:** cards are edited rather than reposted, so the chat holds one card per Review round.
 - **Banned:** proactive progress messages while running, typing-indicator theatre, polls, multi-step wizards, deep-linking out to a browser for anything except a Demo.
