@@ -19,6 +19,8 @@ import { fakeClock } from '../helpers/clock.ts';
 import { createTempHome, readLogLines, type TempHome } from '../helpers/home.ts';
 import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate } from '../helpers/telegram.ts';
 import { fakeCalls, fakeClaudeDir, pathWithFakeClaude, setFakeRuns } from '../helpers/claude.ts';
+import { bootFakeDaemon, stopDaemons } from '../helpers/daemon.ts';
+import { CHANNEL_SETTING, parseChannelHealth } from '../../src/core/domain/telegram.ts';
 
 function logOf(home: TempHome): Array<Record<string, unknown>> {
   return readLogLines(readFileSync(join(home.root, 'logs', 'antipod.log'), 'utf8'));
@@ -619,4 +621,29 @@ describe('daemon', () => {
       await daemon.stop('test');
     });
   });
+});
+
+describe('daemon: Telegram channel health (AD-10)', () => {
+  it('passes telegram.conflict_down_after_ms and the alerter through: another poller goes down after 60 s, with one alert', async () => {
+    const h = await bootFakeDaemon({ config: { telegram: { conflict_down_after_ms: 60_000 } } });
+    try {
+      const channel = () => parseChannelHealth(h.daemon.store.getSetting(CHANNEL_SETTING));
+      const polls = () => h.tg.callsOf('getUpdates').length;
+      const conflict = { error_code: 409, description: 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running' };
+      await vi.waitFor(() => expect(polls()).toBe(1));
+      h.tg.fail('getUpdates', conflict, 3);
+      // The hanging first poll succeeds; the next three are 409s, with real 1 s and 2 s backoffs between them.
+      h.tg.pushUpdates();
+      await vi.waitFor(() => expect(polls()).toBe(2));
+      h.clock.advance(30_000);
+      await vi.waitFor(() => expect(polls()).toBe(3), { timeout: 5_000 });
+      expect(channel()).toMatchObject({ state: 'up' });
+      h.clock.advance(30_000);
+      // 60 s after the first 409: down on the configured threshold, well before the 300 s default.
+      await vi.waitFor(() => expect(channel()).toMatchObject({ state: 'down', cause: 'other_poller' }), { timeout: 5_000 });
+      expect(h.alerts).toEqual([{ title: "Antipode can't hear Telegram", body: expect.stringContaining('Another program is polling this bot since') }]);
+    } finally {
+      await stopDaemons();
+    }
+  }, 15_000);
 });

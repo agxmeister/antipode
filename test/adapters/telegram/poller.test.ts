@@ -576,6 +576,18 @@ describe('Poller: channel health (AD-10)', () => {
     expect(p.replies).toEqual([]);
   });
 
+  it('a 404 (malformed token) is an ordinary error: it backs off and keeps polling, nothing recorded (Owner decision 2026-12-20)', async () => {
+    const p = polling();
+    p.tg.fail('getUpdates', { error_code: 404, description: 'Not Found' }, 3);
+    p.poller.start();
+    await vi.waitFor(() => expect(p.sleeps).toHaveLength(3));
+    await vi.waitFor(() => expect(p.tg.callsOf('getUpdates').length).toBeGreaterThanOrEqual(4));
+    await p.poller.stop();
+    expect(p.row()).toBeUndefined();
+    expect(p.alerts).toEqual([]);
+    expect(p.replies).toEqual([]);
+  });
+
   it('a first good poll after a recorded down state queues a loud back notice per bound chat', async () => {
     const before = polling();
     before.channel.rejected('401: Unauthorized');
@@ -621,6 +633,20 @@ describe('Poller: channel health (AD-10)', () => {
     expect(p.tg.callsOf('deleteWebhook')).toEqual([{ drop_pending_updates: false }]);
     expect(p.tg.calls.map((c) => c.method).slice(0, 4)).toEqual(['getUpdates', 'deleteWebhook', 'getUpdates', 'getUpdates']);
     expect(p.sleeps).toEqual([1_000]);
+    expect(p.alerts).toEqual([]);
+    expect(p.replies).toEqual([]);
+  });
+
+  it('a failed deleteWebhook is only logged: the loop keeps polling, later webhook 409s back off, and a good poll brings the channel up', async () => {
+    const p = polling();
+    p.tg.fail('deleteWebhook', { error_code: 500, description: 'Internal Server Error' });
+    p.tg.fail('getUpdates', WEBHOOK, 3);
+    p.poller.start();
+    p.tg.pushUpdates();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'up' }));
+    expect(p.tg.callsOf('deleteWebhook')).toEqual([{ drop_pending_updates: false }]);
+    expect(p.tg.calls.map((c) => c.method).slice(0, 5)).toEqual(['getUpdates', 'deleteWebhook', 'getUpdates', 'getUpdates', 'getUpdates']);
+    expect(p.sleeps).toEqual([1_000, 2_000]);
     expect(p.alerts).toEqual([]);
     expect(p.replies).toEqual([]);
   });

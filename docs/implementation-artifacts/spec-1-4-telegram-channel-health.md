@@ -2,7 +2,7 @@
 title: 'Telegram channel health: 401/409 reach the Owner, and antipod status'
 type: 'feature'
 created: '2026-12-19'
-status: 'in-progress'
+status: 'done'
 baseline_commit: '35276f404fe2f3dd9452cca9f6d9282048a45b2f'
 route: 'dispatch'
 review_loop_iteration: 1
@@ -138,6 +138,27 @@ Pass 1 (blind-hunter, edge-case-hunter, verification-gap).
 - false: `(as of …)` missing on `off` and `unknown`. The AC applies when a health row exists, and those lines have none (edge-case-hunter).
 - false: the spec is not in the diff, and `sprint-status.yaml` has no entry. The spec goes to the edge-case layer as the claims file, and follow-up specs are not sprint keys (precedent: `spec-1-12-git-error-detail`) (blind-hunter).
 - low, rejected: the CLI usage line does not document the exit codes. They are in the proposal and the spec (blind-hunter).
+
+Pass 2 (blind-hunter, edge-case-hunter, verification-gap), after loop 1.
+
+- medium, patch: no daemon-level test boots through `bootDaemon` with a non-default `telegram.conflict_down_after_ms` and reads `harness.alerts`. A wrong mapping, or an ignored injected alerter, would pass (verification-gap and blind-hunter).
+- medium, patch: a failed `deleteWebhook` is never tested. Removing its try/catch would kill the poll loop unnoticed (verification-gap, blind-hunter, edge-case-hunter).
+- false: a failed delete is reported as "another program is polling this bot". A webhook that returns in the streak counts as another poller by Owner decision 2026-12-20 (SCP 2026-12-20), including when the delete failed (blind-hunter, edge-case-hunter).
+- low, rejected: a failed `deleteWebhook` is logged at warn rather than error. The outage is still surfaced through `other_poller` (blind-hunter).
+- false: `unknown · not polled yet` is unapproved copy. It was in the spec's Design Notes at Checkpoint 1, which the Owner approved (blind-hunter).
+- low, rejected: an unreadable row reads as `not polled yet`. That needs a hand-edited `settings` row, and the daemon logs `telegram_channel_unreadable` (blind-hunter).
+- maybe-false, defer (medium if true, unverified): under launchd, `osascript display notification` may be suppressed until notification permission is granted, while it still exits 0 and the code logs `desktop_alert`. The same goes for `notify-send` without a session bus. Settle it by raising a test alert from the installed LaunchAgent on the Owner's Mac (blind-hunter).
+- low, rejected: `DesktopAlerter` lacks tests for macOS ENOENT and the timeout. Linux ENOENT exercises the same branch (blind-hunter).
+- low, rejected: a restart resets the 409 streak, so a crash loop never reaches the threshold. KeepAlive restarts only on a crash, and a crash loop has its own symptoms (blind-hunter).
+- low, rejected: a stale `telegram_down` delivered after a later cause change. This needs a token revoked during an `other_poller` outage, and the notices then arrive in order before `telegram_back` (blind-hunter).
+- carried, low, rejected: the cause flips `token_rejected` → `other_poller`, now raised as a sender 401 during a poller 409 run. A revoked token makes `getUpdates` answer 401, not 409, so the poller confirms the same cause (blind-hunter, edge-case-hunter, plus the one-alert-per-outage claim).
+- carried, low, rejected: `antipod status` on an unmigrated database (blind-hunter, edge-case-hunter).
+- carried, low, rejected: `up` without `(as of …)` while the daemon runs, now also raised for 404s and network errors. Those are ordinary errors by design and by Owner decision 2026-12-20 (blind-hunter, edge-case-hunter).
+- carried, low, rejected: the untested `~` path, the uid fallback and the as-of suffix (blind-hunter).
+- carried, false: an `Alerter` that throws synchronously (blind-hunter, edge-case-hunter).
+- carried, low, rejected: the HH:MM-only spans in the approved copy (blind-hunter).
+- carried, low, rejected: non-409 errors keep the first-conflict time (blind-hunter, edge-case-hunter).
+- carried, low, rejected: `ChannelHealth` writes or enqueues that throw inside the poller, including `ok()` in the try block and a partial back-notice loop (edge-case-hunter, three claims).
 
 ## Design Notes
 
