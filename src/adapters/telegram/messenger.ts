@@ -4,6 +4,7 @@ import type { EffectOf, EffectRow } from '../../core/domain/effects.ts';
 import type { Task } from '../../core/domain/task.ts';
 import { ACTIVE_STATES } from '../../core/domain/task.ts';
 import type { OutboxDraft } from '../../core/domain/telegram.ts';
+import type { Alerter } from '../../core/ports/alerter.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import type { EvidenceStore } from '../../core/ports/evidence-store.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
@@ -19,6 +20,7 @@ import { renderReview, renderReviewCard, REVIEW, REVIEW_CARD } from './cards/rev
 import { renderStuckCard, STUCK_CARD } from './cards/stuck-card.ts';
 import { RELEASED, RELEASE_FAILED, renderReleased, renderReleaseFailed } from './cards/release.ts';
 import { ONBOARDING_BLOCKED, renderOnboardingBlocked } from './cards/onboarding.ts';
+import { ChannelHealth } from './channel.ts';
 import { Poller, type CallbackCommand, type CommandHandler, type TextHandler } from './poller.ts';
 import { OutboxSender } from './sender.ts';
 
@@ -51,6 +53,8 @@ export interface TelegramConfig {
   staleAfterMs: number;
   /** `outbox.retries`. */
   outboxRetries: number;
+  /** `telegram.conflict_down_after_ms`. */
+  conflictDownAfterMs: number;
 }
 
 export interface TelegramMessengerOptions {
@@ -68,6 +72,8 @@ export interface TelegramMessengerOptions {
   dataDir?: string;
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Raises the desktop alert when the channel goes down (AD-10, AD-19). */
+  alerter?: Alerter;
 }
 
 function errorText(error: unknown): string {
@@ -117,6 +123,8 @@ export class TelegramMessenger implements Messenger {
   readonly #notices = defaultNotices();
   readonly sender: OutboxSender;
   readonly poller: Poller;
+  /** The `telegram.channel` health shared by the poller and the sender (AD-10). */
+  readonly channel: ChannelHealth;
 
   constructor(options: TelegramMessengerOptions) {
     this.#api = options.api;
@@ -124,7 +132,18 @@ export class TelegramMessenger implements Messenger {
     this.#clock = options.clock;
     this.#log = options.log ?? silentLog;
     this.#env = { store: options.store, clock: options.clock, timeZone: options.timeZone, evidence: options.evidence, dataDir: options.dataDir };
+    this.channel = new ChannelHealth({
+      store: options.store,
+      clock: options.clock,
+      alerter: options.alerter,
+      enqueue: (chatId, drafts) => this.enqueue(chatId, drafts, null),
+      conflictDownAfterMs: () => options.config().conflictDownAfterMs,
+      onUp: () => this.sender.wake(),
+      timeZone: options.timeZone,
+      log: this.#log,
+    });
     this.sender = new OutboxSender({
+      channel: this.channel,
       api: options.api,
       store: options.store,
       clock: options.clock,
@@ -140,6 +159,7 @@ export class TelegramMessenger implements Messenger {
       enqueue: (chatId, drafts) => this.enqueue(chatId, drafts, null),
       failAck: (chatId, messageId, text) => this.failAck(chatId, messageId, text),
       log: this.#log,
+      channel: this.channel,
       ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
     });
     this.registerNotice(STUCK_CARD, renderStuckCard);

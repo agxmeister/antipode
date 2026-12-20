@@ -3,6 +3,7 @@ import { isEditMethod, LOUD_KINDS, outboxFileSchema, REVIEW_SEQUENCE_KINDS, type
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { Store } from '../../core/ports/store.ts';
+import type { ChannelHealth } from './channel.ts';
 import { deliveryFailedCard, DELIVERY_FAILED } from './cards/delivery-failed.ts';
 
 /** Backoff of a retried row: 1 s · 2ⁿ, capped at 60 s (story 1-4). */
@@ -22,13 +23,20 @@ export interface SenderOptions {
   log?: Log;
   /** Schedules the next look at a waiting chat; tests pass a fake. */
   setTimer?: (fn: () => void, ms: number) => { cancel(): void };
+  /**
+   * The channel health (AD-10): a 401 is reported to it, and every chat is held while it says
+   * `down/token_rejected`. Without one, a 401 holds the sender until restart.
+   */
+  channel?: Pick<ChannelHealth, 'rejected' | 'holding'>;
 }
 
 /** How one attempt ended. */
 type Outcome =
   | { kind: 'sent'; messageId: number | null }
   | { kind: 'retry'; error: string; retryAfterMs?: number }
-  | { kind: 'failed'; error: string; notice: boolean };
+  | { kind: 'failed'; error: string; notice: boolean }
+  /** A 401: the bot token was rejected; the row is left as it was. */
+  | { kind: 'rejected'; error: string };
 
 const NOT_MODIFIED = 'message is not modified';
 const TARGET_FAILED = 'target_failed';
@@ -49,6 +57,9 @@ function classify(error: unknown, edit: boolean): Outcome {
     }
     if (edit && error.error_code === 400 && EDIT_GONE.some((text) => error.description.includes(text))) {
       return { kind: 'failed', error: errorText(error), notice: false };
+    }
+    if (error.error_code === 401) {
+      return { kind: 'rejected', error: errorText(error) };
     }
     if (error.error_code === 429) {
       const after = error.parameters.retry_after;
@@ -76,6 +87,8 @@ function toApiParams(params: Record<string, unknown>): Record<string, unknown> {
  * Drains the `outbox` (AD-10): each chat strictly in `sequence` order, chats independently. A failing
  * row waits with backoff and blocks only its own chat; after `outbox.retries` retries, or at once on a
  * permanent error, it is marked `failed`, skipped, and a loud delivery-failure notice is queued.
+ * A 401 is neither: the row stays pending, the channel goes `down/token_rejected` and every chat
+ * waits until a successful poll ends it (AD-10, Channel health).
  * Delivery is at-least-once: a crash between a send and `markOutboxSent` resends that row at boot.
  */
 export class OutboxSender {
@@ -88,6 +101,9 @@ export class OutboxSender {
   readonly #workers = new Map<number, Promise<void>>();
   readonly #timers = new Map<number, { cancel(): void }>();
   #running = false;
+  readonly #channel: SenderOptions['channel'];
+  /** A 401 seen without a channel to report it to. */
+  #rejected = false;
 
   constructor(options: SenderOptions) {
     this.#api = options.api;
@@ -101,6 +117,12 @@ export class OutboxSender {
         const handle = setTimeout(fn, ms);
         return { cancel: () => clearTimeout(handle) };
       });
+    this.#channel = options.channel;
+  }
+
+  /** Every chat waits while the bot token is rejected: rows stay pending and no attempt is counted (AD-10). */
+  holding(): boolean {
+    return this.#channel?.holding() ?? this.#rejected;
   }
 
   /** Starts draining, including rows left pending by an earlier run (AD-18). */
@@ -119,7 +141,7 @@ export class OutboxSender {
 
   /** Looks at every chat's head row and starts a worker for each chat that has a due row. */
   wake(): void {
-    if (!this.#running) {
+    if (!this.#running || this.holding()) {
       return;
     }
     for (const head of this.#store.outboxHeads()) {
@@ -147,7 +169,7 @@ export class OutboxSender {
         this.#workers.delete(chatId);
         // A wake() between the drain's last look and this point saw the worker still registered and
         // started nothing: look again, unless a timer already covers the chat.
-        if (this.#running && !this.#timers.has(chatId) && this.#store.outboxHeads().some((row) => row.chat_id === chatId)) {
+        if (this.#running && !this.holding() && !this.#timers.has(chatId) && this.#store.outboxHeads().some((row) => row.chat_id === chatId)) {
           this.#startWorker(chatId);
         }
       });
@@ -155,7 +177,7 @@ export class OutboxSender {
   }
 
   async #drainChat(chatId: number): Promise<void> {
-    while (this.#running) {
+    while (this.#running && !this.holding()) {
       const head = this.#store.outboxHeads().find((row) => row.chat_id === chatId);
       if (head === undefined) {
         return;
@@ -167,7 +189,7 @@ export class OutboxSender {
           chatId,
           this.#setTimer(() => {
             this.#timers.delete(chatId);
-            if (this.#running && !this.#workers.has(chatId)) this.#startWorker(chatId);
+            if (this.#running && !this.holding() && !this.#workers.has(chatId)) this.#startWorker(chatId);
           }, waitMs),
         );
         return;
@@ -203,6 +225,12 @@ export class OutboxSender {
       case 'failed':
         this.#fail(row, attempts, outcome.error, outcome.notice);
         return;
+      case 'rejected':
+        // The row stays pending with its attempts; the drain loop stops while the channel holds.
+        this.#log.error({ event: 'outbox_held', ...fields, attempts: row.attempts, error: outcome.error }, 'outbox_held');
+        if (this.#channel === undefined) this.#rejected = true;
+        else this.#channel.rejected(outcome.error);
+        return;
     }
   }
 
@@ -215,7 +243,8 @@ export class OutboxSender {
         return target;
       }
       params['message_id'] = target;
-    } else {
+    } else if (typeof params['disable_notification'] !== 'boolean') {
+      // An explicit boolean in the row wins (`telegram_back` after a rejected token is loud).
       params['disable_notification'] = !LOUD_KINDS.has(row.kind);
     }
     if (method !== 'editMessageReplyMarkup') {

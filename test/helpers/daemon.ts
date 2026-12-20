@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
 import { bootDaemon, type BootOptions, type Daemon } from '../../src/app/daemon.ts';
+import type { Alerter } from '../../src/core/ports/alerter.ts';
 import type { StepRunner } from '../../src/core/ports/step-runner.ts';
 import type { WindowReader } from '../../src/core/ports/window-reader.ts';
 import { fakeClaudeDir, pathWithFakeClaude, setFakeRuns, type FakeRun } from './claude.ts';
@@ -20,6 +21,8 @@ export interface DaemonHarness {
   tg: FakeTelegram;
   /** The fake `claude`'s state directory: `setFakeRuns`, `fakeCalls`. */
   fake: string;
+  /** Desktop alerts the daemon raised, as `{title, body}`; no real notification is shown (AD-24). */
+  alerts: { title: string; body: string }[];
 }
 
 export interface DaemonHarnessOptions {
@@ -30,6 +33,8 @@ export interface DaemonHarnessOptions {
   containerRunner?: StepRunner;
   /** The usage-window reader; without one the fake `security` on PATH finds no Keychain item (no reading). */
   windowReader?: WindowReader;
+  /** The desktop alerter; by default a fake that records into `alerts`. */
+  alerter?: Alerter;
 }
 
 /** Daemons to stop after each test; a test that restarts one swaps it here. */
@@ -48,18 +53,25 @@ export async function bootFakeDaemon(options: DaemonHarnessOptions = {}): Promis
   tg.respond('getChat', (payload) => ({ id: payload['chat_id'], type: 'supergroup', title: 'Antipode · Training' }));
   tg.respond('getMe', () => ({ id: 1, is_bot: true, first_name: 'Antipode', username: 'antipode_bot', can_read_all_group_messages: true }));
   const clock = fakeClock();
+  const alerts: { title: string; body: string }[] = [];
+  const alerter: Alerter = options.alerter ?? {
+    alert: async (title, body) => {
+      alerts.push({ title, body });
+    },
+  };
   const boot: BootOptions = {
     env: { ...home.env, PATH: pathWithFakeClaude() },
     clock,
     telegramApi: tg.api,
     timeZone: 'UTC',
     stageKillGraceMs: 300,
+    alerter,
     ...(options.containerRunner === undefined ? {} : { containerRunner: options.containerRunner }),
     ...(options.windowReader === undefined ? {} : { windowReader: options.windowReader }),
   };
   const daemon = await bootDaemon(boot);
   running.push(daemon);
-  return { daemon, boot, home, clock, tg, fake };
+  return { daemon, boot, home, clock, tg, fake, alerts };
 }
 
 /**

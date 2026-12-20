@@ -5,6 +5,7 @@ import type { Project, Task, TaskState } from '../../core/domain/task.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { Store } from '../../core/ports/store.ts';
+import type { ChannelHealth } from './channel.ts';
 import { backoffMs } from './sender.ts';
 import { clip, escapeHtml, NO_KEYBOARD, STATE_WORDS, textMessage } from './cards/card.ts';
 
@@ -120,11 +121,23 @@ export interface PollerOptions {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Defaults to `CALLBACK_ANSWER_MS`; tests shorten it. */
   callbackAnswerMs?: number;
+  /** The channel health the poll's errors and successes report to (AD-10). */
+  channel?: ChannelHealth;
 }
 
 function errorText(error: unknown): string {
   if (error instanceof GrammyError) return `${error.error_code}: ${error.description}`;
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A `getUpdates` error, sorted (AD-10, Channel health). */
+type PollError = 'token_rejected' | 'webhook' | 'other_poller' | 'other';
+
+export function sortPollError(error: unknown): PollError {
+  if (!(error instanceof GrammyError)) return 'other';
+  if (error.error_code === 401) return 'token_rejected';
+  if (error.error_code === 409) return /webhook is active/i.test(error.description) ? 'webhook' : 'other_poller';
+  return 'other';
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -171,6 +184,7 @@ export class Poller {
   readonly #log: Log;
   readonly #sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly #callbackAnswerMs: number;
+  readonly #channel: ChannelHealth | undefined;
   readonly commands = new Map<string, CommandHandler>();
   readonly callbacks = new Map<string, CallbackCommand>();
   #text: TextHandler | undefined;
@@ -189,6 +203,7 @@ export class Poller {
     this.#log = options.log ?? silentLog;
     this.#sleep = options.sleep ?? abortableSleep;
     this.#callbackAnswerMs = options.callbackAnswerMs ?? CALLBACK_ANSWER_MS;
+    this.#channel = options.channel;
   }
 
   /** The handler for Owner text that is not a command (Intake, story 1-8). */
@@ -217,8 +232,16 @@ export class Poller {
     return value === undefined ? undefined : Number(value);
   }
 
+  /**
+   * The long poll. Errors are sorted (AD-10): a 401 marks the token rejected and ends the loop until
+   * restart; a webhook 409 removes the webhook (pending updates kept) and polls again at once, once per
+   * streak of failures; another poller's 409, or a webhook 409 that returns in the same streak, is
+   * reported to the channel health and backs off like any other error. A success ends the streak and
+   * reports the channel up.
+   */
   async #run(signal: AbortSignal): Promise<void> {
     let failures = 0;
+    let webhookRemoved = false;
     while (!signal.aborted) {
       let updates: Update[];
       try {
@@ -229,17 +252,45 @@ export class Poller {
           signal as unknown as Parameters<Api['getUpdates']>[1],
         );
         failures = 0;
+        webhookRemoved = false;
+        this.#channel?.ok();
       } catch (error) {
         if (signal.aborted) return;
+        const kind = sortPollError(error);
+        const text = errorText(error);
+        if (kind === 'token_rejected') {
+          this.#log.error({ event: 'telegram_poll_stopped', error: text }, 'telegram_poll_stopped');
+          this.#channel?.rejected(text);
+          return;
+        }
+        if (kind === 'webhook' && !webhookRemoved) {
+          webhookRemoved = true;
+          await this.#deleteWebhook(text);
+          continue;
+        }
+        if (kind === 'other_poller' || kind === 'webhook') {
+          // A webhook that returns in the same streak counts as another poller (SCP 2026-12-20).
+          this.#channel?.conflict(text);
+        }
         failures += 1;
         const delay = backoffMs(failures);
-        this.#log.warn({ event: 'telegram_poll_failed', error: errorText(error), delay_ms: delay }, 'telegram_poll_failed');
+        this.#log.warn({ event: 'telegram_poll_failed', error: text, delay_ms: delay }, 'telegram_poll_failed');
         await this.#sleep(delay, signal);
         continue;
       }
       for (const update of updates) {
         await this.handleUpdate(update);
       }
+    }
+  }
+
+  /** Removes the webhook that blocks `getUpdates`, keeping its pending updates; a failure is only logged. */
+  async #deleteWebhook(cause: string): Promise<void> {
+    try {
+      await this.#api.deleteWebhook({ drop_pending_updates: false });
+      this.#log.warn({ event: 'telegram_webhook_deleted', cause }, 'telegram_webhook_deleted');
+    } catch (error) {
+      this.#log.warn({ event: 'telegram_webhook_delete_failed', cause, error: errorText(error) }, 'telegram_webhook_delete_failed');
     }
   }
 

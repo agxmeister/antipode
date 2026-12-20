@@ -69,6 +69,8 @@ export const configSchema = z.strictObject({
   telegram: z
     .strictObject({
       stale_after_ms: positiveInt.default(300_000),
+      /** A `getUpdates` 409 from another poller lasting this long marks Telegram down (AD-10). */
+      conflict_down_after_ms: positiveInt.default(300_000),
     })
     .prefault({}),
   git: z

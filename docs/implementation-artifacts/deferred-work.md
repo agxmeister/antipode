@@ -37,6 +37,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-adapter.md`
   summary: Surface a `getUpdates` that keeps failing with 401 (revoked token) or 409 (second poller or webhook) somewhere the Owner sees it, and consider `deleteWebhook` at start.
   evidence: medium. `Poller.#run` retries every error with backoff and logs only `telegram_poll_failed` warnings, so Telegram silently goes deaf. Telegram is the broken channel, so the surface (daemon status, CLI, or plist exit) is an Owner decision (review pass 1, #9).
+  resolved: Sprint Change Proposal 2026-12-19, built in spec-1-4-telegram-channel-health: `telegram.channel` health, a desktop alert through `Alerter`, `telegram_down`/`telegram_back` notices, the sender holding rows on 401, `deleteWebhook` only on a webhook 409 (one that returns in the same streak counts as another poller, SCP 2026-12-20), and `antipod status`.
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-adapter.md`
   summary: Test that a `notify` with an unregistered `notice_kind` marks its effect `failed` and queues nothing, and decide whether the Owner should see it.
   evidence: low today, since only the two usage-window kinds are emitted and both have templates. Settle in the first story that emits a new kind (1-11/1-14) (review pass 1, #8).

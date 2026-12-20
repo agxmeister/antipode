@@ -1,5 +1,6 @@
 import { InputFile } from 'grammy';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ChannelHealth } from '../../../src/adapters/telegram/channel.ts';
 import { backoffMs, OutboxSender } from '../../../src/adapters/telegram/sender.ts';
 import type { OutboxDraft } from '../../../src/core/domain/telegram.ts';
 import { fakeClock, type FakeClock } from '../../helpers/clock.ts';
@@ -309,5 +310,97 @@ describe('OutboxSender', () => {
     h.sender.start();
     await h.sender.idle();
     expect(h.texts()).toEqual(['later']);
+  });
+});
+
+describe('OutboxSender: channel health (AD-10)', () => {
+  const UNAUTHORIZED = { error_code: 401, description: 'Unauthorized' };
+
+  /** A sender wired to a ChannelHealth as the messenger wires them; `existing` reuses a database (a restart). */
+  function wired(existing?: TestStore) {
+    const ts = existing ?? openTestStore();
+    if (existing === undefined) {
+      open.push(ts);
+      insertProject(ts.store, CHAT_ID);
+    }
+    const tg = fakeTelegram();
+    const clock = fakeClock();
+    const alerts: string[] = [];
+    let sender: OutboxSender | undefined;
+    const channel = new ChannelHealth({
+      store: ts.store,
+      clock,
+      alerter: { alert: async (title) => void alerts.push(title) },
+      enqueue: (chatId, drafts) => {
+        ts.store.enqueueOutbox(chatId, drafts, null, clock.now().toISOString());
+        sender?.wake();
+      },
+      conflictDownAfterMs: () => 300_000,
+      onUp: () => sender?.wake(),
+      timeZone: 'UTC',
+    });
+    sender = new OutboxSender({ api: tg.api, store: ts.store, clock, retries: () => 2, channel, setTimer: () => ({ cancel() {} }) });
+    sender.start();
+    const enqueue = (drafts: OutboxDraft[], chatId = CHAT_ID) => ts.store.enqueueOutbox(chatId, drafts, null, clock.now().toISOString());
+    const settle = async () => {
+      sender.wake();
+      await sender.idle();
+    };
+    return { ts, tg, clock, alerts, channel, sender, enqueue, settle };
+  }
+
+  it('a 401 leaves the row pending with attempts unchanged, queues no delivery failure, alerts once and holds every chat', async () => {
+    const w = wired();
+    w.enqueue([msg('a'), msg('b')]);
+    w.enqueue([msg('c')], -100_456);
+    // Both chats start at once, so each head meets the 401.
+    w.tg.fail('sendMessage', UNAUTHORIZED, 2);
+    await w.settle();
+    const sends = w.tg.callsOf('sendMessage').length;
+    expect(sends).toBe(2);
+    expect(w.channel.current).toMatchObject({ state: 'down', cause: 'token_rejected' });
+    expect(w.alerts).toEqual(["Antipode can't reach Telegram"]);
+
+    w.enqueue([msg('d')]);
+    await w.settle();
+    expect(w.tg.callsOf('sendMessage')).toHaveLength(sends);
+    const rows = [...w.ts.store.outboxOfChat(CHAT_ID), ...w.ts.store.outboxOfChat(-100_456)];
+    expect(rows.map((r) => [r.payload.params['text'], r.status, r.attempts, r.error])).toEqual([
+      ['a', 'pending', 0, null],
+      ['b', 'pending', 0, null],
+      ['d', 'pending', 0, null],
+      ['c', 'pending', 0, null],
+    ]);
+  });
+
+  it('holds at boot while the recorded row says token rejected, and drains after the first good poll with a loud back notice', async () => {
+    const before = wired();
+    before.channel.rejected('401: Unauthorized');
+    await before.sender.stop();
+    before.enqueue([msg('held')]);
+
+    const w = wired(before.ts);
+    await w.settle();
+    expect(w.tg.callsOf('sendMessage')).toEqual([]);
+
+    w.channel.ok();
+    await w.sender.idle();
+    expect(w.tg.callsOf('sendMessage').map((p) => [p['text'], p['disable_notification']])).toEqual([
+      ['held', true],
+      ['✅ Antipode hears this group again (down 12:00–12:00: bot token rejected). Messages sent meanwhile are handled now.', false],
+    ]);
+    expect(before.alerts).toHaveLength(1);
+    expect(w.alerts).toEqual([]);
+  });
+
+  it('an explicit boolean disable_notification in the row wins over LOUD_KINDS', async () => {
+    const h = harness();
+    h.enqueue([
+      { kind: 'review_card', payload: { method: 'sendMessage', params: { text: 'quiet card', disable_notification: true } } },
+      { kind: 'notice', payload: { method: 'sendMessage', params: { text: 'loud notice', disable_notification: false } } },
+      msg('plain'),
+    ]);
+    await h.settle();
+    expect(h.tg.callsOf('sendMessage').map((p) => p['disable_notification'])).toEqual([true, false, true]);
   });
 });

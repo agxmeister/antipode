@@ -102,6 +102,7 @@ export function isCardKind(kind: string): boolean {
 /**
  * Outbox kinds that make a sound; every other kind is sent with `disable_notification` (AD-10).
  * `delivery_failed` is loud by Owner decision (2026-11-11), pending a correct-course of AD-10's list.
+ * `telegram_back` is loud only after a `token_rejected` outage: its row carries `disable_notification: false`.
  */
 export const LOUD_KINDS: ReadonlySet<string> = new Set([
   'review_card',
@@ -110,6 +111,7 @@ export const LOUD_KINDS: ReadonlySet<string> = new Set([
   'onboarding_blocked',
   'registration_failed',
   'delivery_failed',
+  'telegram_down',
 ]);
 
 /** Kinds of a Review sequence: Evidence messages, the Demo and the Review card (EXPERIENCE.md). */
@@ -117,3 +119,44 @@ export const REVIEW_SEQUENCE_KINDS: ReadonlySet<string> = new Set(['evidence', '
 
 /** The `settings` key holding the last processed Telegram `update_id` (AD-10). */
 export const LAST_UPDATE_ID_SETTING = 'telegram.last_update_id';
+
+/** The `settings` key holding the Telegram channel health (AD-10, Channel health). */
+export const CHANNEL_SETTING = 'telegram.channel';
+
+/** Why the channel is down: a 401 on the bot token, or a 409 from another program polling the bot. */
+export const channelCauseSchema = z.enum(['token_rejected', 'other_poller']);
+export type ChannelCause = z.infer<typeof channelCauseSchema>;
+
+/**
+ * The `telegram.channel` row, a union on `state`: `down` carries its `cause`, `up` has none. `since`
+ * is when the current state began (for `other_poller`, the first 409), `error` the Bot API error that
+ * caused a down state, `checked_at` when the row was last written.
+ */
+export const channelHealthSchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('up'),
+    since: isoTimestamp,
+    checked_at: isoTimestamp,
+  }),
+  z.strictObject({
+    state: z.literal('down'),
+    cause: channelCauseSchema,
+    since: isoTimestamp,
+    error: z.string().optional(),
+    checked_at: isoTimestamp,
+  }),
+]);
+export type ChannelHealthRow = z.infer<typeof channelHealthSchema>;
+
+/** The parsed `telegram.channel` value; undefined when absent or unreadable. */
+export function parseChannelHealth(value: string | undefined): ChannelHealthRow | undefined {
+  if (value === undefined) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  const parsed = channelHealthSchema.safeParse(json);
+  return parsed.success ? parsed.data : undefined;
+}

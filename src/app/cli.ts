@@ -21,6 +21,7 @@ import { plistFor } from './ops/plist.ts';
 import { upgrade } from './ops/upgrade.ts';
 import { Registration } from './registration.ts';
 import { readInstanceSecrets } from './secrets.ts';
+import { statusReport } from './status.ts';
 import { EXIT_REFUSED, requestStep, SOCKET_FILE } from './step-socket.ts';
 
 /** The package root: two levels above this file (`dist/app/cli.js` or `src/app/cli.ts`). */
@@ -34,6 +35,7 @@ Commands:
   upgrade   Pull, install, build, migrate and restart the launchd agent
   plist     Print the launchd agent plist for this instance
   migrate   Apply pending database migrations
+  status    Show the daemon, Telegram health and the outbox
   register <repo> --chat-id <id>
             Register a repo and bind it to a Telegram supergroup (fallback for /register)
   step <name>
@@ -161,6 +163,11 @@ export async function main(argv: readonly string[], deps: CliDeps = defaultDeps(
           db.close();
         }
         return 0;
+      }
+      case 'status': {
+        const report = statusReport({ home });
+        for (const line of report.lines) deps.out(line);
+        return report.code;
       }
       default:
         deps.err(`antipod: unknown command "${command}"`);

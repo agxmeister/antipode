@@ -307,6 +307,7 @@ export class SqliteStore implements Store {
     markOutboxSent: Statement;
     markOutboxAttempt: Statement;
     markOutboxFailed: Statement;
+    outboxCounts: Statement;
     insertCallback: Statement;
     getCallback: Statement;
     insertTelegramMessage: Statement;
@@ -450,6 +451,9 @@ export class SqliteStore implements Store {
       ),
       markOutboxAttempt: db.prepare('UPDATE outbox SET attempts = @attempts, next_attempt_at = @next_attempt_at, error = @error WHERE id = @id'),
       markOutboxFailed: db.prepare("UPDATE outbox SET status = 'failed', attempts = @attempts, error = @error, next_attempt_at = NULL WHERE id = @id"),
+      outboxCounts: db.prepare(
+        "SELECT COALESCE(SUM(status = 'pending'), 0) AS pending, COALESCE(SUM(status = 'failed'), 0) AS failed FROM outbox",
+      ),
       insertCallback: db.prepare(insertSql('callbacks', ['id', 'command', 'task_id', 'round', 'args', 'expires_at', 'created_at'])),
       getCallback: db.prepare('SELECT * FROM callbacks WHERE id = ?'),
       insertTelegramMessage: db.prepare(
@@ -865,6 +869,11 @@ export class SqliteStore implements Store {
 
   markOutboxFailed(id: string, attempts: number, error: string): void {
     this.#stmt.markOutboxFailed.run({ id, attempts, error });
+  }
+
+  outboxCounts(): { pending: number; failed: number } {
+    const row = this.#stmt.outboxCounts.get() as { pending: number; failed: number };
+    return { pending: row.pending, failed: row.failed };
   }
 
   insertCallback(row: CallbackRow): void {

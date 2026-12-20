@@ -30,7 +30,7 @@ describe('config', () => {
       usage: { pause_at_percent: 85, poll_interval_ms: 60_000 },
       intake: { retries: 2, context_messages: 10 },
       outbox: { retries: 5 },
-      telegram: { stale_after_ms: 300_000 },
+      telegram: { stale_after_ms: 300_000, conflict_down_after_ms: 300_000 },
       git: { fetch_interval_ms: 60_000 },
       roles: {
         intake: { timeout_ms: 300_000, retries: 2, max_turns: 25 },
@@ -58,6 +58,10 @@ describe('config', () => {
     expect(config.limits).toMatchObject({ concurrency: 3, iteration_budget: 5 });
     expect(config.backup.path).toBe('/Volumes/backup/antipod');
     expect(config.capabilities).toEqual({ openscad: '/opt/homebrew/bin/openscad' });
+    expect(parseConfig({ owner: { telegram_user_id: 7 }, telegram: { conflict_down_after_ms: 60_000 } }).telegram).toEqual({
+      stale_after_ms: 300_000,
+      conflict_down_after_ms: 60_000,
+    });
     expect(config.logging.level).toBe('debug');
   });
 

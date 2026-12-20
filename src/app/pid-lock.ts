@@ -20,6 +20,12 @@ function readPid(file: string): number | undefined {
   }
 }
 
+/** The pid of the live daemon holding the lock `file`, or undefined when none does (`antipod status`). */
+export function lockHolder(file: string): number | undefined {
+  const pid = readPid(file);
+  return pid !== undefined && isAlive(pid) ? pid : undefined;
+}
+
 /**
  * Takes the one-daemon-per-home lock (AD-2): creates `file` exclusively with this pid. A file
  * naming a live process refuses with `daemon_already_running`; a stale one is replaced.

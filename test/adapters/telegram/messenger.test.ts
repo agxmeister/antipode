@@ -1,12 +1,16 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
 import type { Effect, EffectRow } from '../../../src/core/domain/effects.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
+import { CHANNEL_SETTING, parseChannelHealth } from '../../../src/core/domain/telegram.ts';
 import { fakeClock } from '../../helpers/clock.ts';
 import { OWNER_ID } from '../../helpers/home.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
 import { CHAT_ID, fakeTelegram, type FakeTelegram } from '../../helpers/telegram.ts';
 import { insertProject, insertTask, NOW } from './fixtures.ts';
+
+/** The fake clock's start (`fakeClock`). */
+const NOW_ISO = new Date(Date.UTC(2026, 10, 8, 12, 0, 0)).toISOString();
 
 let open: TestStore[] = [];
 let messengers: TelegramMessenger[] = [];
@@ -25,7 +29,7 @@ function harness(): { ts: TestStore; tg: FakeTelegram; messenger: TelegramMessen
     api: tg.api,
     store: ts.store,
     clock: fakeClock(),
-    config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2 }),
+    config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2, conflictDownAfterMs: 300_000 }),
     timeZone: 'UTC',
     setTimer: () => ({ cancel() {} }),
   });
@@ -197,5 +201,114 @@ describe('TelegramMessenger.replyRegistration', () => {
         reply_parameters: { message_id: 6, allow_sending_without_reply: true },
       }),
     ]);
+  });
+});
+
+describe('TelegramMessenger: channel health (AD-10)', () => {
+  it('a 401 from the sender and then from getUpdates raises exactly one alert; a fixed token drains held rows after one poll', async () => {
+    const ts = openTestStore();
+    open.push(ts);
+    insertProject(ts.store, CHAT_ID);
+    const tg = fakeTelegram();
+    const alerts: string[] = [];
+    const options = {
+      store: ts.store,
+      clock: fakeClock(),
+      config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2, conflictDownAfterMs: 300_000 }),
+      timeZone: 'UTC',
+      setTimer: () => ({ cancel() {} }),
+      sleep: async () => {},
+      alerter: { alert: async (title: string) => void alerts.push(title) },
+    };
+    const messenger = new TelegramMessenger({ api: tg.api, ...options });
+    messengers.push(messenger);
+    tg.fail('sendMessage', { error_code: 401, description: 'Unauthorized' });
+    tg.fail('getUpdates', { error_code: 401, description: 'Unauthorized' });
+    messenger.enqueue(CHAT_ID, [{ kind: 'notice', payload: { method: 'sendMessage', params: { text: 'held' } } }], null);
+    await messenger.start();
+    await messenger.sender.idle();
+    await messenger.poller.stop();
+    expect(alerts).toEqual(["Antipode can't reach Telegram"]);
+    expect(tg.callsOf('getUpdates')).toHaveLength(1);
+    expect(ts.store.outboxOfChat(CHAT_ID)).toMatchObject([{ status: 'pending', attempts: 0 }]);
+    await messenger.stop();
+
+    // The Owner replaces the token and restarts.
+    const fixed = fakeTelegram();
+    const restarted = new TelegramMessenger({ api: fixed.api, ...options });
+    messengers.push(restarted);
+    fixed.pushUpdates();
+    await restarted.start();
+    await vi.waitFor(() => expect(fixed.callsOf('sendMessage')).toHaveLength(2));
+    expect(fixed.callsOf('sendMessage').map((p) => p['text'])).toEqual([
+      'held',
+      '✅ Antipode hears this group again (down 12:00–12:00: bot token rejected). Messages sent meanwhile are handled now.',
+    ]);
+    expect(alerts).toHaveLength(1);
+  });
+
+  it('the configured telegram.conflict_down_after_ms reaches the channel health', async () => {
+    const ts = openTestStore();
+    open.push(ts);
+    insertProject(ts.store, CHAT_ID);
+    const tg = fakeTelegram();
+    const clock = fakeClock();
+    const alerts: string[] = [];
+    const messenger = new TelegramMessenger({
+      api: tg.api,
+      store: ts.store,
+      clock,
+      config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2, conflictDownAfterMs: 60_000 }),
+      timeZone: 'UTC',
+      setTimer: () => ({ cancel() {} }),
+      // Backoff passes on the fake clock.
+      sleep: async (ms: number) => clock.advance(ms),
+      alerter: { alert: async (title: string) => void alerts.push(title) },
+    });
+    messengers.push(messenger);
+    // 409s at 0, 1, 3, 7, 15, 31 and 63 s: only the 7th is past 60 s.
+    tg.fail('getUpdates', { error_code: 409, description: 'Conflict: terminated by other getUpdates request' }, 7);
+    await messenger.start();
+    await vi.waitFor(() => expect(ts.store.getSetting(CHANNEL_SETTING)).toBeDefined());
+    // Down at the 7th 409, 63 s after the first: the 60 s threshold, not the 300 s default.
+    expect(parseChannelHealth(ts.store.getSetting(CHANNEL_SETTING))).toMatchObject({
+      state: 'down',
+      cause: 'other_poller',
+      since: NOW_ISO,
+      checked_at: new Date(Date.UTC(2026, 10, 8, 12, 1, 3)).toISOString(),
+    });
+    expect(alerts).toEqual(["Antipode can't hear Telegram"]);
+  });
+
+  it('the sender shares the channel: a recorded token_rejected holds every send until the first good poll', async () => {
+    const ts = openTestStore();
+    open.push(ts);
+    insertProject(ts.store, CHAT_ID);
+    ts.store.setSetting(
+      CHANNEL_SETTING,
+      JSON.stringify({ state: 'down', cause: 'token_rejected', since: NOW_ISO, error: '401: Unauthorized', checked_at: NOW_ISO }),
+      NOW_ISO,
+    );
+    const tg = fakeTelegram();
+    const messenger = new TelegramMessenger({
+      api: tg.api,
+      store: ts.store,
+      clock: fakeClock(),
+      config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2, conflictDownAfterMs: 300_000 }),
+      timeZone: 'UTC',
+      setTimer: () => ({ cancel() {} }),
+      alerter: { alert: async () => {} },
+    });
+    messengers.push(messenger);
+    messenger.enqueue(CHAT_ID, [{ kind: 'notice', payload: { method: 'sendMessage', params: { text: 'held' } } }], null);
+    await messenger.start();
+    await messenger.sender.idle();
+    await vi.waitFor(() => expect(tg.callsOf('getUpdates')).toHaveLength(1));
+    expect(tg.callsOf('sendMessage')).toEqual([]);
+    expect(ts.store.outboxOfChat(CHAT_ID)).toMatchObject([{ status: 'pending', attempts: 0 }]);
+
+    tg.pushUpdates();
+    await vi.waitFor(() => expect(tg.callsOf('sendMessage')).toHaveLength(2));
+    expect(tg.callsOf('sendMessage')[0]).toMatchObject({ text: 'held' });
   });
 });

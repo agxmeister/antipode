@@ -4,7 +4,8 @@ import { parseCommand, Poller, STALE_TAP_TOAST, stateToast, type CallbackCommand
 import { STATE_WORDS } from '../../../src/adapters/telegram/cards/card.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
 import { TASK_STATES } from '../../../src/core/domain/task.ts';
-import { LAST_UPDATE_ID_SETTING, type OutboxDraft } from '../../../src/core/domain/telegram.ts';
+import { CHANNEL_SETTING, LAST_UPDATE_ID_SETTING, parseChannelHealth, type OutboxDraft } from '../../../src/core/domain/telegram.ts';
+import { ChannelHealth } from '../../../src/adapters/telegram/channel.ts';
 import { fakeClock, type FakeClock } from '../../helpers/clock.ts';
 import { OWNER_ID } from '../../helpers/home.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
@@ -365,7 +366,7 @@ describe('Poller: handler failures reach the Owner (Owner decision 2026-11-12)',
       api: tg.api,
       store: ts.store,
       clock: fakeClock(),
-      config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2 }),
+      config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2, conflictDownAfterMs: 300_000 }),
       setTimer: () => ({ cancel() {} }),
     });
     messenger.sender.start();
@@ -517,5 +518,133 @@ describe('Poller: stale answers of non-Review cards (EXPERIENCE.md → Stale but
       expect(stateToast({ task_no: 12, state } as never)).toBe(`#12 is ${STATE_WORDS[state]} now.`);
       expect(stateToast({ task_no: null, state } as never)).not.toContain('_');
     }
+  });
+});
+
+describe('Poller: channel health (AD-10)', () => {
+  const UNAUTHORIZED = { error_code: 401, description: 'Unauthorized' };
+  const OTHER_POLLER = { error_code: 409, description: 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running' };
+  const WEBHOOK = { error_code: 409, description: "Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first" };
+
+  /** A polling loop with channel health; `ts` reuses a database, as a restarted daemon does. */
+  function polling(existing?: TestStore) {
+    const ts = existing ?? openTestStore();
+    if (existing === undefined) {
+      open.push(ts);
+      insertProject(ts.store, CHAT_ID);
+    }
+    const tg = fakeTelegram();
+    const clock = fakeClock();
+    const alerts: string[] = [];
+    const replies: Array<{ chatId: number; drafts: OutboxDraft[] }> = [];
+    const sleeps: number[] = [];
+    const channel = new ChannelHealth({
+      store: ts.store,
+      clock,
+      alerter: { alert: async (title) => void alerts.push(title) },
+      enqueue: (chatId, drafts) => replies.push({ chatId, drafts }),
+      conflictDownAfterMs: () => 300_000,
+      timeZone: 'UTC',
+    });
+    const poller = new Poller({
+      api: tg.api,
+      store: ts.store,
+      clock,
+      config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000 }),
+      enqueue: (chatId, drafts) => replies.push({ chatId, drafts }),
+      // Backoff passes on the fake clock.
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock.advance(ms);
+      },
+      channel,
+    });
+    pollers.push(poller);
+    const row = () => parseChannelHealth(ts.store.getSetting(CHANNEL_SETTING));
+    return { ts, tg, clock, alerts, replies, sleeps, channel, poller, row };
+  }
+
+  it('a 401 marks the token rejected, alerts once, sends no chat notice and stops polling', async () => {
+    const p = polling();
+    p.tg.fail('getUpdates', UNAUTHORIZED);
+    p.poller.start();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'down', cause: 'token_rejected', error: '401: Unauthorized' }));
+    await p.poller.stop();
+    expect(p.tg.callsOf('getUpdates')).toHaveLength(1);
+    expect(p.sleeps).toEqual([]);
+    expect(p.alerts).toEqual(["Antipode can't reach Telegram"]);
+    expect(p.replies).toEqual([]);
+  });
+
+  it('a first good poll after a recorded down state queues a loud back notice per bound chat', async () => {
+    const before = polling();
+    before.channel.rejected('401: Unauthorized');
+    const p = polling(before.ts);
+    expect(p.channel.holding()).toBe(true);
+    p.tg.pushUpdates();
+    p.poller.start();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'up' }));
+    expect(p.replies).toHaveLength(1);
+    expect(p.replies[0]).toMatchObject({ chatId: CHAT_ID, drafts: [{ kind: 'telegram_back', payload: { params: { disable_notification: false } } }] });
+  });
+
+  it('another poller backs off without a down state until the threshold, then goes down once; a success brings it back silently', async () => {
+    const p = polling();
+    // Backoff 1+2+4+8+16+32 s, then 60 s each: the 11th 409 comes 303 s after the first.
+    p.tg.fail('getUpdates', OTHER_POLLER, 10);
+    p.poller.start();
+    await vi.waitFor(() => expect(p.sleeps).toHaveLength(10));
+    expect(p.row()).toBeUndefined();
+    expect(p.alerts).toEqual([]);
+    await p.poller.stop();
+
+    p.tg.fail('getUpdates', OTHER_POLLER, 3);
+    p.poller.start();
+    await vi.waitFor(() => expect(p.sleeps).toHaveLength(13));
+    expect(p.row()).toMatchObject({ state: 'down', cause: 'other_poller' });
+    expect(p.alerts).toEqual(["Antipode can't hear Telegram"]);
+    expect(p.replies.map((r) => r.drafts[0]!.kind)).toEqual(['telegram_down']);
+
+    p.tg.pushUpdates();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'up' }));
+    expect(p.replies.map((r) => r.drafts[0]!.kind)).toEqual(['telegram_down', 'telegram_back']);
+    expect(p.replies[1]!.drafts[0]!.payload.params).not.toHaveProperty('disable_notification');
+    expect(p.alerts).toHaveLength(1);
+  });
+
+  it('a webhook 409 deletes the webhook keeping pending updates and polls again at once; a second one in the streak backs off', async () => {
+    const p = polling();
+    p.tg.fail('getUpdates', WEBHOOK, 2);
+    p.poller.start();
+    p.tg.pushUpdates();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'up' }));
+    expect(p.tg.callsOf('deleteWebhook')).toEqual([{ drop_pending_updates: false }]);
+    expect(p.tg.calls.map((c) => c.method).slice(0, 4)).toEqual(['getUpdates', 'deleteWebhook', 'getUpdates', 'getUpdates']);
+    expect(p.sleeps).toEqual([1_000]);
+    expect(p.alerts).toEqual([]);
+    expect(p.replies).toEqual([]);
+  });
+
+  it('a webhook that returns after the one delete counts as another poller: down/other_poller once the streak lasts the threshold', async () => {
+    const p = polling();
+    // The first 409 deletes the webhook; the next comes at once (0 s), then after backoff
+    // 1+2+4+8+16+32 s and 60 s each: the 12th 409 comes 303 s after the second.
+    p.tg.fail('getUpdates', WEBHOOK, 12);
+    p.poller.start();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'down', cause: 'other_poller' }));
+    expect(p.tg.callsOf('deleteWebhook')).toEqual([{ drop_pending_updates: false }]);
+    // Down at the 12th 409, 303 s after the second (the first 409 after the delete).
+    expect(p.row()).toMatchObject({
+      since: new Date(Date.UTC(2026, 10, 8, 12, 0, 0)).toISOString(),
+      checked_at: new Date(Date.UTC(2026, 10, 8, 12, 5, 3)).toISOString(),
+    });
+    expect(p.alerts).toEqual(["Antipode can't hear Telegram"]);
+    expect(p.replies.map((r) => r.drafts[0]!.kind)).toEqual(['telegram_down']);
+
+    p.tg.pushUpdates();
+    await vi.waitFor(() => expect(p.row()).toMatchObject({ state: 'up' }));
+    expect(p.replies.map((r) => r.drafts[0]!.kind)).toEqual(['telegram_down', 'telegram_back']);
+    expect(p.tg.callsOf('deleteWebhook')).toHaveLength(1);
+    expect(p.alerts).toHaveLength(1);
   });
 });

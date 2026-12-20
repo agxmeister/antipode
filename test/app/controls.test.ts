@@ -43,7 +43,7 @@ function harness(wrap?: (coordinator: Coordinator, store: TestStore['store']) =>
     api: tg.api,
     store: ts.store,
     clock,
-    config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2 }),
+    config: () => ({ ownerId: OWNER_ID, staleAfterMs: 300_000, outboxRetries: 2, conflictDownAfterMs: 300_000 }),
     timeZone: 'UTC',
     setTimer: () => ({ cancel() {} }),
   });

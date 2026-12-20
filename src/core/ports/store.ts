@@ -150,6 +150,8 @@ export interface Store {
   /** Records a failed attempt that will be retried at `nextAttemptAt`. */
   markOutboxAttempt(id: string, attempts: number, nextAttemptAt: string, error: string): void;
   markOutboxFailed(id: string, attempts: number, error: string): void;
+  /** How many outbox rows wait to be sent and how many failed, over every chat (`antipod status`). */
+  outboxCounts(): { pending: number; failed: number };
 
   insertCallback(row: CallbackRow): void;
   getCallback(id: string): CallbackRow | undefined;

@@ -7,6 +7,7 @@ import { SqliteEvidenceStore } from '../adapters/sqlite/evidence-store.ts';
 import { ClaudeCliRunner } from '../adapters/claude-cli/runner.ts';
 import { RoleConfigResolver } from '../adapters/claude-cli/role-config.ts';
 import { GitRepo } from '../adapters/git/repo.ts';
+import { DesktopAlerter } from '../adapters/host/alerter.ts';
 import { HostRunner, killSteps } from '../adapters/host/runner.ts';
 import { PodmanRunner } from '../adapters/podman/runner.ts';
 import { AnthropicUsageReader } from '../adapters/anthropic-usage/reader.ts';
@@ -19,6 +20,7 @@ import { recover } from '../core/coordinator/recovery.ts';
 import { Scheduler } from '../core/coordinator/scheduler.ts';
 import { UsageMeter } from '../core/coordinator/usage.ts';
 import { AntipodError } from '../core/domain/errors.ts';
+import type { Alerter } from '../core/ports/alerter.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import type { StepRunner } from '../core/ports/step-runner.ts';
 import type { WindowReader } from '../core/ports/window-reader.ts';
@@ -103,6 +105,8 @@ export interface BootOptions {
   telegramApi?: Api;
   /** IANA zone for times in messages; the host's local zone by default. */
   timeZone?: string;
+  /** The desktop alert of a down Telegram channel; the host adapter's notification by default. Tests pass a fake. */
+  alerter?: Alerter;
   /** The podman binary for container steps; `podman` on PATH by default. */
   podman?: string;
   /** The `claude` binary for Stages, looked up on the Stage's `PATH`; `claude` by default. */
@@ -211,7 +215,9 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
           ownerId: config.owner.telegram_user_id,
           staleAfterMs: config.telegram.stale_after_ms,
           outboxRetries: config.outbox.retries,
+          conflictDownAfterMs: config.telegram.conflict_down_after_ms,
         }),
+        alerter: options.alerter ?? new DesktopAlerter({ log: logger }),
         ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
         evidence: evidenceStore,
         dataDir: paths.data,
