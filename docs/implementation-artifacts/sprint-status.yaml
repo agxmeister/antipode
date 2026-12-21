@@ -51,7 +51,7 @@ development_status:
   1-13-bootstrap-gate-and-end-to-end-smoke-test: done
   1-14-owner-messages-and-controls: done
   1-15-read-only-commands: done
-  1-16-usage-window-and-cost: review
+  1-16-usage-window-and-cost: done
   1-17-parking-lot-promotion: backlog
   epic-1-retrospective: optional
 
