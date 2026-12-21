@@ -327,9 +327,14 @@ export class ClaudeCliRunner implements AgentRunner {
       // The Stage is over when its leader exits; a group member holding stdio never keeps it open.
       child.once('exit', (exitCode, exitSignal) => {
         if (!spawned) return;
+        // The Stage is over: a later abort must not signal its (possibly reused) group, nor observe() report it.
+        stopping = true;
+        signal?.removeEventListener('abort', onAbort);
+        this.#live.delete(spec.stageId);
         if (child.pid !== undefined) {
           // Whatever of the group outlived its leader goes with it. A process group id is not reused
-          // while any member lives, so this reaches only the Stage's own processes.
+          // while any member lives; when the reaped leader left no member, a reuse is possible only in
+          // the tiny window between its reaping and this call.
           killGroup(child.pid, 'SIGKILL');
         }
         clearTimeout(timer);

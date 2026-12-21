@@ -127,10 +127,10 @@ describe('daemon', () => {
         writePidFile(join(paths.data, 'stages', stageId, PID_FILE), children[key].pid!);
       }
       ts.close();
-      // The pid now names a process that started long after the recorded one: a reused pid.
+      // The recorded start is later than the live process's (beyond the tolerance): a reused pid.
       const reusedFile = join(paths.data, 'stages', live.reused, PID_FILE);
       const [pid, start] = readFileSync(reusedFile, 'utf8').trim().split(' ');
-      writeFileSync(reusedFile, `${pid} ${Number(start) - 3600}\n`);
+      writeFileSync(reusedFile, `${pid} ${Number(start) + 60}\n`);
 
       const daemon = await bootDaemon({ env: home.env, podman: '/nonexistent/podman' });
       try {
@@ -657,11 +657,15 @@ describe('daemon', () => {
       await vi.waitFor(() => expect(fakeCalls(fake)).toHaveLength(1));
       const stageId = daemon.stages.running()[0]!;
       await vi.waitFor(() => expect(readFileSync(join(home.root, 'data', 'stages', `${stageId}.jsonl`), 'utf8')).toContain('adding fillet'));
+      // The running Stage's process group is recorded for boot recovery (AD-18): `<pid> <start>`.
+      const pidFile = join(home.root, 'data', 'stages', stageId, 'pid');
+      expect(readFileSync(pidFile, 'utf8')).toMatch(new RegExp(`^${fakeCalls(fake)[0]!.pid} \\d+\\n$`));
       tg.pushUpdates(textUpdate(62, '/peek 1', { messageId: 22, date }));
       await vi.waitFor(() => expect(daemon.store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'peek_reply')?.status).toBe('sent'));
       expect(tg.callsOf('sendMessage').at(-1)).toMatchObject({ text: 'Implementer · adding fillet · lap 1/5 · 0 min', reply_parameters: { message_id: 22 } });
       await daemon.coordinator.applyEvent(draft.id, { type: 'cancel' });
       await vi.waitFor(() => expect(daemon.stages.running()).toEqual([]));
+      await vi.waitFor(() => expect(existsSync(pidFile)).toBe(false));
       await daemon.stop('test');
     });
 
