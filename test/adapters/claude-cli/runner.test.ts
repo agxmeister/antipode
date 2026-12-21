@@ -10,6 +10,19 @@ import { FAKE_CLAUDE, fakeCalls, setFakeRuns, type FakeRun } from '../../helpers
 
 const DONE = { status: 'done', summary: 'changed the button' };
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function groupAlive(pgid: number): boolean {
+  return alive(-pgid);
+}
+
 function setup(runs: FakeRun[], overrides: Partial<AgentRunSpec> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'antipod-claude-'));
   const fake = join(root, 'fake');
@@ -226,6 +239,75 @@ describe('ClaudeCliRunner (fake claude, AD-24)', () => {
     const result = await running;
     expect(result).toMatchObject({ outcome: 'failed', reason: 'exit', usage: null });
     expect(runner.observe('stage-1')).toBeUndefined();
+  });
+
+  it('normal end: the pid is recorded after spawn and cleared when run() settles; no group member is left', async () => {
+    const { fake, spec } = setup([{ structured_output: DONE }]);
+    const calls: Array<[string, string, number?]> = [];
+    const pids = { record: (stageId: string, pid: number) => void calls.push(['record', stageId, pid]), clear: (stageId: string) => void calls.push(['clear', stageId]) };
+    const result = await new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, pids }).run(spec);
+    expect(result).toMatchObject({ outcome: 'output', output: DONE });
+    const pid = fakeCalls(fake)[0]?.pid;
+    expect(calls).toEqual([['record', 'stage-1', pid], ['clear', 'stage-1']]);
+    expect(groupAlive(pid!)).toBe(false);
+  });
+
+  it('a pid recording that throws is logged; the Stage runs and nothing is cleared', async () => {
+    const { spec } = setup([{ structured_output: DONE }]);
+    const warned: string[] = [];
+    const log = { debug() {}, info() {}, error() {}, warn: (fields: Record<string, unknown>) => void warned.push(String(fields['event'])) };
+    let cleared = 0;
+    const pids = { record: () => { throw new Error('disk full'); }, clear: () => void cleared++ };
+    const result = await new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, pids, log }).run(spec);
+    expect(result).toMatchObject({ outcome: 'output', output: DONE });
+    expect(warned).toContain('stage_pid_record_failed');
+    expect(cleared).toBe(0);
+  });
+
+  it('ignores SIGTERM: SIGKILL after the second grace; fails timeout with usage null', async () => {
+    const { spec } = setup([{ structured_output: DONE, sleepMs: 20_000, ignoreSigint: true, ignoreSigterm: true }], { timeoutMs: 200 });
+    let cleared = 0;
+    const pids = { record() {}, clear: () => void cleared++ };
+    const runner = new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, killGraceMs: 200, sigkillGraceMs: 300, closeWaitMs: 500, pids });
+    const started = Date.now();
+    const result = await runner.run(spec);
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'timeout', usage: null });
+    // Deadline 200 + SIGTERM grace 200 + SIGKILL grace 300.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(680);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(cleared).toBe(1);
+  });
+
+  it('child holds stdout: the leader exits, the child (in its group, ignoring SIGTERM) is SIGKILLed, run() settles with the leader outcome', async () => {
+    const { fake, spec } = setup([{ structured_output: DONE, holdStdout: true }]);
+    const started = Date.now();
+    const result = await new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, closeWaitMs: 5_000 }).run(spec);
+    expect(result).toMatchObject({ outcome: 'output', output: DONE });
+    // The group kill closed stdout; the bounded wait did not have to run out.
+    expect(Date.now() - started).toBeLessThan(4_000);
+    const holder = Number(readFileSync(join(fake, 'holder.pid'), 'utf8'));
+    await vi.waitFor(() => expect(alive(holder)).toBe(false));
+  });
+
+  it('stdio still open after the bounded wait: the streams are destroyed and run() settles anyway', async () => {
+    const { fake, spec } = setup([{ structured_output: DONE, holdStdout: 'detached' }]);
+    const warned: string[] = [];
+    const log = { debug() {}, info() {}, error() {}, warn: (fields: Record<string, unknown>) => void warned.push(String(fields['event'])) };
+    try {
+      const started = Date.now();
+      const result = await new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, closeWaitMs: 300, log }).run(spec);
+      expect(result).toMatchObject({ outcome: 'output', output: DONE });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(warned).toContain('stage_stdio_open');
+    } finally {
+      const holder = Number(readFileSync(join(fake, 'holder.pid'), 'utf8'));
+      try {
+        process.kill(holder, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
   });
 
   it('launch throws: a claude that does not exist rejects and starts nothing', async () => {

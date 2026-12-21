@@ -17,6 +17,10 @@ export interface FakeRun {
   stderr?: string;
   sleepMs?: number;
   ignoreSigint?: boolean;
+  /** Keep running on SIGTERM too; only SIGKILL ends it. */
+  ignoreSigterm?: boolean;
+  /** Leave a child holding stdout (its pid in `holder.pid`): in the Stage's group, or `detached` in its own. */
+  holdStdout?: boolean | 'detached';
   usage?: Record<string, unknown>;
   splitResult?: boolean;
   /** Recipe steps to run through `antipod step` before the result. */

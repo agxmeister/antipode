@@ -297,11 +297,38 @@ export function killSteps(
   log: Log = silentLog,
   table: () => ProcessEntry[] = () => readProcessTable(),
 ): number {
-  const recorded: Array<{ stepRunId: string; pid: number; start: number }> = [];
-  for (const stepRunId of new Set(stepRunIds)) {
+  return killRecorded(HOST_STEP, stepRunIds, stepsDir, log, table);
+}
+
+/**
+ * `killSteps` for Stages (AD-18): SIGKILLs the process group named by `<stagesDir>/<stage_id>/pid`
+ * of each Stage, with the same guard, logged as `stage_killed` / `stage_kill_skipped`. Never throws.
+ */
+export function killStages(
+  stageIds: readonly string[],
+  stagesDir: string,
+  log: Log = silentLog,
+  table: () => ProcessEntry[] = () => readProcessTable(),
+): number {
+  return killRecorded(STAGE, stageIds, stagesDir, log, table);
+}
+
+/** How one kind of recorded process group is named in the log. */
+interface Labels {
+  killed: string;
+  skipped: string;
+  id: string;
+}
+
+const HOST_STEP: Labels = { killed: 'host_step_killed', skipped: 'host_step_kill_skipped', id: 'step_run_id' };
+const STAGE: Labels = { killed: 'stage_killed', skipped: 'stage_kill_skipped', id: 'stage_id' };
+
+function killRecorded(labels: Labels, ids: readonly string[], dir: string, log: Log, table: () => ProcessEntry[]): number {
+  const recorded: Array<{ id: string; pid: number; start: number }> = [];
+  for (const id of new Set(ids)) {
     let text: string;
     try {
-      text = readFileSync(join(stepsDir, stepRunId, PID_FILE), 'utf8');
+      text = readFileSync(join(dir, id, PID_FILE), 'utf8');
     } catch {
       continue;
     }
@@ -310,33 +337,33 @@ export function killSteps(
     if (!Number.isSafeInteger(pid) || pid <= 1) continue;
     const start = startText === undefined ? Number.NaN : Number(startText);
     if (!Number.isFinite(start)) {
-      log.warn({ event: 'host_step_kill_skipped', step_run_id: stepRunId, pid, why: 'no start time' }, 'host_step_kill_skipped');
+      log.warn({ event: labels.skipped, [labels.id]: id, pid, why: 'no start time' }, labels.skipped);
       continue;
     }
-    recorded.push({ stepRunId, pid, start });
+    recorded.push({ id, pid, start });
   }
   if (recorded.length === 0) return 0;
   let processes: ProcessEntry[];
   try {
     processes = table();
   } catch (error) {
-    for (const { stepRunId, pid } of recorded) {
-      log.warn({ event: 'host_step_kill_skipped', step_run_id: stepRunId, pid, why: `ps failed: ${String(error)}` }, 'host_step_kill_skipped');
+    for (const { id, pid } of recorded) {
+      log.warn({ event: labels.skipped, [labels.id]: id, pid, why: `ps failed: ${String(error)}` }, labels.skipped);
     }
     return 0;
   }
   let killed = 0;
-  for (const { stepRunId, pid, start } of recorded) {
+  for (const { id, pid, start } of recorded) {
     const mismatch = stepGroupMismatch(pid, start, processes);
     if (mismatch === 'gone') continue;
     if (mismatch !== undefined) {
       const observed = processes.filter((entry) => entry.pid === pid || entry.pgid === pid).map((entry) => entry.start);
-      log.warn({ event: 'host_step_kill_skipped', step_run_id: stepRunId, pid, why: mismatch, recorded_start: start, observed_starts: observed }, 'host_step_kill_skipped');
+      log.warn({ event: labels.skipped, [labels.id]: id, pid, why: mismatch, recorded_start: start, observed_starts: observed }, labels.skipped);
       continue;
     }
     if (killGroup(pid, 'SIGKILL', log)) {
       killed++;
-      log.info({ event: 'host_step_killed', step_run_id: stepRunId, pid }, 'host_step_killed');
+      log.info({ event: labels.killed, [labels.id]: id, pid }, labels.killed);
     }
   }
   return killed;

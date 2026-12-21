@@ -12,6 +12,10 @@
 //   stderr             text written to stderr before the result
 //   sleepMs            wait this long before the result
 //   ignoreSigint       keep running on SIGINT (exits 143 on SIGTERM, printing nothing more)
+//   ignoreSigterm      keep running on SIGTERM too (only SIGKILL ends it)
+//   holdStdout         first spawn a child that inherits stdout and stderr, ignores SIGINT and SIGTERM and
+//                      sleeps; its pid goes to `holder.pid`. true: the child stays in the Stage's process
+//                      group; "detached": it leads its own group, so only the test can end it
 //   usage              the result's usage object
 //   splitResult        write the result line in two chunks, split inside its first multi-byte character
 //   steps              Recipe step names to run first through `antipod step <name>` (the Stage's PATH)
@@ -19,8 +23,8 @@
 //                      `evidence_verdicts` entry per Evidence line of the brief (`- <id> · AC<n> · ...`),
 //                      `shows[i]` (default true) for the i-th; `shows: []` with `skip: n` drops the last n
 // Every launch appends `{argv, env, cwd, stdin, pid}` to `calls.jsonl` in the same directory.
-import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = process.env.FAKE_CLAUDE_DIR || join(process.env.ANTIPOD_HOME || '/nonexistent', 'fake-claude');
@@ -64,7 +68,19 @@ process.on('SIGINT', () => {
   if (run.ignoreSigint) return;
   process.exit(130);
 });
-process.on('SIGTERM', () => process.exit(143));
+process.on('SIGTERM', () => {
+  if (run.ignoreSigterm) return;
+  process.exit(143);
+});
+
+if (run.holdStdout) {
+  const holder = spawn(process.execPath, ['-e', "process.on('SIGINT', () => {}); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], {
+    stdio: ['ignore', 'inherit', 'inherit'],
+    detached: run.holdStdout === 'detached',
+  });
+  writeFileSync(join(dir, 'holder.pid'), String(holder.pid));
+  holder.unref();
+}
 
 function play() {
   out({ type: 'system', subtype: 'init', session_id: 'fake' });

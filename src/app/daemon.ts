@@ -1,3 +1,4 @@
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Api } from 'grammy';
 import { migrate } from '../adapters/sqlite/migrate.ts';
@@ -8,7 +9,7 @@ import { ClaudeCliRunner } from '../adapters/claude-cli/runner.ts';
 import { RoleConfigResolver } from '../adapters/claude-cli/role-config.ts';
 import { GitRepo } from '../adapters/git/repo.ts';
 import { DesktopAlerter } from '../adapters/host/alerter.ts';
-import { HostRunner, killSteps } from '../adapters/host/runner.ts';
+import { HostRunner, killStages, killSteps, PID_FILE, writePidFile } from '../adapters/host/runner.ts';
 import { PodmanRunner } from '../adapters/podman/runner.ts';
 import { AnthropicUsageReader } from '../adapters/anthropic-usage/reader.ts';
 import { REGISTER_COMMAND } from '../adapters/telegram/poller.ts';
@@ -186,9 +187,19 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     });
     executor.register('commit_contract', (effect) => draftIntake.commitContract(effect));
     // One agent runner (AD-4): Stages run on it and a Peek observes its live streams (AD-8).
+    // Each Stage's process group is recorded as `data/stages/<stage_id>/pid` for boot recovery (AD-18).
+    const stagesDir = join(paths.data, 'stages');
+    const stagePidFile = (stageId: string): string => join(stagesDir, stageId, PID_FILE);
     const agentRunner = new ClaudeCliRunner({
       clock,
       log: logger,
+      pids: {
+        record: (stageId, pid) => {
+          mkdirSync(join(stagesDir, stageId), { recursive: true, mode: 0o700 });
+          writePidFile(stagePidFile(stageId), pid, logger);
+        },
+        clear: (stageId) => rmSync(stagePidFile(stageId), { force: true }),
+      },
       ...(options.claude === undefined ? {} : { claude: options.claude }),
       ...(options.stageKillGraceMs === undefined ? {} : { killGraceMs: options.stageKillGraceMs }),
     });
@@ -360,6 +371,12 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       removeOrphans: () => podman.removeOrphans(),
       log: logger,
     });
+    // A `claude` that outlived a crashed daemon dies before recovery relaunches its Stage in the same worktree.
+    const stagesKilled = killStages(
+      store.stagesInStatus(['starting', 'running']).map((stage) => stage.id),
+      stagesDir,
+      logger,
+    );
     // A file copied by an ingest whose rows never committed does not exist to the system (AD-8, AD-18).
     const evidenceSwept = await evidence.sweepOrphans();
     const recovery = await recover({ store, coordinator, executor, clock, log: logger });
@@ -378,6 +395,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
         schema_version: result.to,
         migrations_applied: result.applied,
         ...stepRecovery,
+        stages_killed: stagesKilled,
         evidence_files_swept: evidenceSwept,
         releases_resumed: releasesResumed,
         ...recovery,

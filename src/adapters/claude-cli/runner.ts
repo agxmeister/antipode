@@ -10,6 +10,10 @@ import { silentLog, type Log } from '../../core/ports/log.ts';
 
 /** SIGINT first, then SIGTERM after this long (AD-4). */
 export const SIGTERM_GRACE_MS = 30_000;
+/** After the SIGTERM, SIGKILL to the whole process group after this long. */
+export const SIGKILL_GRACE_MS = 10_000;
+/** Once the leader has exited, how long stdout and stderr may stay open before they are destroyed. */
+export const CLOSE_WAIT_MS = 5_000;
 /** How much of the agent's stderr is kept; it is logged when the attempt fails. */
 const STDERR_TAIL = 4_000;
 
@@ -19,7 +23,22 @@ export interface ClaudeCliRunnerOptions {
   clock: Clock;
   /** Defaults to `SIGTERM_GRACE_MS`; tests shorten it. */
   killGraceMs?: number;
+  /** Defaults to `SIGKILL_GRACE_MS`; tests shorten it. */
+  sigkillGraceMs?: number;
+  /** Defaults to `CLOSE_WAIT_MS`; tests shorten it. */
+  closeWaitMs?: number;
+  /**
+   * Records each Stage's process group for boot recovery (AD-18): `record` right after spawn, `clear`
+   * when `run()` settles. `app/` wires it to the host adapter's pid file; absent, nothing is recorded.
+   */
+  pids?: StagePids;
   log?: Log;
+}
+
+/** Where a Stage's leader pid is kept while it runs. */
+export interface StagePids {
+  record(stageId: string, pid: number): void;
+  clear(stageId: string): void;
 }
 
 /**
@@ -147,12 +166,17 @@ export function outcomeOf(spec: Pick<AgentRunSpec, 'outputSchema'>, end: { timed
 /**
  * The `AgentRunner` (AD-4): one `claude -p` per Stage attempt, in its own process group, with only
  * the env it is given. The stream-json output is appended to the transcript and read line by line
- * for `observe` and the final `result`. Timeout and abort send SIGINT, then SIGTERM after the grace.
+ * for `observe` and the final `result`. Timeout and abort send SIGINT, then SIGTERM after the grace,
+ * then SIGKILL to the group after a second grace. The Stage is over when its leader exits: whatever of
+ * the group outlived it is SIGKILLed, and stdio gets a bounded wait before the outcome is decided.
  */
 export class ClaudeCliRunner implements AgentRunner {
   readonly #claude: string;
   readonly #clock: Clock;
   readonly #graceMs: number;
+  readonly #sigkillGraceMs: number;
+  readonly #closeWaitMs: number;
+  readonly #pids: StagePids | undefined;
   readonly #log: Log;
   readonly #live = new Map<string, Live>();
 
@@ -160,6 +184,9 @@ export class ClaudeCliRunner implements AgentRunner {
     this.#claude = options.claude ?? 'claude';
     this.#clock = options.clock;
     this.#graceMs = options.killGraceMs ?? SIGTERM_GRACE_MS;
+    this.#sigkillGraceMs = options.sigkillGraceMs ?? SIGKILL_GRACE_MS;
+    this.#closeWaitMs = options.closeWaitMs ?? CLOSE_WAIT_MS;
+    this.#pids = options.pids;
     this.#log = options.log ?? silentLog;
   }
 
@@ -195,7 +222,9 @@ export class ClaudeCliRunner implements AgentRunner {
       let stderr = '';
       let pending = '';
       let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
       let stopping = false;
+      let recorded = false;
 
       const stop = (why: 'timeout' | 'aborted'): void => {
         if (stopping || child.pid === undefined) return;
@@ -207,6 +236,10 @@ export class ClaudeCliRunner implements AgentRunner {
         graceTimer = setTimeout(() => {
           this.#log.warn({ event: 'stage_sigterm', ...fields }, 'stage_sigterm');
           killGroup(pid, 'SIGTERM');
+          killTimer = setTimeout(() => {
+            this.#log.warn({ event: 'stage_sigkill', ...fields }, 'stage_sigkill');
+            killGroup(pid, 'SIGKILL');
+          }, this.#sigkillGraceMs);
         }, this.#graceMs);
       };
       const timer = setTimeout(() => stop('timeout'), spec.timeoutMs);
@@ -251,14 +284,32 @@ export class ClaudeCliRunner implements AgentRunner {
       const cleanup = (): void => {
         clearTimeout(timer);
         clearTimeout(graceTimer);
+        clearTimeout(killTimer);
         signal?.removeEventListener('abort', onAbort);
         this.#live.delete(spec.stageId);
+        if (recorded) {
+          recorded = false;
+          try {
+            this.#pids?.clear(spec.stageId);
+          } catch (error) {
+            this.#log.warn({ event: 'stage_pid_clear_failed', ...fields, error: String(error) }, 'stage_pid_clear_failed');
+          }
+        }
       };
 
       child.once('spawn', () => {
         spawned = true;
         this.#live.set(spec.stageId, { startedMs: this.#clock.monotonicMs(), lastText: '' });
         this.#log.info({ event: 'stage_spawned', ...fields, pid: child.pid }, 'stage_spawned');
+        if (this.#pids !== undefined && child.pid !== undefined) {
+          // A pid that cannot be recorded costs only boot recovery's kill, never the Stage.
+          try {
+            this.#pids.record(spec.stageId, child.pid);
+            recorded = true;
+          } catch (error) {
+            this.#log.warn({ event: 'stage_pid_record_failed', ...fields, error: String(error) }, 'stage_pid_record_failed');
+          }
+        }
         child.stdin.end(spec.prompt);
         if (signal?.aborted === true) stop('aborted');
         else signal?.addEventListener('abort', onAbort, { once: true });
@@ -273,25 +324,45 @@ export class ClaudeCliRunner implements AgentRunner {
         transcript.end();
         reject(error);
       });
-      child.once('close', (exitCode, exitSignal) => {
+      // The Stage is over when its leader exits; a group member holding stdio never keeps it open.
+      child.once('exit', (exitCode, exitSignal) => {
         if (!spawned) return;
-        pending += decoder.end();
-        if (pending !== '') line(pending);
-        if (stopping && child.pid !== undefined) {
-          // Whatever of the group outlived its leader goes with it.
-          killGroup(child.pid, 'SIGTERM');
+        if (child.pid !== undefined) {
+          // Whatever of the group outlived its leader goes with it. A process group id is not reused
+          // while any member lives, so this reaches only the Stage's own processes.
+          killGroup(child.pid, 'SIGKILL');
         }
-        cleanup();
+        clearTimeout(timer);
+        clearTimeout(graceTimer);
+        clearTimeout(killTimer);
+        let settled = false;
         const settle = (): void => {
-          const outcome = outcomeOf(spec, { timedOut, exitCode, signal: exitSignal, result, stderr });
-          if (outcome.outcome === 'failed' && stderr.trim() !== '') {
-            this.#log.warn({ event: 'stage_stderr', ...fields, reason: outcome.reason, exit_code: exitCode, signal: exitSignal, stderr }, 'stage_stderr');
-          }
-          resolve(outcome);
+          if (settled) return;
+          settled = true;
+          clearTimeout(closeTimer);
+          pending += decoder.end();
+          if (pending !== '') line(pending);
+          pending = '';
+          cleanup();
+          const finish = (): void => {
+            const outcome = outcomeOf(spec, { timedOut, exitCode, signal: exitSignal, result, stderr });
+            if (outcome.outcome === 'failed' && stderr.trim() !== '') {
+              this.#log.warn({ event: 'stage_stderr', ...fields, reason: outcome.reason, exit_code: exitCode, signal: exitSignal, stderr }, 'stage_stderr');
+            }
+            resolve(outcome);
+          };
+          // A failed transcript never holds the result back.
+          if (transcript.destroyed) finish();
+          else transcript.end(finish);
         };
-        // A failed transcript never holds the result back.
-        if (transcript.destroyed) settle();
-        else transcript.end(settle);
+        const closeTimer = setTimeout(() => {
+          this.#log.warn({ event: 'stage_stdio_open', ...fields, wait_ms: this.#closeWaitMs }, 'stage_stdio_open');
+          child.stdout.destroy();
+          child.stderr.destroy();
+          settle();
+        }, this.#closeWaitMs);
+        if (child.stdout.closed && child.stderr.closed) settle();
+        else child.once('close', settle);
       });
     });
   }

@@ -2,7 +2,8 @@
 title: 'Stage runner ends its whole process group; boot recovery kills an orphaned claude'
 type: 'bugfix'
 created: '2026-12-21'
-status: 'ready-for-dev'
+status: 'in-progress'
+baseline_commit: 'b8e8c437e76b4e8299c237ceef3692159034a739'
 route: 'dispatch'
 review_loop_iteration: 0
 context:
@@ -48,13 +49,13 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `test/fixtures/fake-claude/claude` -- add `ignoreSigterm` and `holdStdout` -- to exercise the two hang paths.
-- [ ] `src/adapters/claude-cli/runner.ts` -- SIGKILL escalation, settle on leader exit with bounded stdio wait, SIGKILL survivors on leader exit, injected pid recording -- closes deferred item "end the whole process group".
-- [ ] `src/adapters/host/runner.ts` -- only if needed: let the kill-by-pid-file function label Stage kills distinctly -- logs stay truthful.
-- [ ] `src/app/daemon.ts` -- wire pid recording; kill orphaned Stage groups at boot before `recover()` -- closes deferred item "record Stage pids".
-- [ ] `test/adapters/claude-cli/runner.test.ts` -- tests for the matrix rows Normal end, Ignores SIGTERM, Child holds stdout, plus pid record/clear calls.
-- [ ] `test/app/` (daemon boot test) -- a `running` Stage with a pid file of a live process group (a spawned `sleep` with its real start) is killed at boot before relaunch; a mismatched start is spared.
-- [ ] `docs/implementation-artifacts/deferred-work.md` -- add `resolved:` lines to the two 1-7 items.
+- [x] `test/fixtures/fake-claude/claude` -- add `ignoreSigterm` and `holdStdout` -- to exercise the two hang paths.
+- [x] `src/adapters/claude-cli/runner.ts` -- SIGKILL escalation, settle on leader exit with bounded stdio wait, SIGKILL survivors on leader exit, injected pid recording -- closes deferred item "end the whole process group".
+- [x] `src/adapters/host/runner.ts` -- only if needed: let the kill-by-pid-file function label Stage kills distinctly -- logs stay truthful.
+- [x] `src/app/daemon.ts` -- wire pid recording; kill orphaned Stage groups at boot before `recover()` -- closes deferred item "record Stage pids".
+- [x] `test/adapters/claude-cli/runner.test.ts` -- tests for the matrix rows Normal end, Ignores SIGTERM, Child holds stdout, plus pid record/clear calls.
+- [x] `test/app/` (daemon boot test) -- a `running` Stage with a pid file of a live process group (a spawned `sleep` with its real start) is killed at boot before relaunch; a mismatched start is spared.
+- [x] `docs/implementation-artifacts/deferred-work.md` -- add `resolved:` lines to the two 1-7 items.
 
 **Acceptance Criteria:**
 - Given daemon shutdown while a Stage's group ignores SIGINT and SIGTERM, when `stages.stop()` runs, then it resolves within SIGTERM grace + SIGKILL grace + close wait.
@@ -71,6 +72,11 @@ Settling on `exit` rather than `close` is what makes a stdout-holding grandchild
 - `pnpm test test/adapters/claude-cli/runner.test.ts` -- expected: new hang-path tests finish in seconds, not at the vitest timeout.
 
 ## Implementation Notes
+
+- `killSteps` and the new `killStages` share one `killRecorded` in `src/adapters/host/runner.ts`; Stage kills log `stage_killed` / `stage_kill_skipped` with `stage_id`, host-step events unchanged. `writePidFile` still logs `step_start_time_unknown` for a Stage whose start cannot be read.
+- `CLOSE_WAIT_MS` is 5 s (`closeWaitMs` option). The daemon passes no SIGKILL-grace override, so it is 10 s there; boot reports `stages_killed` next to `host_steps_killed`.
+- A `pids.record` or `pids.clear` that throws is logged (`stage_pid_record_failed` / `stage_pid_clear_failed`) and never fails the Stage.
+- The fake `claude` gained `ignoreSigterm` and `holdStdout: true | 'detached'`; `detached` puts the holder outside the group so the destroy-after-bounded-wait path is exercised.
 
 ## Spec Change Log
 
