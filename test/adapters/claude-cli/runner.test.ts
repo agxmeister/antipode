@@ -265,16 +265,20 @@ describe('ClaudeCliRunner (fake claude, AD-24)', () => {
   });
 
   it('ignores SIGTERM: SIGKILL after the second grace; fails timeout with usage null', async () => {
-    const { spec } = setup([{ structured_output: DONE, sleepMs: 20_000, ignoreSigint: true, ignoreSigterm: true }], { timeoutMs: 200 });
+    // The deadline leaves the fake time to install its signal handlers even under a loaded test run.
+    const { spec } = setup([{ structured_output: DONE, sleepMs: 20_000, ignoreSigint: true, ignoreSigterm: true }], { timeoutMs: 1_500 });
     let cleared = 0;
     const pids = { record() {}, clear: () => void cleared++ };
-    const runner = new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, killGraceMs: 200, sigkillGraceMs: 300, closeWaitMs: 500, pids });
+    const warned: string[] = [];
+    const log = { debug() {}, info() {}, error() {}, warn: (fields: Record<string, unknown>) => void warned.push(String(fields['event'])) };
+    const runner = new ClaudeCliRunner({ claude: FAKE_CLAUDE, clock: systemClock, killGraceMs: 200, sigkillGraceMs: 300, closeWaitMs: 500, pids, log });
     const started = Date.now();
     const result = await runner.run(spec);
     expect(result).toMatchObject({ outcome: 'failed', reason: 'timeout', usage: null });
-    // Deadline 200 + SIGTERM grace 200 + SIGKILL grace 300.
-    expect(Date.now() - started).toBeGreaterThanOrEqual(680);
-    expect(Date.now() - started).toBeLessThan(5_000);
+    // It outlived SIGINT and SIGTERM and ended only on the SIGKILL: deadline 1500 + SIGTERM grace 200 + SIGKILL grace 300.
+    expect(warned).toEqual(expect.arrayContaining(['stage_sigterm', 'stage_sigkill']));
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_980);
+    expect(Date.now() - started).toBeLessThan(8_000);
     expect(cleared).toBe(1);
   });
 

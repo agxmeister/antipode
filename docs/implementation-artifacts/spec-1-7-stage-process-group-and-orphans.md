@@ -2,7 +2,7 @@
 title: 'Stage runner ends its whole process group; boot recovery kills an orphaned claude'
 type: 'bugfix'
 created: '2026-12-21'
-status: 'in-progress'
+status: 'done'
 baseline_commit: 'b8e8c437e76b4e8299c237ceef3692159034a739'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -81,3 +81,22 @@ Settling on `exit` rather than `close` is what makes a stdout-holding grandchild
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Evidence | Route |
+|---|--------|---------|---------|----------|-------|
+| 1 | blind, edge | Abort after leader exit (during close wait) re-runs `stop()`: SIGINT to a killed, possibly reused pgid, new grace timer, `stage_stopping` | medium | `onAbort` is removed and `stopping` set only in `cleanup()` at settle; `stop()` checks only `stopping` and `child.pid` | patch |
+| 2 | blind | `observe()` reports a Stage up to `closeWaitMs` after its leader exited | low | `#live.delete` runs in `cleanup()` at settle; same one-line move as #1 | patch (with #1) |
+| 3 | blind | Exit-time SIGKILL comment claims it reaches only the Stage's processes | low | Once the reaped leader leaves no member, the pgid is free; window tiny but the comment overstates | patch |
+| 4 | blind | Boot test's reused start `start - 3600` reads as 'host restarted' on a host booted < 1 h ago | medium | `stepGroupMismatch` checks `start < init.start - 2` before 'pid reused'; CI containers fail the `why: 'pid reused'` assertion | patch |
+| 5 | verification-gap | Daemon's `pids` wiring (path, `<pid> <start>`, clear) is never checked end to end | medium | Pre-verified: runner tests inject their own fakes, the boot test writes pid files by hand | patch |
+| 6 | blind, verification-gap | Ordering check `restartedAt === -1 \|\| restartedAt > killedAt` pins little | low | Order is protected indirectly: a kill after `recover()` would find the Stage `failed` and `stages_killed: 1` / `stage_killed` would fail | reject |
+| 7 | blind, edge | Boot does not wait for the SIGKILLed group to die before `recover()` relaunches | low | SIGKILL is delivered at once and the relaunch goes through effects later; a bounded poll adds complexity for a negligible window | reject |
+| 8 | blind | A killed git may leave `.git/index.lock` in the reused worktree | maybe-false (medium) | Needs a Stage killed mid-git and a relaunch to settle | defer |
+| 9 | blind, edge | Pid files of killed/skipped orphan Stages are never removed | low | Same as host steps (`killSteps` leaves them; only a finished step removes its file); boot filters by status, so stale files are inert | reject |
+| 10 | blind, edge | `writePidFile` logs `step_start_time_unknown` for a Stage; `killGroup` failure logs `step_kill_failed` without `stage_id` | low | True, but rare (ps failure / kill error) and the fix threads labels through shared functions | reject |
+| 11 | blind, edge | `pids.record` runs a sync `ps` in the spawn handler, blocking the loop | low | Same sync `writePidFile` host steps already use on every spawn; one `ps` per Stage launch | reject |
+| 12 | blind | A pid that cannot be recorded leaves no Owner notice | false | Not an Owner-must-see failure: the Stage runs normally; the spec puts it in the log only | reject |
+| 13 | blind, edge | AC "`stages.stop()` resolves within the bound" has no daemon-level test; post-run work in `entry.done` is unbounded | maybe-false (medium) | Runner settling is tested; the post-run part predates this change; a daemon test needs new boot options | defer |
+| 14 | blind | Tests miss `clear` on failure paths and a throwing `clear` | low | "Ignores SIGTERM" asserts `cleared === 1`; a throwing `clear` is a log line | reject |
+| 15 | blind | Fake holder may write `undefined` to `holder.pid`; `holdStdout: true` test leaks the holder on failure | false / low | `spawn` of `process.execPath` sets `pid` synchronously; the leak needs a failing test first | reject |
+| 16 | edge | SIGKILLed leader that never emits `exit` (D-state) keeps `run()` pending | low | Needs uninterruptible sleep forever; fix adds a further timer branch | reject |

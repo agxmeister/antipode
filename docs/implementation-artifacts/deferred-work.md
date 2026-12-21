@@ -188,3 +188,9 @@
 - source_spec: `docs/implementation-artifacts/spec-1-4-telegram-channel-health.md`
   summary: Check that the desktop alert really shows when raised from the installed launchd agent (`osascript display notification` may need notification permission; `notify-send` needs a session bus on Linux).
   evidence: unverified, medium if true. Both commands may exit 0 without showing anything, so `DesktopAlerter` would log `desktop_alert` while the Owner sees nothing. Settle by triggering an alert from the LaunchAgent on the Owner's Mac (review pass 2).
+- source_spec: `docs/implementation-artifacts/spec-1-7-stage-process-group-and-orphans.md`
+  summary: Decide what boot recovery does with a stale `.git/index.lock` (or other git lock) left in a Stage worktree by the orphaned group it SIGKILLs before the relaunch.
+  evidence: unverified, medium if true. Boot now SIGKILLs an orphaned Stage group before `recover()` relaunches in the same worktree; a `git` in that group killed mid-write leaves `index.lock`, and the relaunched Stage's git commands would then fail. Settle by SIGKILLing a fake Stage mid-`git commit` and booting.
+- source_spec: `docs/implementation-artifacts/spec-1-7-stage-process-group-and-orphans.md`
+  summary: Check whether `StageService.stop()` can outlast SIGTERM grace + SIGKILL grace + close wait because `entry.done` also awaits post-run delivery and the transcript flush, and add a daemon-level shutdown test (needs `stageSigkillGraceMs` / `stageCloseWaitMs` boot options).
+  evidence: unverified, medium if true. The runner now always settles (tested in `test/adapters/claude-cli/runner.test.ts`), but nothing drives `stages.stop()` against a SIGTERM-ignoring group, and the post-run work after `run()` is not bounded. Settle with that daemon test.
