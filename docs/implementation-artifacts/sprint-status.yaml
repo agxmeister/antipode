@@ -52,7 +52,7 @@ development_status:
   1-14-owner-messages-and-controls: done
   1-15-read-only-commands: done
   1-16-usage-window-and-cost: done
-  1-17-parking-lot-promotion: backlog
+  1-17-parking-lot-promotion: ready-for-dev
   epic-1-retrospective: optional
 
   epic-2: backlog
