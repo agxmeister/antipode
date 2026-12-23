@@ -4,6 +4,7 @@ import { STALE_TAP_TOAST } from '../../src/adapters/telegram/poller.ts';
 import { Parked } from '../../src/app/parked.ts';
 import { ReadCommands } from '../../src/app/read-commands.ts';
 import { Coordinator, type CoordinatorPolicy } from '../../src/core/coordinator/coordinator.ts';
+import { writeDraft } from '../../src/core/coordinator/drafts.ts';
 import { EffectExecutor } from '../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../src/core/domain/effects.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
@@ -15,7 +16,7 @@ import { openTestStore, type TestStore } from '../helpers/store.ts';
 import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate } from '../helpers/telegram.ts';
 import { insertProject, insertTask, NOW } from '../adapters/telegram/fixtures.ts';
 
-const POLICY: CoordinatorPolicy = { limits: { iteration_budget: 5, undo_accept_ms: 10_000, undo_discard_ms: 60_000 }, roles: {} };
+const POLICY: CoordinatorPolicy = { limits: { iteration_budget: 5, undo_accept_ms: 10_000, undo_discard_ms: 60_000 }, roles: { intake: { retries: 0 } } };
 
 let open: TestStore[] = [];
 let messengers: TelegramMessenger[] = [];
@@ -182,6 +183,49 @@ describe('/parked (CAP-33, spec 1-17)', () => {
     expect(h.store.parkedFinding(p1!.id)?.status).toBe('open');
     await h.say('/parked');
     expect(h.listed().slice(1).map((m) => m.text)).toEqual(['🅿️ P1 timer text overlaps (from #12)']);
+  });
+
+  it('Intake retries exhausted on a first run: → Not drafted, and no Intake failure reply of any kind', async () => {
+    const h = harness();
+    const [p1] = h.park(h.task(12, 'released'), ['timer text overlaps']);
+    await h.say('/parked');
+    const { message } = h.listed()[0]!;
+    await h.tap(message, '→ Task');
+    const draft = h.store.draftOfFinding(p1!.id)!;
+    await h.coordinator.applyEvent(draft.id, { type: 'stage_started', stage_id: draft.current_stage_id! });
+    await h.coordinator.applyEvent(draft.id, { type: 'stage_failed', stage_id: draft.current_stage_id!, reason: 'crash' });
+    await h.settle();
+    expect(h.store.getTask(draft.id)?.state).toBe('cancelled');
+    expect(h.store.effectsOfTask(draft.id).find((row) => (row.effect as { notice_kind?: string }).notice_kind === 'intake_failed')?.status).toBe('done');
+    expect(h.textOf(message)).toBe('🅿️ P1 timer text overlaps (from #12)\n\n→ Not drafted');
+    expect(h.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'intake_failed' || row.kind === 'fail_ack')).toEqual([]);
+    expect(h.tg.callsOf('setMessageReaction').filter((call) => JSON.stringify(call).includes('👎'))).toEqual([]);
+  });
+
+  it('a numbered promoted draft whose Owner-reply revision exhausts Intake retries gets the usual 👎 and reply', async () => {
+    const h = harness();
+    const [p1] = h.park(h.task(12, 'released'), ['timer text overlaps']);
+    await h.say('/parked');
+    await h.tap(h.listed()[0]!.message, '→ Task');
+    const draft = h.store.draftOfFinding(p1!.id)!;
+    const first = draft.current_stage_id!;
+    await h.coordinator.applyEvent(draft.id, { type: 'stage_started', stage_id: first });
+    await h.coordinator.applyEvent(draft.id, { type: 'draft_ready', stage_id: first }, (t) =>
+      writeDraft(h.store, t.id, { title: 'Fit text', goal: 'fits', criteria: [{ text: 'fits', required_evidence: 'screenshot' }], questions: [] }, ['screenshot'], NOW),
+    );
+    const reply = await h.say('ok');
+    await h.coordinator.applyEvent(draft.id, { type: 'draft_reply', text: 'make it bigger' }, (t) =>
+      h.store.insertIntakeMessage({ id: ulid(), task_id: t.id, sender: 'owner', text: 'make it bigger', message_id: reply, at: NOW }),
+    );
+    const revision = h.store.getTask(draft.id)!.current_stage_id!;
+    await h.coordinator.applyEvent(draft.id, { type: 'stage_started', stage_id: revision });
+    await h.coordinator.applyEvent(draft.id, { type: 'stage_failed', stage_id: revision, reason: 'crash' });
+    await h.settle();
+    expect(h.store.getTask(draft.id)?.state).toBe('awaiting_approval');
+    expect(h.tg.callsOf('setMessageReaction').at(-1)).toMatchObject({ message_id: reply, reaction: [{ type: 'emoji', emoji: '👎' }] });
+    expect(h.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'fail_ack').map((row) => row.payload.params['reply_parameters'])).toEqual([
+      expect.objectContaining({ message_id: reply }),
+    ]);
   });
 
   it('Dismiss: the message reads Dismissed with no buttons; the row is kept and the next /parked omits it', async () => {

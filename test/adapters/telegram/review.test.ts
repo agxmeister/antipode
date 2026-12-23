@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteEvidenceStore } from '../../../src/adapters/sqlite/evidence-store.ts';
 import { CORRECTION_PROMPT } from '../../../src/adapters/telegram/cards/correction-prompt.ts';
 import { evidenceCaption } from '../../../src/adapters/telegram/cards/evidence-media.ts';
+import { visibleLength } from '../../../src/adapters/telegram/cards/card.ts';
 import { parkedMessages } from '../../../src/adapters/telegram/cards/parked.ts';
 import { ACCEPTED_LINE, CANCELLED_LINE, PAUSED_LINE, REREVIEW_LINE } from '../../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
@@ -524,6 +525,25 @@ describe('the Parking Lot on the Review card and /parked messages (spec 1-17)', 
     const edits = h.tg.callsOf('editMessageText').length;
     await h.notify('parked_finding', { finding_id: p2!.id, chat_id: CHAT_ID, message_id: sent.message });
     expect(h.tg.callsOf('editMessageText')).toHaveLength(edits);
+  });
+
+  it('a goal starting with 🅿️ is kept; a rebuilt card past the text limit keeps its sent text', async () => {
+    const h = harness();
+    h.ts.store.insertContract({ task_id: h.task.id, version: 2, goal: '🅿️ parking spots near the gym', depends_on: [], created_at: NOW });
+    const [p1] = park(h, ['timer text overlaps']);
+    const sent = await card(h);
+    promoteTo(h, p1!.id, null);
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    const text = String(h.tg.callsOf('editMessageText').at(-1)!['text']);
+    expect(text).toContain('🅿️ parking spots near the gym');
+    expect(text.split('\n').at(-1)).toBe('🅿️ P1 timer text overlaps → Drafting');
+    // A sent card already at the limit: the suffix would push it over, so the edit keeps the sent text.
+    const full = `${sent.text.slice(0, sent.text.lastIndexOf('\n\n'))}\n\n${'x'.repeat(4096 - sent.text.length + 1)}\n\n🅿️ P1 timer text overlaps`;
+    expect(visibleLength(full)).toBeLessThanOrEqual(4096);
+    expect(visibleLength(`${full} → Drafting`)).toBeGreaterThan(4096);
+    h.ts.db.prepare("UPDATE outbox SET payload = json_set(payload, '$.params.text', ?) WHERE kind = 'review_card' AND json_extract(payload, '$.method') = 'sendMessage'").run(full);
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    expect(h.tg.callsOf('editMessageText').at(-1)!['text']).toBe(full);
   });
 
   it('an empty list reads Parking Lot is empty.', async () => {

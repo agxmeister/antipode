@@ -258,11 +258,9 @@ export class TelegramMessenger implements Messenger {
   /**
    * Intake gave up (AD-10): the `👀` on the Owner's latest message of the draft becomes `👎` with a
    * reply. A draft from an inbox file has no message to mark; the chat is told which file failed. A draft
-   * promoted from a Parking Lot finding gets nothing.
+   * promoted from a Parking Lot finding with no Owner message gets nothing.
    */
   async #intakeFailed(chatId: number, task: Task, row: EffectRow): Promise<void> {
-    // A promoted draft has no Owner message: its finding's `→ Not drafted` says it (spec 1-17).
-    if (task.source_finding_id != null) return;
     const message = this.#store
       .intakeMessagesOf(task.id)
       .filter((m) => m.sender === 'owner' && m.message_id !== null)
@@ -271,6 +269,8 @@ export class TelegramMessenger implements Messenger {
       await this.failAck(chatId, message.message_id, INTAKE_FAILED_REPLY, row.effect_id);
       return;
     }
+    // A promoted draft with no Owner message: its finding's `→ Not drafted` says it (spec 1-17).
+    if (task.source_finding_id != null) return;
     const source = this.#store.contractSourceOfTask(task.id);
     const what = source === undefined ? 'that' : `<code>${escapeHtml(source.path)}</code>`;
     this.enqueue(chatId, [textMessage(INTAKE_FAILED, `❌ Couldn't process ${what} — change it and push it again.`, { task_id: task.id })], row.effect_id);

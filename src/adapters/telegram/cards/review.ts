@@ -146,16 +146,19 @@ function parkedLines(task: Task, round: number, env: CardEnv): string[] {
 
 /**
  * The card text as sent, with its Parking Lot block rendered again from the rows, so every later edit shows where
- * each finding stands. A card whose block cannot be found (clipped) keeps its text.
+ * each finding stands. A card whose block cannot be found (clipped), or whose rebuilt text would exceed the limit, keeps its text.
  */
 function withParkedLines(text: string, task: Task, round: number, env: CardEnv): string {
   const blocks = text.split('\n\n');
-  const at = blocks.findIndex((block) => block.startsWith('🅿️ '));
+  // The last such block: the Parking Lot follows the goal, which could start with the same glyph.
+  const at = blocks.findLastIndex((block) => block.startsWith('🅿️ '));
   if (at < 0) return text;
   const lines = parkedLines(task, round, env);
   if (lines.length === 0) blocks.splice(at, 1);
   else blocks[at] = lines.join('\n');
-  return blocks.join('\n\n');
+  const rebuilt = blocks.join('\n\n');
+  // Suffixes can push a card fitted to the limit past it; Telegram would refuse the edit.
+  return visibleLength(rebuilt) > TEXT_LIMIT ? text : rebuilt;
 }
 
 /** The newest render of the card sent as `sentId` that Telegram did not refuse: the send, or an edit aimed at it. */
