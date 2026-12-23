@@ -194,3 +194,6 @@
 - source_spec: `docs/implementation-artifacts/spec-1-7-stage-process-group-and-orphans.md`
   summary: Check whether `StageService.stop()` can outlast SIGTERM grace + SIGKILL grace + close wait because `entry.done` also awaits post-run delivery and the transcript flush, and add a daemon-level shutdown test (needs `stageSigkillGraceMs` / `stageCloseWaitMs` boot options).
   evidence: unverified, medium if true. The runner now always settles (tested in `test/adapters/claude-cli/runner.test.ts`), but nothing drives `stages.stop()` against a SIGTERM-ignoring group, and the post-run work after `run()` is not bounded. Settle with that daemon test.
+- source_spec: `docs/implementation-artifacts/spec-1-17-parking-lot-promotion.md`
+  summary: Add a test for promotion when `origin/main` cannot be read (`Parked.#mainSha` logs `main_sha_unreadable` and drafts with `config_sha: null`).
+  evidence: No test makes `repo.mainSha` throw for a promotion; removing the try/catch would fail no test.

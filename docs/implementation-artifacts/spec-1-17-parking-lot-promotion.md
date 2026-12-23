@@ -2,7 +2,7 @@
 title: 'Parking Lot promotion: → Task and Dismiss from the Review card and /parked'
 type: 'feature'
 created: '2026-12-22'
-status: 'ready-for-dev'
+status: 'done'
 route: 'dispatch'
 review_loop_iteration: 0
 baseline_commit: 'e83654b3adf9ca67cd75d86aa0c1a3a52f22b27f'
@@ -95,12 +95,12 @@ See Sprint Change Proposal 2026-12-22, decisions 1–6 and 4.8. Scope is kept wh
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/adapters/sqlite/migrations/0017-promotion.ts`, `index.ts`, `core/ports/store.ts`, `adapters/sqlite/store.ts` -- column, queries, dedupe
-- [ ] `src/core/coordinator/coordinator.ts`, `core/domain/*` -- `promoteFinding`, `dismissFinding`, numbering and revert hooks
-- [ ] `src/app/intake.ts`, `src/app/stages.ts` -- promoted source, brief sections, outputs other than `new_draft`, `criterion_id` normalization
-- [ ] `src/adapters/telegram/cards/parked.ts`, `review.ts`, `draft-card.ts`, `index.ts` -- list, edits, row 2, suffixes, `From` line
-- [ ] `src/app/parked.ts`, `read-commands.ts`, `daemon.ts` -- `/parked`, callbacks, wiring
-- [ ] tests -- one per matrix row, plus: status guards refuse wrong transitions; promotion and revert are atomic; `/parked` writes no Task state
+- [x] `src/adapters/sqlite/migrations/0017-promotion.ts`, `index.ts`, `core/ports/store.ts`, `adapters/sqlite/store.ts` -- column, queries, dedupe
+- [x] `src/core/coordinator/coordinator.ts`, `core/domain/*` -- `promoteFinding`, `dismissFinding`, numbering and revert hooks
+- [x] `src/app/intake.ts`, `src/app/stages.ts` -- promoted source, brief sections, outputs other than `new_draft`, `criterion_id` normalization
+- [x] `src/adapters/telegram/cards/parked.ts`, `review.ts`, `draft-card.ts`, `index.ts` -- list, edits, row 2, suffixes, `From` line
+- [x] `src/app/parked.ts`, `read-commands.ts`, `daemon.ts` -- `/parked`, callbacks, wiring
+- [x] tests -- one per matrix row, plus: status guards refuse wrong transitions; promotion and revert are atomic; `/parked` writes no Task state
 
 **Acceptance Criteria:**
 - Given a booted daemon with the fake `claude`, when the Owner taps `🅿️ P1 → Task` on a Review card, then a numbered Draft card with `From #n · P1` arrives and the source Task's state is unchanged.
@@ -111,6 +111,27 @@ See Sprint Change Proposal 2026-12-22, decisions 1–6 and 4.8. Scope is kept wh
 ## Spec Change Log
 
 ## Review Triage Log
+
+| # | Source | Finding | Verdict | Evidence | Route |
+|---|--------|---------|---------|----------|-------|
+| 1 | edge-case | `messenger.ts` `#intakeFailed` returns for any promoted draft, also a numbered one whose Owner-reply revision exhausts retries | medium | `transitions.ts` `stage_retries_exhausted` with a contract returns to `awaiting_approval` and queues `INTAKE_FAILED`; the Owner's reply then keeps 👀 with no 👎 or reply | patch |
+| 2 | verification-gap | no test drives a promoted draft's `INTAKE_FAILED` through the messenger | medium | pre-verified; removing the guard fails no test | patch |
+| 3 | edge-case, blind | `withParkedLines` may push an edit past `TEXT_LIMIT` with the added suffixes | low | the sent text was fitted to 4096; ` → Drafted #n` adds ~13 chars per line; Telegram refuses the edit; one-line fallback | patch |
+| 4 | edge-case, blind | `withParkedLines` takes the first block starting with `🅿️ `; a goal starting with it is replaced | low | goal block precedes the Parking Lot block; `findLastIndex` is a direct correction | patch |
+| 5 | edge-case, blind | dedupe misses `ac 9` vs `AC9` for non-live criteria; old rows keep raw labels | low | spec defines the key as normalized-if-live then folded; rare in practice; fix adds folding rules | reject |
+| 6 | edge-case, blind | `/parked` sends one message per finding with no cap | low | the intent requires one message per open finding; outbox paces sends | reject (intent) |
+| 7 | edge-case | `proseOf` recomputed at edit time may differ from send time | low | same round reads the same events and done summary; at most one line of budget shifts | reject |
+| 8 | blind | a failed card promotion shows nothing beyond the suffix removal | false | the matrix row "Card revert" specifies exactly this | reject |
+| 9 | blind | the `INTAKE_FAILED` suppression lives in the adapter, the effect still written | low | no other renderer of that notice exists; no named divergence | reject |
+| 10 | blind | a reopened `/parked` message loses its buttons | false | matrix "Not drafted": `→ Not drafted`, listed by the next `/parked` | reject |
+| 11 | blind | a finding whose numbered draft is cancelled stays promoted; other retirement paths skip the revert | false | revert is specified only for `task_no IS NULL`; every state change goes through `#applyNow` (AD-3) | reject |
+| 12 | blind | dedupe skips repeats of dismissed rows silently | false | the spec dedupes against any row whatever its status | reject |
+| 13 | blind | `#onFinding` returns `{}` silently on garbled args or thrown errors; no paused-Project check | low | garbled args come only from forged callbacks; Owner-text drafts have no paused check either | reject |
+| 14 | verification-gap, blind | the `main_sha_unreadable` fallback is untested | low | pre-verified gap; copies Intake's tested pattern | defer |
+| 15 | blind | `#tapOf` parses with `JSON.parse` and casts instead of zod | low | no named divergence; typeof guards on read | reject |
+| 16 | blind | `parkedLines` recomputes `proseOf` per render | low | negligible cost on a per-edit path | reject |
+| 17 | blind | assorted missing tests (cross-chat, migration on populated DB, re-promote) | low | additive `ALTER TABLE`; `draftOfFinding` orders newest first | reject |
+| 18 | verification-gap | cross-chat `renderParkedFinding` untested | low | callbacks only arrive from the Project's chat | reject |
 
 ## Verification
 
