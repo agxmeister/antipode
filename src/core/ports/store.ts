@@ -2,7 +2,7 @@ import type { ContractRow, ContractSourceRow, CriterionRow, DraftQuestionRow, In
 import type { EffectRow, EffectStatus } from '../domain/effects.ts';
 import type { InterpretationRow, InterpretationStatus } from '../domain/interpretation.ts';
 import type { StageEventRow } from '../domain/events.ts';
-import type { ParkedFinding } from '../domain/loop.ts';
+import type { ParkedFinding, ParkedStatus } from '../domain/loop.ts';
 import type { Stage, StagePatch, StageStatus } from '../domain/stage.ts';
 import type { CapabilityLease, StepRun, StepRunEnd, StepRunStatus } from '../domain/step.ts';
 import type { Project, Task, TaskPatch, TaskState } from '../domain/task.ts';
@@ -97,11 +97,22 @@ export interface Store {
 
   /**
    * Parks `findings` as `open` Parking Lot rows numbered `P<n>` after the Task's highest (AD-16), from
-   * the Triage Stage `sourceStageId`. Returns the rows inserted.
+   * the Triage Stage `sourceStageId`. A finding whose `findingKey` matches a row of the Task in any status, or
+   * an earlier finding of the same call, is skipped (deferred 1-9 #13). Returns the rows inserted.
    */
   insertParkedFindings(taskId: string, sourceStageId: string, findings: ReadonlyArray<{ criterion_id: string; note: string }>, createdAt: string): ParkedFinding[];
   /** Every Parking Lot row of the Task, `p_no` order. */
   parkedFindings(taskId: string): ParkedFinding[];
+  parkedFinding(id: string): ParkedFinding | undefined;
+  /** The `open` Parking Lot rows of every Task of the Project, any Task state, `task_no` then `p_no` order (`/parked`). */
+  openParkedOfProject(projectId: string): ParkedFinding[];
+  /**
+   * Sets the finding's status to `to` only while it is `from`; false, changing nothing, otherwise (AD-9).
+   * Only the Coordinator calls it, inside its transactions.
+   */
+  setParkedStatus(id: string, from: ParkedStatus, to: ParkedStatus): boolean;
+  /** The newest draft a promotion of the finding started (`tasks.source_finding_id`), if any. */
+  draftOfFinding(findingId: string): Task | undefined;
 
   /** Append-only (AD-2). */
   appendStageEvent(row: StageEventRow): void;

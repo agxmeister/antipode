@@ -1,7 +1,7 @@
 import type { Effect, EffectRow } from '../domain/effects.ts';
 import { AntipodError } from '../domain/errors.ts';
 import { stageIdOf, type CreationEventType, type Event, type IgnoreReason } from '../domain/events.ts';
-import { pausedByProject, stuckCause, triageCause } from '../domain/loop.ts';
+import { pausedByProject, stuckCause, triageCause, type ParkedFinding, type ParkedStatus } from '../domain/loop.ts';
 import type { EvidenceKind } from '../domain/recipe.ts';
 import { ulid } from '../domain/ids.ts';
 import { confirmPayloadSchema, type InterpretationRow } from '../domain/interpretation.ts';
@@ -11,10 +11,26 @@ import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
 import { ACTIVE_STATES, projectSchema, taskSchema, waitingReasonSchema, type Project, type Task, type TaskKind, type TaskState, type WaitingReason } from '../domain/task.ts';
 import { approvalRefusal, bootstrapDraft, bumpContract, resolveDependencies, writeDraft } from './drafts.ts';
-import { DEFAULT_STAGE_RETRIES, DRAFT_CARD, transition, type TransitionContext } from './transitions.ts';
+import { DEFAULT_STAGE_RETRIES, DRAFT_CARD, REVIEW_CARD, transition, type TransitionContext } from './transitions.ts';
 
 /** The Intake Role, whose Stage a draft runs in state `draft` (AD-9). */
 export const INTAKE_ROLE = 'intake';
+
+/**
+ * A Parking Lot finding's message after a tap (CAP-33, spec 1-17), payload `{finding_id, chat_id, message_id}`: the
+ * tapped message, edited to the finding's state read from the rows (`→ Drafting`, `→ Drafted #n`, `→ Not drafted`,
+ * `Dismissed`). Its `task_id` is the finding's Task. A tap on a Review card is shown by the card's own redraw instead.
+ */
+export const PARKED_FINDING = 'parked_finding';
+
+/** The message a finding button was tapped on, recorded in its promotion's `new_draft` source. */
+export interface FindingTap {
+  chat_id: number;
+  message_id: number;
+}
+
+/** How a finding command ended: applied, or refused because the finding is no longer `open` (its status now). */
+export type FindingResult = { ok: true; draft?: Task } | { ok: false; status: ParkedStatus | undefined };
 
 /** The configurable part of the FSM, read on every event so a SIGHUP reload applies at once. */
 export interface CoordinatorPolicy {
@@ -45,6 +61,8 @@ export interface CreateTaskInput {
   source?: Record<string, unknown>;
   /** Starts the Intake Stage of a `draft` Task in the same transaction (AD-9). */
   intake?: boolean;
+  /** The Parking Lot finding a promotion drafts from (CAP-33); stored as `tasks.source_finding_id`. */
+  source_finding_id?: string;
   /** Applies `draft_ready` at once: a complete contract file needs no Stage (AD-5). */
   ready?: boolean;
   /** Rows written with the Task, inside its creation transaction (contract, source, Owner message). */
@@ -178,6 +196,7 @@ export class Coordinator {
       waiting_reason: null,
       undo_expires_at: null,
       config_sha: input.config_sha ?? null,
+      source_finding_id: input.source_finding_id ?? null,
       created_at: now,
       updated_at: now,
     });
@@ -468,6 +487,96 @@ export class Coordinator {
     });
   }
 
+  /**
+   * `→ Task` on a Parking Lot finding (CAP-33, AD-9), in one transaction: the finding goes `open → promoted`, and a
+   * scratch draft is created with its Intake Stage as `createTask` does (`intake: true`), its `new_draft` source
+   * `{finding, tap}` and `source_finding_id` set. The tapped message reads `→ Drafting`; a Review card in Review is
+   * redrawn. Refused, changing nothing, when the finding is not `open`. The source Task's state is never touched.
+   */
+  promoteFinding(findingId: string, tap: FindingTap, configSha: string | null): Promise<FindingResult> {
+    return this.#findingCommand(findingId, (finding, source) => {
+      if (!this.#store.setParkedStatus(finding.id, 'open', 'promoted')) return undefined;
+      const created = this.#createNow({
+        project_id: source.project_id,
+        kind: 'feature',
+        config_sha: configSha,
+        intake: true,
+        source: { finding: finding.id, tap: { chat_id: tap.chat_id, message_id: tap.message_id } },
+        source_finding_id: finding.id,
+      });
+      return { draft: created.task, effects: created.effects };
+    }, tap);
+  }
+
+  /** `Dismiss` on a `/parked` message (CAP-33, AD-9): the finding goes `open → dismissed`; its row stays. */
+  dismissFinding(findingId: string, tap: FindingTap): Promise<FindingResult> {
+    return this.#findingCommand(findingId, (finding) => (this.#store.setParkedStatus(finding.id, 'open', 'dismissed') ? { effects: 0 } : undefined), tap);
+  }
+
+  /** A finding command: `change` returns undefined when the finding is not `open`; then nothing is written. */
+  #findingCommand(findingId: string, change: (finding: ParkedFinding, source: Task) => { draft?: Task; effects: number } | undefined, tap: FindingTap): Promise<FindingResult> {
+    return this.#enqueue(() => {
+      const result = this.#store.transaction((): FindingResult & { effects: number } => {
+        const finding = this.#store.parkedFinding(findingId);
+        if (finding === undefined || finding.status !== 'open') return { ok: false, status: finding?.status, effects: 0 };
+        const source = this.#requireTask(finding.task_id);
+        const changed = change(finding, source);
+        if (changed === undefined) return { ok: false, status: this.#store.parkedFinding(findingId)?.status, effects: 0 };
+        const effects = changed.effects + this.#findingEffects(finding, source.id, changed.draft?.id ?? null, tap);
+        return { ok: true, effects, ...(changed.draft === undefined ? {} : { draft: changed.draft }) };
+      });
+      if (result.effects > 0) this.#onEffectsCommitted();
+      const { effects: _effects, ...outcome } = result;
+      return outcome;
+    });
+  }
+
+  /**
+   * The edits that show a finding's new state: the tapped message (`PARKED_FINDING`) and, while the source Task is in
+   * Review, its Review card (`mode: 'parked'`). `ownerTaskId` is the Task the effect rows belong to. Returns their number.
+   */
+  #findingEffects(finding: ParkedFinding, sourceId: string, ownerTaskId: string | null, tap: FindingTap | undefined): number {
+    let effects = 0;
+    const owner = ownerTaskId ?? sourceId;
+    if (tap !== undefined) {
+      this.#insertEffect(owner, { kind: 'notify', notice_kind: PARKED_FINDING, task_id: sourceId, payload: { finding_id: finding.id, chat_id: tap.chat_id, message_id: tap.message_id } });
+      effects++;
+    }
+    const source = this.#store.getTask(sourceId);
+    if (source?.state === 'in_review') {
+      this.#insertEffect(owner, { kind: 'notify', notice_kind: REVIEW_CARD, task_id: sourceId, payload: { mode: 'parked', round: source.review_round } });
+      effects++;
+    }
+    return effects;
+  }
+
+  /** The tap a promoted draft's `new_draft` source recorded, if it recorded one. */
+  #tapOf(draftId: string): FindingTap | undefined {
+    const created = this.#store.stageEventsOfTask(draftId).find((row) => row.event_type === 'new_draft');
+    if (created === undefined) return undefined;
+    const tap = (JSON.parse(created.payload) as { source?: { tap?: { chat_id?: unknown; message_id?: unknown } } }).source?.tap;
+    return typeof tap?.chat_id === 'number' && typeof tap.message_id === 'number' ? { chat_id: tap.chat_id, message_id: tap.message_id } : undefined;
+  }
+
+  /**
+   * After an event applied to a promoted draft (CAP-33, AD-9), in its transaction: its first `task_no` shows
+   * `→ Drafted #n` on the finding's messages; its retirement before any number (`cancelled`, `task_no` null)
+   * reopens the finding, `promoted → open`, and shows `→ Not drafted`. Returns the effects inserted.
+   */
+  #promotionHooks(before: Task): number {
+    if (before.source_finding_id == null || before.task_no !== null) return 0;
+    const after = this.#store.getTask(before.id);
+    const finding = this.#store.parkedFinding(before.source_finding_id);
+    if (after === undefined || finding === undefined) return 0;
+    if (after.task_no !== null) {
+      return this.#findingEffects(finding, finding.task_id, after.id, this.#tapOf(after.id));
+    }
+    if (after.state === 'cancelled' && before.state !== 'cancelled' && this.#store.setParkedStatus(finding.id, 'promoted', 'open')) {
+      return this.#findingEffects(finding, finding.task_id, after.id, this.#tapOf(after.id));
+    }
+    return 0;
+  }
+
   /** `Retry release` on the Release-failed notice: `retry_release` back to `merged`, which runs the release again (AD-13). */
   retryRelease(taskId: string): Promise<ApplyResult> {
     return this.applyEvent(taskId, { type: 'retry_release' });
@@ -722,6 +831,7 @@ export class Coordinator {
       { event: 'event_applied', task_id: task.id, stage_id: stageId, event_type: event.type, from: task.state, to: outcome.next },
       'event_applied',
     );
+    effects += this.#promotionHooks(task);
     let state = outcome.next;
     for (const derived of outcome.derived) {
       const inner = this.#applyNow(task.id, derived);

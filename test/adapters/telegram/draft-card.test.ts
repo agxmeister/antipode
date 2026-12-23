@@ -62,6 +62,19 @@ describe('Draft card heading (DESIGN draft-card.titlePattern, spec 1-14b)', () =
     expect(text(discarded[0]).endsWith('\n\nDiscarded')).toBe(true);
   });
 
+  it('a draft promoted from a Parking Lot finding reads From #n · Pn under its title (DESIGN draft-card item 1, spec 1-17)', () => {
+    const s = setup();
+    const source = insertTask(s.ts.store, s.task.project_id, { task_no: 9, state: 'released' });
+    const stageId = 'st-triage';
+    s.ts.store.insertStage({ id: stageId, task_id: source.id, role: 'triage', attempt: 1, status: 'succeeded', reason: null, created_at: NOW, started_at: NOW, ended_at: NOW });
+    const [, p2] = s.ts.store.insertParkedFindings(source.id, stageId, [{ criterion_id: 'AC1', note: 'a' }, { criterion_id: 'AC1', note: 'b' }], NOW);
+    expect(text(s.render(s.task)[0]).split('\n').slice(0, 2)).toEqual(['<b>#12 · Rest timer</b> · draft', 'Goal: Add a rest timer.']);
+    s.ts.db.prepare('UPDATE tasks SET source_finding_id = ? WHERE id = ?').run(p2!.id, s.task.id);
+    const promoted = s.ts.store.getTask(s.task.id)!;
+    expect(text(s.render(promoted)[0]).split('\n').slice(0, 3)).toEqual(['<b>#12 · Rest timer</b> · draft', 'From #9 · P2', 'Goal: Add a rest timer.']);
+    expect(text(s.render(s.set({ state: 'queued' }))[0]).split('\n').slice(0, 2)).toEqual(['<b>#12 · Rest timer</b>', 'From #9 · P2']);
+  });
+
   it('approved: #n · title with no draft marker', () => {
     const s = setup();
     s.send(s.render(s.task));

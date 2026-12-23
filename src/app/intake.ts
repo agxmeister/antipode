@@ -84,6 +84,8 @@ export const MESSAGE_TARGET = 'target';
 export const TARGET_ORIGIN = 'target_origin';
 /** The key of a rerun's source holding the clarifying question and the Owner's answer: `{question, answer}`. */
 export const ANSWER_KEY = 'answer';
+/** The key of a promoted draft's source naming its Parking Lot finding (spec 1-17), beside `tap`, the tapped message. */
+export const FINDING_SOURCE = 'finding';
 /** The key a Correction reply's target was stored under before spec 1-14c (spec 1-11); still read. */
 export const CORRECTION_TARGET = 'correction_of';
 
@@ -103,6 +105,8 @@ export interface MessageSource {
   origin?: string;
   /** On a rerun after a clarifying question: the question and the Owner's answer. */
   answer?: { question: string; answer: string };
+  /** A promoted draft: the Parking Lot finding it drafts from (spec 1-17). */
+  finding?: string;
 }
 
 /** The source a scratch draft's `new_draft` event recorded: its target, how it was chosen, and an answer on a rerun. */
@@ -113,7 +117,9 @@ export function messageSource(store: Pick<Store, 'stageEventsOfTask'>, taskId: s
   const target = source[MESSAGE_TARGET] ?? source[CORRECTION_TARGET];
   const origin = source[TARGET_ORIGIN] ?? (typeof source[CORRECTION_TARGET] === 'string' ? 'reply:correction_prompt' : undefined);
   const answer = source[ANSWER_KEY] as { question?: unknown; answer?: unknown } | undefined;
+  const finding = source[FINDING_SOURCE];
   return {
+    ...(typeof finding === 'string' ? { finding } : {}),
     ...(typeof target === 'string' ? { target } : {}),
     ...(typeof origin === 'string' ? { origin } : {}),
     ...(typeof answer?.question === 'string' && typeof answer.answer === 'string' ? { answer: { question: answer.question, answer: answer.answer } } : {}),
@@ -264,7 +270,9 @@ export class Intake {
    * cancels a scratch draft silently (a revised draft goes back to its card). On a scratch draft from an Owner
    * message: a `question` with quick answers on the first run goes out alone (`#ask`); a `correction` alone
    * applies to its Task (`#correct`); an `amendment` or `cancel`, with any `new_draft`, waits on an Interpretation
-   * card (`#interpret`). Any other mix, or a `draft_reply` naming another draft, is unhandled.
+   * card (`#interpret`). Any other mix, or a `draft_reply` naming another draft, is unhandled. A draft promoted from a
+   * Parking Lot finding takes exactly one `new_draft` on its first run; any other output cancels it, which reopens the
+   * finding, with no question and no reply (spec 1-17).
    */
   readonly outputHook: OutputHook = async ({ task, stage, output, usage }): Promise<Event | HookResult | undefined> => {
     const parsed = ownerInstructionSchema.safeParse(output);
@@ -285,8 +293,11 @@ export class Intake {
       else cancel = instruction;
     }
     const hasContract = this.#store.latestContract(task.id) !== undefined;
-    const source = hasContract ? {} : messageSource(this.#store, task.id);
-    const message = hasContract ? undefined : this.#ownerMessage(task.id);
+    // A promoted finding's first run (spec 1-17): exactly one `new_draft`, or the draft is retired and the finding reopens.
+    const promoted = task.source_finding_id != null && !hasContract;
+    if (promoted && !(instructions.length === 1 && newDraft !== undefined)) return { type: 'cancel', stage_id: stage.id, usage };
+    const source = hasContract || promoted ? {} : messageSource(this.#store, task.id);
+    const message = hasContract || promoted ? undefined : this.#ownerMessage(task.id);
     // A clarifying question on a first message: nothing else from this output acts. A rerun never asks again.
     const asked = parsed.data.question;
     if (message !== undefined && source.answer === undefined && asked !== undefined && (asked.quick_answers ?? []).length > 0) {

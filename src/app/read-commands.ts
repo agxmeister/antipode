@@ -5,6 +5,7 @@ import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
 import { PHOTO_KINDS } from '../adapters/telegram/cards/evidence-media.ts';
 import { candidatesMessage, CONTROL_COPY, controlReply } from '../adapters/telegram/cards/controls.ts';
 import { costReply, PICK_COST, projectCostText, taskCostText } from '../adapters/telegram/cards/cost.ts';
+import { parkedMessages } from '../adapters/telegram/cards/parked.ts';
 import {
   evidenceArchive,
   logReply,
@@ -39,6 +40,7 @@ export const STATUS_COMMAND = 'status';
 export const EVIDENCE_COMMAND = 'evidence';
 export const LOG_COMMAND = 'log';
 export const COST_COMMAND = 'cost';
+export const PARKED_COMMAND = 'parked';
 
 /** A file under `ANTIPOD_OUT` is shown by a Peek only once it is this old: closed, not half-written (AD-8). */
 export const PEEK_SETTLE_MS = 2_000;
@@ -67,6 +69,7 @@ export interface ReadCommandsOptions {
     | 'costSamplesOfTask'
     | 'costSamplesOfProject'
     | 'latestUsageSample'
+    | 'openParkedOfProject'
   >;
   /** The live stream of a running Stage (`AgentRunner.observe`, AD-8). */
   runner: Pick<AgentRunner, 'observe'>;
@@ -122,7 +125,7 @@ async function filesUnder(dir: string): Promise<Array<{ path: string; mtimeMs: n
 }
 
 /**
- * The read-only commands (CAP-25, CAP-28 Peek and status, CAP-31, CAP-32): `/peek`, `/status`, `/evidence`, `/log` and `/cost`
+ * The read-only commands (CAP-25, CAP-28 Peek and status, CAP-31, CAP-32, CAP-33): `/peek`, `/status`, `/evidence`, `/log`, `/cost` and `/parked`
  * over the `/cancel` resolver, and their `Which Task?` buttons. Each reads rows and files and queues one silent
  * reply group; none applies a Coordinator event, writes an effect or runs Intake.
  */
@@ -150,6 +153,7 @@ export class ReadCommands {
       [EVIDENCE_COMMAND, (input) => this.#taskCommand(input, EVIDENCE_COMMAND)],
       [LOG_COMMAND, (input) => this.#taskCommand(input, LOG_COMMAND)],
       [COST_COMMAND, (input) => this.#cost(input)],
+      [PARKED_COMMAND, (input) => this.#parked(input)],
     ];
   }
 
@@ -313,6 +317,19 @@ export class ReadCommands {
   #taskCost(answer: Answer, task: Task): void {
     const samples = this.#store.costSamplesOfTask(task.id);
     this.#reply(answer.chatId, () => costReply(taskCostText(task, samples), answer.replyTo, task.id));
+  }
+
+  // ----------------------------------------------------------------------------------------- /parked
+
+  /**
+   * `/parked` (CAP-33, spec 1-17): one silent message per open finding of every Task of the Project, cancelled Tasks
+   * included, `task_no` then `P${n}` order, each with `→ Task` · `Dismiss`; `Parking Lot is empty.` when there is none.
+   */
+  #parked(input: CommandInput): void {
+    const project = input.project;
+    if (project === undefined) return;
+    const findings = this.#store.openParkedOfProject(project.id);
+    this.#reply(input.chatId, (env) => parkedMessages(findings, input.messageId, env));
   }
 
   // --------------------------------------------------------------------------------------- /evidence

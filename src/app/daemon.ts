@@ -44,6 +44,7 @@ import { TestStep } from './test-step.ts';
 import { Integration, VALIDATOR_ROLE } from './integration.ts';
 import { releaseCallbacks } from './release.ts';
 import { Controls } from './controls.ts';
+import { Parked } from './parked.ts';
 import { ReadCommands } from './read-commands.ts';
 
 export type StopSignal = 'SIGTERM' | 'SIGINT';
@@ -281,6 +282,9 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       });
       for (const [command, handler] of readCommands.commands()) telegram.registerCommand(command, handler);
       for (const [command, definition] of readCommands.callbacks()) telegram.registerCallback(command, definition);
+      // The Parking Lot's buttons: Coordinator commands on one finding, never Intake (AD-9, spec 1-17).
+      const parked = new Parked({ store, coordinator, repo: gitRepo, log: logger, reply: (chatId, render) => telegram.replyControl(chatId, render) });
+      for (const [command, definition] of parked.callbacks()) telegram.registerCallback(command, definition);
       executor.register('notify', (effect, row) => telegram.notify(effect, row));
       executor.register('back_online', (effect, row) => telegram.backOnline(effect, row));
       executor.register('retire_card', (effect, row) => telegram.retireCard(effect, row));

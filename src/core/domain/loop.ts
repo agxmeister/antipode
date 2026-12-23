@@ -24,13 +24,35 @@ export interface ParkedFinding {
   id: string;
   task_id: string;
   p_no: number;
-  /** The Validator's `criterion_id`, as it gave it (`AC2`). */
+  /** The Validator's `criterion_id`: `AC<n>` when it named a live criterion, else its label trimmed (`normalizeCriterionId`). */
   criterion_id: string;
   note: string;
   status: ParkedStatus;
   /** The Triage Stage that parked it. */
   source_stage_id: string | null;
   created_at: string;
+}
+
+/**
+ * A Validator's `criterion_id` as it is parked (deferred 1-9 #14): `ac 2`, `AC2:`, `ac-2` become `AC2` when the
+ * Task has an active criterion 2 (`liveAcNos`); any other label is kept, trimmed.
+ */
+export function normalizeCriterionId(label: string, liveAcNos: readonly number[]): string {
+  const trimmed = label.trim();
+  const match = /^ac\s*[-_.#]?\s*(\d+)\s*[:.)\]]?$/i.exec(trimmed);
+  if (match === null) return trimmed;
+  const acNo = Number(match[1]);
+  return liveAcNos.includes(acNo) ? `AC${acNo}` : trimmed;
+}
+
+/** Text as a repeat park compares it (deferred 1-9 #13): trimmed, whitespace collapsed, case-folded. */
+function folded(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** The key two findings of one Task are the same finding by: their folded `criterion_id` and note. */
+export function findingKey(finding: { criterion_id: string; note: string }): string {
+  return `${folded(finding.criterion_id)}\u0000${folded(finding.note)}`;
 }
 
 /** One Implementer lap: the n-th Implementer Stage that returned output, with its status and summary. */

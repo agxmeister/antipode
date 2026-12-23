@@ -507,6 +507,29 @@ describe('Evidence production, ingest and verification (CAP-21, CAP-22, CAP-23, 
     expect(h.briefs()[3]).toContain("The Evidence Producer's output was refused: no Evidence for AC2");
   });
 
+  it('lap 2 re-reporting a parked finding parks no new row; criterion_id is normalized; the lap-2 Validator reads it as already parked (spec 1-17)', async () => {
+    const lap1 = [{ criterion_id: 'ac 1', blocking: false, note: 'the beep is quiet' }];
+    const lap2 = [
+      { criterion_id: 'AC1:', blocking: false, note: '  The beep   is QUIET ' },
+      { criterion_id: 'ac-2', blocking: false, note: 'the label says secs' },
+      { criterion_id: 'AC9', blocking: false, note: 'no such criterion' },
+    ];
+    const h = await harness(
+      [done('added the timer'), verdict('nonblocking', lap1), triage('park', 'cosmetic'), produce(artifacts().slice(0, 1)), done('added AC2 evidence'), verdict('nonblocking', lap2), triage('park', 'cosmetic'), HOLD],
+      { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES },
+    );
+    await h.start();
+    await vi.waitFor(() => expect(h.briefs()).toHaveLength(8), { timeout: 20_000 });
+    await vi.waitFor(() => expect(h.daemon.store.parkedFindings(h.task.id)).toHaveLength(3), { timeout: 10_000 });
+    expect(h.daemon.store.parkedFindings(h.task.id).map((f) => [f.p_no, f.criterion_id, f.note])).toEqual([
+      [1, 'AC1', 'the beep is quiet'],
+      [2, 'AC2', 'the label says secs'],
+      [3, 'AC9', 'no such criterion'],
+    ]);
+    expect(h.briefs()[5]).toContain('### Already parked');
+    expect(h.briefs()[5]).toContain('- P1 AC1: the beep is quiet');
+  });
+
   it('rejected, then repeat: a false verdict sends the Task back with a unit and the note; the second ingest supersedes the first', async () => {
     const h = await harness(
       [done('added the timer'), verdict('pass'), produce(), verify({ shows: [true, false], note: 'the label is cut off' }), done('fixed the label'), verdict('pass'), produce(), verify({ skip: 1 }), HOLD],

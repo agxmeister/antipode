@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteEvidenceStore } from '../../../src/adapters/sqlite/evidence-store.ts';
 import { CORRECTION_PROMPT } from '../../../src/adapters/telegram/cards/correction-prompt.ts';
 import { evidenceCaption } from '../../../src/adapters/telegram/cards/evidence-media.ts';
+import { parkedMessages } from '../../../src/adapters/telegram/cards/parked.ts';
 import { ACCEPTED_LINE, CANCELLED_LINE, PAUSED_LINE, REREVIEW_LINE } from '../../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
 import { EffectExecutor } from '../../../src/core/coordinator/effects.ts';
@@ -393,5 +394,142 @@ describe('the Release notices (EXPERIENCE Review card, State Patterns; Owner dec
       disable_notification: false,
     });
     expect(h.tg.callsOf('sendDocument')).toEqual([]);
+  });
+});
+
+describe('the Parking Lot on the Review card and /parked messages (spec 1-17)', () => {
+  function park(h: Harness, notes: readonly string[]) {
+    const triage = ulid();
+    h.ts.store.insertStage({ id: triage, task_id: h.task.id, role: 'triage', attempt: 1, status: 'succeeded', reason: null, created_at: NOW, started_at: NOW, ended_at: NOW });
+    return h.ts.store.insertParkedFindings(h.task.id, triage, notes.map((note) => ({ criterion_id: 'AC1', note })), NOW);
+  }
+
+  async function card(h: Harness) {
+    h.evidenceRow();
+    await h.notify('review', { round: 1 });
+    const send = h.ts.store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'review_card')!;
+    return { message: send.sent_message_id!, text: String(send.payload.params['text']), markup: send.payload.params['reply_markup'] as Markup };
+  }
+
+  const rowsOf = (markup: Markup | undefined) => (markup?.inline_keyboard ?? []).map((row) => row.map((b) => b.text));
+  const callbackOf = (h: Harness, markup: Markup, row: number, col: number) => h.ts.store.getCallback(markup.inline_keyboard[row]![col]!.callback_data.slice(3));
+
+  function promoteTo(h: Harness, findingId: string, taskNo: number | null) {
+    h.ts.store.setParkedStatus(findingId, 'open', 'promoted');
+    insertTask(h.ts.store, h.task.project_id, { state: 'draft', task_no: taskNo, review_round: 0, source_finding_id: findingId });
+  }
+
+  it('row 2: one 🅿️ Pn → Task per open finding for 1–2, bound to in_review and the round', async () => {
+    const h = harness();
+    const [p1, p2] = park(h, ['timer text overlaps', 'label is vague']);
+    const sent = await card(h);
+    expect(rowsOf(sent.markup)).toEqual([['Accept', 'Request changes'], ['🅿️ P1 → Task', '🅿️ P2 → Task']]);
+    expect(callbackOf(h, sent.markup, 1, 0)).toMatchObject({ command: 'parked_card_promote', task_id: h.task.id, round: 1, args: { finding_id: p1!.id } });
+    expect(callbackOf(h, sent.markup, 1, 1)).toMatchObject({ args: { finding_id: p2!.id } });
+  });
+
+  it('row 2 with 3 or more open: one 🅿️ Parked (n) →; with none, no row 2', async () => {
+    const h = harness();
+    park(h, ['a', 'b', 'c']);
+    const sent = await card(h);
+    expect(rowsOf(sent.markup)).toEqual([['Accept', 'Request changes'], ['🅿️ Parked (3) →']]);
+    expect(callbackOf(h, sent.markup, 1, 0)).toMatchObject({ command: 'parked_list', task_id: h.task.id, round: 1 });
+    const bare = harness();
+    expect(rowsOf((await card(bare)).markup)).toEqual([['Accept', 'Request changes']]);
+  });
+
+  it('card promote: the line gains → Drafting, the button goes, row 1 stays; then → Drafted #n; a revert removes the suffix and the button is back', async () => {
+    const h = harness();
+    const [p1] = park(h, ['timer text overlaps', 'label is vague']);
+    const sent = await card(h);
+    h.ts.store.setParkedStatus(p1!.id, 'open', 'promoted');
+    const draft = insertTask(h.ts.store, h.task.project_id, { state: 'draft', task_no: null, review_round: 0, source_finding_id: p1!.id });
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    let edit = h.tg.callsOf('editMessageText').at(-1)!;
+    expect(edit['message_id']).toBe(sent.message);
+    expect(String(edit['text']).split('\n').slice(-2)).toEqual(['🅿️ P1 timer text overlaps → Drafting', '🅿️ P2 label is vague']);
+    expect(rowsOf(edit['reply_markup'] as Markup)).toEqual([['Accept', 'Request changes'], ['🅿️ P2 → Task']]);
+
+    h.ts.store.updateTask(draft.id, { task_no: 15, state: 'awaiting_approval', updated_at: NOW });
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    edit = h.tg.callsOf('editMessageText').at(-1)!;
+    expect(String(edit['text']).split('\n').at(-2)).toBe('🅿️ P1 timer text overlaps → Drafted #15');
+
+    h.ts.store.updateTask(draft.id, { task_no: null, state: 'cancelled', updated_at: NOW });
+    h.ts.store.setParkedStatus(p1!.id, 'promoted', 'open');
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    edit = h.tg.callsOf('editMessageText').at(-1)!;
+    expect(edit['text']).toBe(sent.text);
+    expect(rowsOf(edit['reply_markup'] as Markup)).toEqual([['Accept', 'Request changes'], ['🅿️ P1 → Task', '🅿️ P2 → Task']]);
+  });
+
+  it('a dismissed finding leaves the card; after Request changes a parked redraw keeps the card without buttons', async () => {
+    const h = harness();
+    const [, p2] = park(h, ['timer text overlaps', 'label is vague']);
+    await card(h);
+    await h.notify('review_card', { mode: 'changes', round: 1 });
+    h.ts.store.setParkedStatus(p2!.id, 'open', 'dismissed');
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    const edit = h.tg.callsOf('editMessageText').at(-1)!;
+    expect(String(edit['text']).split('\n').at(-1)).toBe('🅿️ P1 timer text overlaps');
+    expect(edit['reply_markup']).toEqual({ inline_keyboard: [] });
+  });
+
+  it('after Accept the card has no row 2 and keeps the promoted suffix; a parked redraw outside Review renders nothing', async () => {
+    const h = harness();
+    const [p1] = park(h, ['timer text overlaps']);
+    const sent = await card(h);
+    promoteTo(h, p1!.id, 15);
+    h.ts.store.updateTask(h.task.id, { state: 'accept_pending', undo_expires_at: '2026-11-08T12:00:10.000Z', updated_at: NOW });
+    await h.notify('review_card', { mode: 'accepted', round: 1 });
+    const accepted = h.tg.callsOf('editMessageText').at(-1)!;
+    expect(rowsOf(accepted['reply_markup'] as Markup)).toEqual([['Undo']]);
+    expect(String(accepted['text'])).toContain('🅿️ P1 timer text overlaps → Drafted #15');
+    const edits = h.tg.callsOf('editMessageText').length;
+    await h.notify('review_card', { mode: 'parked', round: 1 });
+    expect(h.tg.callsOf('editMessageText')).toHaveLength(edits);
+    // Restore (Undo) rebuilds both rows from the rows: P1 is promoted, so no finding button.
+    h.ts.store.updateTask(h.task.id, { state: 'in_review', undo_expires_at: null, updated_at: NOW });
+    await h.notify('review_card', { mode: 'restore', round: 1 });
+    expect(rowsOf(h.tg.callsOf('editMessageText').at(-1)!['reply_markup'] as Markup)).toEqual([['Accept', 'Request changes']]);
+    expect(sent.message).toBeGreaterThan(0);
+  });
+
+  it('parked_finding edits a tapped /parked message to its state line with no buttons; a tap on the Review card is left to the card', async () => {
+    const h = harness();
+    const [p1, p2] = park(h, ['timer text overlaps', 'label is vague']);
+    const sent = await card(h);
+    h.messenger.replyControl(CHAT_ID, (env) => parkedMessages([p1!, p2!], undefined, env));
+    await h.settle();
+    const list = h.ts.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'parked_finding');
+    expect(list.map((row) => row.payload.params['text'])).toEqual(['🅿️ P1 timer text overlaps (from #12)', '🅿️ P2 label is vague (from #12)']);
+    expect(h.tg.callsOf('sendMessage').at(-1)).toMatchObject({ disable_notification: true });
+    const listMarkup = list[0]!.payload.params['reply_markup'] as Markup;
+    expect(rowsOf(listMarkup)).toEqual([['→ Task', 'Dismiss']]);
+    expect(callbackOf(h, listMarkup, 0, 0)).toMatchObject({ command: 'parked_promote', task_id: h.task.id, round: null, args: { finding_id: p1!.id } });
+    expect(callbackOf(h, listMarkup, 0, 1)).toMatchObject({ command: 'parked_dismiss', task_id: h.task.id, round: null });
+
+    const tapped = list[0]!.sent_message_id!;
+    const states: Array<[() => void, string]> = [
+      [() => promoteTo(h, p1!.id, null), '→ Drafting'],
+      [() => h.ts.db.prepare('UPDATE tasks SET task_no = 15 WHERE source_finding_id = ?').run(p1!.id), '→ Drafted #15'],
+      [() => h.ts.store.setParkedStatus(p1!.id, 'promoted', 'open'), '→ Not drafted'],
+      [() => h.ts.store.setParkedStatus(p1!.id, 'open', 'dismissed'), 'Dismissed'],
+    ];
+    for (const [change, line] of states) {
+      change();
+      await h.notify('parked_finding', { finding_id: p1!.id, chat_id: CHAT_ID, message_id: tapped });
+      expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: tapped, text: `🅿️ P1 timer text overlaps (from #12)\n\n${line}`, reply_markup: { inline_keyboard: [] } });
+    }
+    const edits = h.tg.callsOf('editMessageText').length;
+    await h.notify('parked_finding', { finding_id: p2!.id, chat_id: CHAT_ID, message_id: sent.message });
+    expect(h.tg.callsOf('editMessageText')).toHaveLength(edits);
+  });
+
+  it('an empty list reads Parking Lot is empty.', async () => {
+    const h = harness();
+    h.messenger.replyControl(CHAT_ID, (env) => parkedMessages([], 5, env));
+    await h.settle();
+    expect(h.tg.callsOf('sendMessage').at(-1)).toMatchObject({ text: 'Parking Lot is empty.' });
   });
 });

@@ -123,7 +123,7 @@ describe('SqliteStore', () => {
 
     const t = task(p.id);
     ts.store.insertTask(t);
-    expect(ts.store.getTask(t.id)).toEqual({ ...t, title: null, slug: null, cancel_reason: null });
+    expect(ts.store.getTask(t.id)).toEqual({ ...t, title: null, slug: null, cancel_reason: null, source_finding_id: null });
     expect(ts.store.nextTaskNo(p.id)).toBe(1);
     ts.store.updateTask(t.id, { title: 'Rest timer', slug: 'rest-timer', updated_at: t.updated_at });
     expect(ts.store.getTask(t.id)).toMatchObject({ title: 'Rest timer', slug: 'rest-timer' });
@@ -252,6 +252,58 @@ describe('SqliteStore', () => {
     expect(ts.store.parkedFindings(t.id).map((f) => f.p_no)).toEqual([1, 2, 3]);
     expect(ts.store.parkedFindings(other.id).map((f) => f.p_no)).toEqual([1]);
     expect(() => ts.db.prepare("UPDATE parking_lot SET status = 'gone'").run()).toThrow(/CHECK/);
+  });
+
+  it('parking_lot dedupe: a repeat of any row of the Task, in any status, is skipped; folded case and whitespace (spec 1-17)', () => {
+    const ts = setup();
+    const p = project('a');
+    ts.store.insertProject(p);
+    const t = task(p.id, { task_no: 1 });
+    ts.store.insertTask(t);
+    const triage = stage(t.id, { role: 'triage' });
+    ts.store.insertStage(triage);
+    const [p1] = ts.store.insertParkedFindings(t.id, triage.id, [{ criterion_id: 'AC1', note: 'Timer text overlaps' }], NOW);
+    expect(ts.store.setParkedStatus(p1!.id, 'open', 'dismissed')).toBe(true);
+    const again = ts.store.insertParkedFindings(
+      t.id,
+      triage.id,
+      [
+        { criterion_id: ' ac1 ', note: '  timer   TEXT overlaps ' },
+        { criterion_id: 'AC2', note: 'new one' },
+        { criterion_id: 'AC2', note: 'New  one' },
+      ],
+      NOW,
+    );
+    expect(again.map((f) => [f.p_no, f.criterion_id, f.note])).toEqual([[2, 'AC2', 'new one']]);
+    expect(ts.store.parkedFindings(t.id)).toHaveLength(2);
+  });
+
+  it('parking_lot status changes only from the expected status; /parked order; draftOfFinding (spec 1-17)', () => {
+    const ts = setup();
+    const p = project('a');
+    const q = project('b');
+    ts.store.insertProject(p);
+    ts.store.insertProject(q);
+    const t12 = task(p.id, { task_no: 12, state: 'cancelled' });
+    const t3 = task(p.id, { task_no: 3, state: 'in_review' });
+    const other = task(q.id, { task_no: 1 });
+    for (const each of [t12, t3, other]) ts.store.insertTask(each);
+    const triage = stage(t3.id, { role: 'triage' });
+    ts.store.insertStage(triage);
+    const [a1, a2] = ts.store.insertParkedFindings(t12.id, triage.id, [{ criterion_id: 'AC1', note: 'one' }, { criterion_id: 'AC1', note: 'two' }], NOW);
+    const [b1] = ts.store.insertParkedFindings(t3.id, triage.id, [{ criterion_id: 'AC1', note: 'three' }], NOW);
+    ts.store.insertParkedFindings(other.id, triage.id, [{ criterion_id: 'AC1', note: 'elsewhere' }], NOW);
+    expect(ts.store.openParkedOfProject(p.id).map((f) => f.id)).toEqual([b1!.id, a1!.id, a2!.id]);
+    expect(ts.store.setParkedStatus(a1!.id, 'promoted', 'open')).toBe(false);
+    expect(ts.store.setParkedStatus(a1!.id, 'open', 'promoted')).toBe(true);
+    expect(ts.store.setParkedStatus(a1!.id, 'open', 'dismissed')).toBe(false);
+    expect(ts.store.parkedFinding(a1!.id)?.status).toBe('promoted');
+    expect(ts.store.openParkedOfProject(p.id).map((f) => f.id)).toEqual([b1!.id, a2!.id]);
+    expect(ts.store.draftOfFinding(a1!.id)).toBeUndefined();
+    const draft = task(p.id, { source_finding_id: a1!.id });
+    ts.store.insertTask(draft);
+    expect(ts.store.draftOfFinding(a1!.id)?.id).toBe(draft.id);
+    expect(ts.store.getTask(draft.id)?.source_finding_id).toBe(a1!.id);
   });
 
   it('stage_events append in order and read back with their payload', () => {

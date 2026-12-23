@@ -122,6 +122,14 @@ function isReply(row: { payload: { params: Record<string, unknown> } }): boolean
   return (markup?.inline_keyboard?.length ?? 0) > 0;
 }
 
+/** `From #${source-task-id} · P${n}` under the title of a draft promoted from a Parking Lot finding (DESIGN `draft-card` item 1). */
+function fromLine(task: Task, env: CardEnv): string | undefined {
+  if (task.source_finding_id == null) return undefined;
+  const finding = env.store.parkedFinding(task.source_finding_id);
+  const source = finding === undefined ? undefined : env.store.getTask(finding.task_id);
+  return finding === undefined || source?.task_no == null ? undefined : `From #${source.task_no} · P${finding.p_no}`;
+}
+
 /**
  * The Draft card (DESIGN `draft-card`), rendered from the rows: title, goal, numbered criteria with
  * their Evidence kind, questions, the `Approve after: …` line, buttons. Sent once, then edited in place
@@ -169,7 +177,8 @@ function renderCard(input: NoticeInput, env: CardEnv, closed: string | undefined
   const heading = task.task_no === null ? title : `#${task.task_no} · ${title}`;
 
   const blocks: string[][] = [];
-  blocks.push([approved ? `<b>${heading}</b>` : `<b>${heading}</b> · draft`, `Goal: ${field(contract.goal, GOAL_MAX)}`]);
+  const from = fromLine(task, env);
+  blocks.push([approved ? `<b>${heading}</b>` : `<b>${heading}</b> · draft`, ...(from === undefined ? [] : [from]), `Goal: ${field(contract.goal, GOAL_MAX)}`]);
   const criteriaBlock = active.slice(0, CRITERIA_SHOWN).map(criterionLine);
   if (active.length > CRITERIA_SHOWN) criteriaBlock.push(`… and ${active.length - CRITERIA_SHOWN} more`);
   if (criteriaBlock.length > 0) blocks.push(criteriaBlock);

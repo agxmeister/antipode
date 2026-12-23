@@ -106,6 +106,8 @@ export const taskSchema = z.object({
   slug: z.string().nullish(),
   /** Why a transition cancelled the Task on its own (`onboarding_blocked`); null for every other end. */
   cancel_reason: z.string().nullish(),
+  /** The Parking Lot finding a promoted draft came from (CAP-33); null for every other Task. */
+  source_finding_id: z.string().nullish(),
   created_at: isoTimestamp,
   updated_at: isoTimestamp,
 });

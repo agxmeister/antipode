@@ -754,3 +754,75 @@ describe('Intake drafts from the inbox (CAP-6, AD-5)', () => {
     await vi.waitFor(() => expect(h.tg.callsOf('sendMessage').some((call) => String(call['text']).includes('last failure: launch (contract commit failed: '))).toBe(true));
   });
 });
+
+describe('Parking Lot promotion through a booted daemon (CAP-33, spec 1-17)', () => {
+  /** #n in Review (round 1) with its contract, two parked findings, and its Review card sent; returns the Task and the card's message id. */
+  async function inReview(h: Harness): Promise<{ source: Task; card: number }> {
+    const store = h.daemon.store;
+    const now = h.clock.now().toISOString();
+    const source: Task = {
+      id: ulid(), project_id: h.projectId, kind: 'feature', task_no: store.nextTaskNo(h.projectId), state: 'in_review', current_stage_id: null,
+      budget_used: 1, budget_limit: 5, review_round: 1, resume_state: null, stuck_reason: null, waiting_reason: null, undo_expires_at: null,
+      config_sha: null, title: 'Rest timer', created_at: now, updated_at: now,
+    };
+    store.insertTask(source);
+    store.insertContract({ task_id: source.id, version: 1, goal: 'Add a rest timer.', depends_on: [], created_at: now });
+    store.saveCriterion({ task_id: source.id, ac_no: 1, text: 'timer text fits the screen', required_evidence: 'screenshot', infeasible_wanted: null, infeasible_proposal: null, status: 'active' });
+    const triage = ulid();
+    store.insertStage({ id: triage, task_id: source.id, role: 'triage', attempt: 1, status: 'succeeded', reason: null, created_at: now, started_at: now, ended_at: now });
+    store.insertParkedFindings(source.id, triage, [{ criterion_id: 'AC1', note: 'timer text overlaps on very small screens' }, { criterion_id: 'AC1', note: 'label is vague' }], now);
+    await h.daemon.coordinator.refreshCard(source.id, 'review', 'in_review', { round: 1 });
+    let card: number | undefined;
+    await vi.waitFor(() => {
+      card = store.outboxOfChat(CHAT_ID).find((row) => row.kind === 'review_card' && row.sent_message_id !== null)?.sent_message_id ?? undefined;
+      expect(card).toBeDefined();
+    });
+    return { source, card: card! };
+  }
+
+  function reviewCard(h: Harness, message: number): { text: string; buttons: Array<{ text: string; callback_data: string }> } {
+    const render = h.daemon.store.rendersOfMessage(CHAT_ID, message).filter((row) => row.status === 'sent').at(-1)!;
+    const markup = render.payload.params['reply_markup'] as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+    return { text: String(render.payload.params['text']), buttons: markup.inline_keyboard.flat() };
+  }
+
+  function tapOn(h: Harness, message: number, label: string): void {
+    const button = reviewCard(h, message).buttons.find((b) => b.text === label);
+    if (button === undefined) throw new Error(`no button ${label}`);
+    h.push((id) => tapUpdate(id, button.callback_data, { messageId: message }));
+  }
+
+  it('🅿️ P1 → Task on the Review card: a numbered Draft card From #n · P1 arrives, the card line reads → Drafted, the source Task is unchanged', async () => {
+    const h = await harness([output(newDraft({ title: 'Fit the timer text', criteria: [{ text: 'timer text fits on a small screen', required_evidence: 'screenshot' }] }))]);
+    const { source, card } = await inReview(h);
+    const eventsBefore = h.daemon.store.stageEventsOfTask(source.id).length;
+    tapOn(h, card, '🅿️ P1 → Task');
+    await vi.waitFor(() => expect(h.cardSends()).toHaveLength(1), { timeout: 10_000 });
+    const draft = h.daemon.store.tasksInStates(['awaiting_approval'])[0]!;
+    const lines = String(h.cardSends()[0]!['text']).split('\n');
+    expect(lines.slice(0, 2)).toEqual([`<b>#${draft.task_no} · Fit the timer text</b> · draft`, `From #${source.task_no} · P1`]);
+    await vi.waitFor(() => expect(reviewCard(h, card).text).toContain(`🅿️ P1 timer text overlaps on very small screens → Drafted #${draft.task_no}`));
+    expect(reviewCard(h, card).buttons.map((b) => b.text)).toEqual(['Accept', 'Request changes', '🅿️ P2 → Task']);
+    expect(h.daemon.store.getTask(source.id)).toMatchObject({ state: 'in_review', review_round: 1 });
+    expect(h.daemon.store.stageEventsOfTask(source.id)).toHaveLength(eventsBefore);
+    // The brief names the source Task, the live criterion and the note, and asks for exactly one new_draft.
+    const brief = fakeCalls(h.fake)[0]!.stdin;
+    expect(brief).toContain('### Promoted finding');
+    expect(brief).toContain(`AC1: timer text fits the screen`);
+    expect(brief).toContain('Finding: timer text overlaps on very small screens');
+    expect(brief).toContain('exactly one `new_draft`');
+  });
+
+  it('Intake makes no draft: the finding is open again, the card line loses its suffix and the P1 button is back; no failure reply', async () => {
+    const h = await harness([output({ kind: 'not_actionable', reason: 'nothing to do' })]);
+    const { card } = await inReview(h);
+    const before = reviewCard(h, card).text;
+    tapOn(h, card, '🅿️ P1 → Task');
+    await vi.waitFor(() => expect(h.daemon.store.tasksInStates(['cancelled'])).toHaveLength(1), { timeout: 10_000 });
+    const finding = h.daemon.store.parkedFindings(h.daemon.store.tasksInStates(['in_review'])[0]!.id)[0]!;
+    expect(finding.status).toBe('open');
+    await vi.waitFor(() => expect(reviewCard(h, card).buttons.map((b) => b.text)).toEqual(['Accept', 'Request changes', '🅿️ P1 → Task', '🅿️ P2 → Task']));
+    expect(reviewCard(h, card).text).toBe(before);
+    expect(h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => ['fail_ack', 'intake_failed', 'intake_reply', 'intake_question'].includes(row.kind))).toEqual([]);
+  });
+});

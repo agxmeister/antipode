@@ -4,8 +4,9 @@ import { activeCriteria } from '../../../core/domain/contract.ts';
 import { currentRows, MAX_UPLOAD_BYTES, type DemoRow } from '../../../core/domain/evidence.ts';
 import { lapsOf, reworkedAfterAccept } from '../../../core/domain/loop.ts';
 import type { Task } from '../../../core/domain/task.ts';
-import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { CAPTION_LIMIT, clip, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type CardEnv, type InlineKeyboard } from './card.ts';
+import type { OutboxDraft, OutboxRow } from '../../../core/domain/telegram.ts';
+import { CAPTION_LIMIT, clip, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
+import { PARKED_CARD_PROMOTE, PARKED_COPY, PARKED_LIST, promotionSuffix } from './parked.ts';
 import { correctionPrompt } from './correction-prompt.ts';
 import { costLine } from './cost.ts';
 import { evidenceMedia } from './evidence-media.ts';
@@ -56,14 +57,24 @@ function roundOf(input: NoticeInput, task: Task): number {
   return typeof round === 'number' ? round : task.review_round;
 }
 
-/** Row 1: `Accept` · `Request changes`, bound to the round (AD-10). */
+/**
+ * Row 1: `Accept` · `Request changes`; row 2, the Parking Lot: `🅿️ P${n} → Task` for each of 1–2 open findings, or one
+ * `🅿️ Parked (${n}) →` from 3 on (spec 1-17). Every button is bound to the round (AD-10).
+ */
 function reviewKeyboard(task: Task, round: number, env: CardEnv): InlineKeyboard {
-  return keyboard(env, [
+  const rows: ButtonSpec[][] = [
     [
       { text: 'Accept', command: ACCEPT, task_id: task.id, round },
       { text: 'Request changes', command: REQUEST_CHANGES, task_id: task.id, round },
     ],
-  ]);
+  ];
+  const open = env.store.parkedFindings(task.id).filter((finding) => finding.status === 'open');
+  if (open.length >= 3) {
+    rows.push([{ text: PARKED_COPY.cardList(open.length), command: PARKED_LIST, task_id: task.id, round }]);
+  } else if (open.length > 0) {
+    rows.push(open.map((finding) => ({ text: PARKED_COPY.cardPromote(finding.p_no), command: PARKED_CARD_PROMOTE, task_id: task.id, round, args: { finding_id: finding.id } })));
+  }
+  return keyboard(env, rows);
 }
 
 /** The first line of the latest Implementer `done` summary (Owner decision 2026-11-30). */
@@ -83,23 +94,9 @@ function changedLine(task: Task, env: CardEnv): string | undefined {
  */
 export function reviewCardText(task: Task, taskNo: number, round: number, env: CardEnv): string {
   const { store } = env;
-  const prose: string[] = [];
-  const head = [`<b>#${taskNo} · ${line(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : 'Untitled'), TITLE_MAX)}</b>`];
-  if (round >= 2 && reworkedAfterAccept(store.stageEventsOfTask(task.id), round)) {
-    head.push(REREVIEW_LINE);
-    prose.push('rereview');
-  }
-  const changed = round >= 2 ? changedLine(task, env) : undefined;
-  if (changed !== undefined) {
-    head.push(`Changed: ${line(changed)}`);
-    prose.push('changed');
-  }
-  const blocks: string[][] = [head];
-  const goal = store.latestContract(task.id)?.goal;
-  if (goal !== undefined && goal.trim() !== '') {
-    blocks.push([line(goal)]);
-    prose.push('goal');
-  }
+  const { head, goal } = proseOf(task, round, env);
+  const blocks: string[][] = [[`<b>#${taskNo} · ${line(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : 'Untitled'), TITLE_MAX)}</b>`, ...head]];
+  if (goal !== undefined) blocks.push([goal]);
   const rows = env.evidence === undefined ? [] : currentRows(env.evidence.evidenceOf(task.id, round));
   const criteria = activeCriteria(store.criteriaOf(task.id)).sort((a, b) => a.ac_no - b.ac_no);
   if (criteria.length > 0) {
@@ -112,20 +109,66 @@ export function reviewCardText(task: Task, taskNo: number, round: number, env: C
         .join(' '),
     ]);
   }
-  const parked = store.parkedFindings(task.id).filter((finding) => finding.status === 'open');
-  if (parked.length > 0) {
-    const room = MAX_PROSE_LINES - prose.length;
-    const shown = parked.length <= room ? parked : parked.slice(0, Math.max(0, room - 1));
-    const lines = shown.map((finding) => `🅿️ P${finding.p_no} ${line(finding.note)}`);
-    if (shown.length < parked.length) lines.push(`🅿️ … and ${parked.length - shown.length} more parked`);
-    blocks.push(lines);
-  }
+  const parked = parkedLines(task, round, env);
+  if (parked.length > 0) blocks.push(parked);
   // The cost line closes the card, outside the prose budget; omitted while the Task has no samples (AD-12).
   const cost = costLine(store.costSamplesOfTask(task.id));
   if (cost !== undefined) blocks.push([cost]);
   let html = blocks.map((block) => block.join('\n')).join('\n\n');
   if (visibleLength(html) > TEXT_LIMIT) html = escapeHtml(clip(html.replace(/<[^>]*>/g, ''), TEXT_LIMIT));
   return html;
+}
+
+/** The prose lines above the criteria: `Re-review:` and `Changed:` under the title, and the goal. */
+function proseOf(task: Task, round: number, env: CardEnv): { head: string[]; goal: string | undefined } {
+  const head: string[] = [];
+  if (round >= 2 && reworkedAfterAccept(env.store.stageEventsOfTask(task.id), round)) head.push(REREVIEW_LINE);
+  const changed = round >= 2 ? changedLine(task, env) : undefined;
+  if (changed !== undefined) head.push(`Changed: ${line(changed)}`);
+  const goal = env.store.latestContract(task.id)?.goal;
+  return { head, goal: goal !== undefined && goal.trim() !== '' ? line(goal) : undefined };
+}
+
+/**
+ * The Parking Lot lines (DESIGN `review-card` item 4): every finding of the Task not dismissed, a promoted one with
+ * ` → Drafting` or ` → Drafted #n` (spec 1-17), within the prose budget the lines above it leave.
+ */
+function parkedLines(task: Task, round: number, env: CardEnv): string[] {
+  const parked = env.store.parkedFindings(task.id).filter((finding) => finding.status !== 'dismissed');
+  if (parked.length === 0) return [];
+  const prose = proseOf(task, round, env);
+  const room = MAX_PROSE_LINES - prose.head.length - (prose.goal === undefined ? 0 : 1);
+  const shown = parked.length <= room ? parked : parked.slice(0, Math.max(0, room - 1));
+  const lines = shown.map((finding) => `🅿️ P${finding.p_no} ${line(finding.note)}${escapeHtml(promotionSuffix(finding, env.store))}`);
+  if (shown.length < parked.length) lines.push(`🅿️ … and ${parked.length - shown.length} more parked`);
+  return lines;
+}
+
+/**
+ * The card text as sent, with its Parking Lot block rendered again from the rows, so every later edit shows where
+ * each finding stands. A card whose block cannot be found (clipped) keeps its text.
+ */
+function withParkedLines(text: string, task: Task, round: number, env: CardEnv): string {
+  const blocks = text.split('\n\n');
+  const at = blocks.findIndex((block) => block.startsWith('🅿️ '));
+  if (at < 0) return text;
+  const lines = parkedLines(task, round, env);
+  if (lines.length === 0) blocks.splice(at, 1);
+  else blocks[at] = lines.join('\n');
+  return blocks.join('\n\n');
+}
+
+/** The newest render of the card sent as `sentId` that Telegram did not refuse: the send, or an edit aimed at it. */
+function lastRender(env: CardEnv, task: Task, round: number, sentId: string): OutboxRow | undefined {
+  return env.store
+    .outboxOfTask(task.id, REVIEW_CARD)
+    .filter((row) => row.round === round && row.status !== 'failed' && (row.id === sentId || row.target_outbox_id === sentId))
+    .at(-1);
+}
+
+function hasButtons(row: OutboxRow | undefined): boolean {
+  const markup = row?.payload.params['reply_markup'] as { inline_keyboard?: unknown[] } | undefined;
+  return (markup?.inline_keyboard?.length ?? 0) > 0;
 }
 
 /** The round's Demo: a file captioned `Demo · what_to_try`, or over 50 MB the same line as text (DESIGN `Demo message`). */
@@ -171,8 +214,9 @@ function releaseLine(mode: 'released' | 'merged' | 'release_failed' | 'left', la
  * the state line with no keyboard; `changes` removes the keyboard and sends the Correction prompt;
  * `released` (`📦 Released <label>`), `merged` (no release step), `release_failed` and `left` (`Leave it`)
  * replace the Accepted state line with the Release outcome; `paused` (`⏸ Paused by you`) and `cancelled`
- * (`Cancelled · branch kept`) and `amended` (`⏳ Amended · resuming`) append their state line with no keyboard. Nothing is rendered when the round's
- * card was never sent.
+ * (`Cancelled · branch kept`) and `amended` (`⏳ Amended · resuming`) append their state line with no keyboard; `parked`
+ * redraws a card still in Review with both rows after a finding changed (spec 1-17). Every mode renders the Parking
+ * Lot lines from the rows. Nothing is rendered when the round's card was never sent.
  */
 export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   const { task, taskNo } = numbered(input, REVIEW_CARD);
@@ -180,7 +224,7 @@ export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[
   const mode = input.effect.payload?.['mode'];
   const sent = env.store.latestCardOutbox(task.id, round);
   if (sent === undefined || sent.kind !== REVIEW_CARD || sent.status === 'failed') return [];
-  const text = String(sent.payload.params['text'] ?? '');
+  const text = withParkedLines(String(sent.payload.params['text'] ?? ''), task, round, env);
   let html = text;
   let markup: InlineKeyboard = NO_KEYBOARD;
   // A bootstrap is never integrated: Accept reads `✅ Accepted`, and once released `✅ Project active` (AD-13).
@@ -192,6 +236,11 @@ export function renderReviewCard(input: NoticeInput, env: CardEnv): OutboxDraft[
     html = `${text}\n\n${bootstrap ? PROJECT_ACTIVE_LINE : ACCEPTED_LINE}`;
   } else if (mode === 'restore') {
     markup = reviewKeyboard(task, round, env);
+  } else if (mode === 'parked') {
+    // A finding was promoted, dismissed, drafted or reopened: only a card still in Review keeps its rows of buttons.
+    if (task.state !== 'in_review' || round !== task.review_round) return [];
+    // After `Request changes` the card stays without buttons while the Task is still in Review.
+    if (hasButtons(lastRender(env, task, round, sent.id))) markup = reviewKeyboard(task, round, env);
   } else if (mode === 'released' || mode === 'merged' || mode === 'release_failed' || mode === 'left') {
     html = `${text}\n\n${releaseLine(mode, labelOf(input.effect.payload))}`;
   } else if (mode === 'paused') {

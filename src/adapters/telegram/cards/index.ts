@@ -4,6 +4,7 @@ import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import type { CardEnv } from './card.ts';
 import { DRAFT_CARD, renderDraftCard } from './draft-card.ts';
+import { PARKED_FINDING, renderParkedFinding } from './parked.ts';
 import { usageWindowResumedCard } from './usage-window-resumed.ts';
 import { usageWindowWaitCard } from './usage-window-wait.ts';
 
@@ -29,6 +30,7 @@ function numbered(input: NoticeInput): { task: Task; task_no: number } {
 export function defaultNotices(): Map<string, NoticeRenderer> {
   return new Map<string, NoticeRenderer>([
     [DRAFT_CARD, renderDraftCard],
+    [PARKED_FINDING, renderParkedFinding],
     [
       USAGE_WINDOW_WAIT,
       (input, env) => {

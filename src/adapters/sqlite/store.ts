@@ -13,7 +13,7 @@ import { evidenceKindSchema } from '../../core/domain/recipe.ts';
 import { interpretationRowSchema, type InterpretationRow, type InterpretationStatus } from '../../core/domain/interpretation.ts';
 import { effectSchema, effectStatusSchema, type EffectRow, type EffectStatus } from '../../core/domain/effects.ts';
 import { stageEventRowSchema, type StageEventRow } from '../../core/domain/events.ts';
-import { PARKED_STATUSES, type ParkedFinding } from '../../core/domain/loop.ts';
+import { findingKey, PARKED_STATUSES, type ParkedFinding, type ParkedStatus } from '../../core/domain/loop.ts';
 import { stageSchema, type Stage, type StagePatch, type StageStatus } from '../../core/domain/stage.ts';
 import {
   capabilityLeaseSchema,
@@ -56,6 +56,7 @@ const TASK_COLUMNS = [
   'title',
   'slug',
   'cancel_reason',
+  'source_finding_id',
   'created_at',
   'updated_at',
 ] as const;
@@ -283,6 +284,10 @@ export class SqliteStore implements Store {
     insertParked: Statement;
     maxParkedNo: Statement;
     parkedFindings: Statement;
+    parkedFinding: Statement;
+    openParkedOfProject: Statement;
+    setParkedStatus: Statement;
+    draftOfFinding: Statement;
     appendStageEvent: Statement;
     stageEventsOfTask: Statement;
     insertEffect: Statement;
@@ -404,6 +409,13 @@ export class SqliteStore implements Store {
       insertParked: db.prepare(insertSql('parking_lot', ['id', 'task_id', 'p_no', 'criterion_id', 'note', 'status', 'source_stage_id', 'created_at'])),
       maxParkedNo: db.prepare('SELECT COALESCE(MAX(p_no), 0) AS max FROM parking_lot WHERE task_id = ?'),
       parkedFindings: db.prepare('SELECT * FROM parking_lot WHERE task_id = ? ORDER BY p_no'),
+      parkedFinding: db.prepare('SELECT * FROM parking_lot WHERE id = ?'),
+      openParkedOfProject: db.prepare(
+        `SELECT p.* FROM parking_lot p JOIN tasks t ON t.id = p.task_id
+         WHERE t.project_id = ? AND p.status = 'open' ORDER BY t.task_no, t.created_at, t.id, p.p_no`,
+      ),
+      setParkedStatus: db.prepare('UPDATE parking_lot SET status = ? WHERE id = ? AND status = ?'),
+      draftOfFinding: db.prepare('SELECT * FROM tasks WHERE source_finding_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'),
       appendStageEvent: db.prepare(insertSql('stage_events', EVENT_COLUMNS)),
       stageEventsOfTask: db.prepare('SELECT * FROM stage_events WHERE task_id = ? ORDER BY id'),
       insertEffect: db.prepare(insertSql('effects', ['effect_id', 'task_id', 'kind', 'payload', 'status', 'error', 'created_at', 'finished_at'])),
@@ -536,7 +548,7 @@ export class SqliteStore implements Store {
   }
 
   insertTask(task: Task): void {
-    this.#stmt.insertTask.run({ ...task, title: task.title ?? null, slug: task.slug ?? null, cancel_reason: task.cancel_reason ?? null });
+    this.#stmt.insertTask.run({ ...task, title: task.title ?? null, slug: task.slug ?? null, cancel_reason: task.cancel_reason ?? null, source_finding_id: task.source_finding_id ?? null });
   }
 
   getTask(id: string): Task | undefined {
@@ -709,7 +721,14 @@ export class SqliteStore implements Store {
   insertParkedFindings(taskId: string, sourceStageId: string, findings: ReadonlyArray<{ criterion_id: string; note: string }>, createdAt: string): ParkedFinding[] {
     return this.transaction(() => {
       let pNo = (this.#stmt.maxParkedNo.get(taskId) as { max: number }).max;
-      return findings.map((finding) => {
+      const seen = new Set(this.parkedFindings(taskId).map(findingKey));
+      const fresh = findings.filter((finding) => {
+        const key = findingKey(finding);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      return fresh.map((finding) => {
         pNo += 1;
         const row = parkedRowSchema.parse({
           id: ulid(),
@@ -729,6 +748,24 @@ export class SqliteStore implements Store {
 
   parkedFindings(taskId: string): ParkedFinding[] {
     return this.#stmt.parkedFindings.all(taskId).map((row) => parkedRowSchema.parse(row));
+  }
+
+  parkedFinding(id: string): ParkedFinding | undefined {
+    const row = this.#stmt.parkedFinding.get(id);
+    return row === undefined ? undefined : parkedRowSchema.parse(row);
+  }
+
+  openParkedOfProject(projectId: string): ParkedFinding[] {
+    return this.#stmt.openParkedOfProject.all(projectId).map((row) => parkedRowSchema.parse(row));
+  }
+
+  setParkedStatus(id: string, from: ParkedStatus, to: ParkedStatus): boolean {
+    return this.#stmt.setParkedStatus.run(to, id, from).changes === 1;
+  }
+
+  draftOfFinding(findingId: string): Task | undefined {
+    const row = this.#stmt.draftOfFinding.get(findingId);
+    return row === undefined ? undefined : taskSchema.parse(row);
   }
 
   appendStageEvent(row: StageEventRow): void {

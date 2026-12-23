@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StageEventRow } from '../../../src/core/domain/events.ts';
-import { correctionOf, EVIDENCE_MISSING_REASON, integrationFailureOf, lapsOf, lastLapOf, reworkedAfterAccept, stuckCause, stuckExit, triageCause } from '../../../src/core/domain/loop.ts';
+import { correctionOf, EVIDENCE_MISSING_REASON, findingKey, integrationFailureOf, lapsOf, lastLapOf, normalizeCriterionId, reworkedAfterAccept, stuckCause, stuckExit, triageCause } from '../../../src/core/domain/loop.ts';
 import type { Stage } from '../../../src/core/domain/stage.ts';
 
 const AT = '2026-11-20T12:00:00.000Z';
@@ -128,5 +128,19 @@ describe('loop rows (AD-21)', () => {
     // Round 3 follows a Correction, not the rework of round 1.
     expect(reworkedAfterAccept([verified, failed, verified, row('correction'), verified], 3)).toBe(false);
     expect(reworkedAfterAccept([verified, failed, verified, row('correction'), verified], 2)).toBe(true);
+  });
+});
+
+describe('Parking Lot keys (spec 1-17, deferred 1-9 #13/#14)', () => {
+  it('normalizeCriterionId: ac 2, AC2:, ac-2 become AC2 when criterion 2 is live; anything else is kept trimmed', () => {
+    for (const label of ['ac 2', 'AC2:', 'ac-2', ' AC2 ', 'Ac2.']) expect(normalizeCriterionId(label, [1, 2])).toBe('AC2');
+    expect(normalizeCriterionId('ac 3', [1, 2])).toBe('ac 3');
+    expect(normalizeCriterionId('  general  ', [1, 2])).toBe('general');
+    expect(normalizeCriterionId('AC2 and AC3', [2, 3])).toBe('AC2 and AC3');
+  });
+
+  it('findingKey folds case and whitespace of both fields', () => {
+    expect(findingKey({ criterion_id: ' ac2', note: 'The  beep\nis quiet ' })).toBe(findingKey({ criterion_id: 'AC2', note: 'the beep is quiet' }));
+    expect(findingKey({ criterion_id: 'AC1', note: 'x' })).not.toBe(findingKey({ criterion_id: 'AC2', note: 'x' }));
   });
 });

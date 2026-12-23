@@ -4,7 +4,7 @@ import type { RoleConfigResolver, RoleVars } from '../adapters/claude-cli/role-c
 import { INTAKE_ROLE, type Coordinator, type EventRows } from '../core/coordinator/coordinator.ts';
 import { sortedCriteria } from '../core/coordinator/drafts.ts';
 import { activeCriteria, branchName, slugOf, type ContractRow, type CriterionRow, type DraftQuestionRow, type IntakeMessageRow } from '../core/domain/contract.ts';
-import { lapsOf, lastLapOf, triageCause, type IntegrationFailureNote, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
+import { lapsOf, lastLapOf, normalizeCriterionId, triageCause, type IntegrationFailureNote, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
 import { EVIDENCE_KINDS, RECIPE_FILE } from '../core/domain/recipe.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
@@ -332,7 +332,12 @@ export class Stages {
       hookRows?.(t);
       // `park` parks the lap's non-blocking findings unless a spent budget or a blocked Implementer turned it into `stuck` (AD-3).
       if (parked && store.getTask(t.id)?.state === 'evidencing') {
-        const findings = lastLapOf(store.stagesOfTask(t.id), stage.id, store.stageEventsOfTask(t.id))?.nonblocking ?? [];
+        // `criterion_id` as `AC<n>` when it names a live criterion; a repeat of a parked finding is skipped by the store (spec 1-17).
+        const live = activeCriteria(store.criteriaOf(t.id)).map((criterion) => criterion.ac_no);
+        const findings = (lastLapOf(store.stagesOfTask(t.id), stage.id, store.stageEventsOfTask(t.id))?.nonblocking ?? []).map((finding) => ({
+          criterion_id: normalizeCriterionId(finding.criterion_id, live),
+          note: finding.note,
+        }));
         if (findings.length > 0) store.insertParkedFindings(t.id, stage.id, findings, (this.#options.clock ?? systemClock).now().toISOString());
       }
     });
@@ -463,6 +468,7 @@ export class Stages {
           }),
       ...(open.length === 0 ? {} : { openTasks: open.map((t) => ({ taskNo: t.task_no!, title: t.title ?? null, state: t.state })) }),
       ...(from.answer === undefined ? {} : { answer: from.answer }),
+      ...promotedOf(store, task),
       draftId: task.id,
       title: task.title ?? null,
       evidenceKinds,
@@ -604,6 +610,27 @@ export interface IntakeBrief {
   openTasks?: ReadonlyArray<{ taskNo: number; title: string | null; state: TaskState }>;
   /** On a rerun: the clarifying question Intake asked and the Owner's answer. */
   answer?: { question: string; answer: string };
+  /** A draft promoted from a Parking Lot finding (spec 1-17): its source Task, the criterion it names when live, its note. */
+  promoted?: { taskNo: number | null; title: string | null; pNo: number; criterion?: { acNo: number; text: string }; note: string };
+}
+
+/** The `promoted` part of an Intake brief, for a draft with `source_finding_id`; none otherwise. */
+function promotedOf(store: Pick<Store, 'parkedFinding' | 'getTask' | 'criteriaOf'>, task: Task): { promoted?: NonNullable<IntakeBrief['promoted']> } {
+  if (task.source_finding_id == null) return {};
+  const finding = store.parkedFinding(task.source_finding_id);
+  const source = finding === undefined ? undefined : store.getTask(finding.task_id);
+  if (finding === undefined || source === undefined) return {};
+  const match = /^AC(\d+)$/.exec(finding.criterion_id);
+  const criterion = match === null ? undefined : activeCriteria(store.criteriaOf(source.id)).find((row) => row.ac_no === Number(match[1]));
+  return {
+    promoted: {
+      taskNo: source.task_no,
+      title: source.title ?? null,
+      pNo: finding.p_no,
+      ...(criterion === undefined ? {} : { criterion: { acNo: criterion.ac_no, text: criterion.text } }),
+      note: finding.note,
+    },
+  };
 }
 
 /** How the brief says the target was chosen, by `TARGET_ORIGIN`. */
@@ -630,6 +657,14 @@ export function renderIntakeBrief(brief: IntakeBrief): string {
   ];
   if (brief.source !== undefined) {
     lines.push(`### Source (${SENDER_LABEL[brief.source.sender]})`, '', brief.source.text, '');
+  }
+  const promoted = brief.promoted;
+  if (promoted !== undefined) {
+    const source = `#${promoted.taskNo ?? '?'}${promoted.title === null ? '' : ` ${promoted.title}`}`;
+    lines.push('### Promoted finding', '', `The Owner promoted P${promoted.pNo} from the Parking Lot of ${source} to a Task of its own.`);
+    if (promoted.criterion !== undefined) lines.push(`It was found against #${promoted.taskNo ?? '?'}'s AC${promoted.criterion.acNo}: ${promoted.criterion.text}`);
+    lines.push(`Finding: ${promoted.note}`, '');
+    if (brief.contract === undefined) lines.push('Draft it as a new Task: return exactly one `new_draft` and nothing else. Any other output drops the draft.', '');
   }
   const target = brief.target;
   if (target !== undefined) {
@@ -930,6 +965,9 @@ export function renderLoopBrief(brief: LoopBrief): string {
         'nothing anyone has said about the work counts as a verdict.',
         '',
       );
+      if (brief.parked.length > 0) {
+        lines.push('### Already parked', '', 'These findings already wait in the Parking Lot for the Owner: do not report them again.', ...brief.parked.map((p) => `- P${p.p_no} ${p.criterion_id}: ${p.note}`), '');
+      }
       break;
     case 'evidence-producer':
       lines.push(
