@@ -163,7 +163,7 @@ Each card lists its blocks top to bottom. "Buttons" are inline-keyboard rows; on
 - **Correction prompt.** A single line `What should change on #${task-id}?`, sent as a force-reply. No buttons.
 - **Peek reply.** The latest visual, with the caption `{components.peek-reply.captionPattern}`. If there are no visuals yet, the same line is sent as text.
 - **Status list.** Blocks with bold headers: **Needs you**, **Running**, **Queued**, **Done** (last 5). One line per Task: `${glyph} #${id} ${title} · ${state}`, with `${state}` in EXPERIENCE.md → State words. Every line in Needs you is a message link to its card. The list ends with `Elsewhere: …`.
-- **Parked list.** One message per finding: `🅿️ P${n} ${finding} (from #${task-id})`, with buttons `→ Task` · `Dismiss`. After a tap the buttons give way to a state line: `→ Drafting`, then `→ Drafted #${id}` or `→ Not drafted`; or `Dismissed`. On the Review card the same suffix follows the finding's line.
+- **Parked list.** One message per finding: `🅿️ P${n} ${finding} (from #${task-id})`, with buttons `→ Task` · `Dismiss`. After a tap the buttons give way to a state line: `→ Drafting`, then `→ Drafted #${id}` or `→ Not drafted`; or `Dismissed`. With `→ Not drafted` the buttons return. On the Review card the same suffix follows the finding's line, except `→ Not drafted`: there the line goes plain and its button returns.
 - **Cost reply.** Three blocks: **This window** (`${share}% used · resets ~${time}`), **By Task** (top 5, each as a cost line), **This Project** (a total cost line). `[ASSUMPTION]`
 - **Inline buttons.** Primary actions are text-only and verb-first: `Accept`, `Request changes`, `Approve`, `Discard`, `Confirm`. Glyphs appear on buttons only for the Parking Lot (`🅿️ P1 → Task`).
 
