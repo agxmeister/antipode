@@ -91,7 +91,7 @@ export class Parked {
       const current = this.#store.getTask(task.id) ?? task;
       await this.#coordinator.refreshCard(current.id, REVIEW_CARD, 'in_review', { mode: 'parked', round: current.review_round });
     } else {
-      this.#reply(chatId, () => [findingStateEdit(finding, messageId, this.#store)]);
+      this.#reply(chatId, (env) => [findingStateEdit(finding, messageId, env)]);
     }
     return { toast: PARKED_COPY.stale(finding.p_no, finding.status) };
   }

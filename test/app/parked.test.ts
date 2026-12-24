@@ -169,7 +169,7 @@ describe('/parked (CAP-33, spec 1-17)', () => {
     expect(h.store.stageEventsOfTask(t12.id)).toEqual([]);
   });
 
-  it('not drafted: the draft retired by its own Intake reads → Not drafted, and the next /parked lists P1 again', async () => {
+  it('not drafted: the draft retired by its own Intake reads → Not drafted with → Task · Dismiss back, and the next /parked lists P1 again', async () => {
     const h = harness();
     const [p1] = h.park(h.task(12, 'released'), ['timer text overlaps']);
     await h.say('/parked');
@@ -180,9 +180,15 @@ describe('/parked (CAP-33, spec 1-17)', () => {
     await h.coordinator.applyEvent(draft.id, { type: 'cancel', stage_id: draft.current_stage_id! });
     await h.settle();
     expect(h.textOf(message)).toBe('🅿️ P1 timer text overlaps (from #12)\n\n→ Not drafted');
+    expect(h.buttonsOf(message).map((b) => b.text)).toEqual(['→ Task', 'Dismiss']);
     expect(h.store.parkedFinding(p1!.id)?.status).toBe('open');
     await h.say('/parked');
     expect(h.listed().slice(1).map((m) => m.text)).toEqual(['🅿️ P1 timer text overlaps (from #12)']);
+    await h.tap(message, '→ Task');
+    expect(h.textOf(message)).toBe('🅿️ P1 timer text overlaps (from #12)\n\n→ Drafting');
+    expect(h.buttonsOf(message)).toEqual([]);
+    expect(h.store.parkedFinding(p1!.id)?.status).toBe('promoted');
+    expect(h.store.draftOfFinding(p1!.id)?.id).not.toBe(draft.id);
   });
 
   it('Intake retries exhausted on a first run: → Not drafted, and no Intake failure reply of any kind', async () => {
@@ -198,6 +204,11 @@ describe('/parked (CAP-33, spec 1-17)', () => {
     expect(h.store.getTask(draft.id)?.state).toBe('cancelled');
     expect(h.store.effectsOfTask(draft.id).find((row) => (row.effect as { notice_kind?: string }).notice_kind === 'intake_failed')?.status).toBe('done');
     expect(h.textOf(message)).toBe('🅿️ P1 timer text overlaps (from #12)\n\n→ Not drafted');
+    expect(h.buttonsOf(message).map((b) => b.text)).toEqual(['→ Task', 'Dismiss']);
+    await h.tap(message, 'Dismiss');
+    expect(h.textOf(message)).toBe('🅿️ P1 timer text overlaps (from #12)\n\nDismissed');
+    expect(h.buttonsOf(message)).toEqual([]);
+    expect(h.store.parkedFinding(p1!.id)?.status).toBe('dismissed');
     expect(h.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'intake_failed' || row.kind === 'fail_ack')).toEqual([]);
     expect(h.tg.callsOf('setMessageReaction').filter((call) => JSON.stringify(call).includes('👎'))).toEqual([]);
   });

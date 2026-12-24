@@ -3,7 +3,7 @@ import { REVIEW_CARD } from '../../../core/coordinator/transitions.ts';
 import type { ParkedFinding } from '../../../core/domain/loop.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import type { Store } from '../../../core/ports/store.ts';
-import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv } from './card.ts';
+import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
 export { PARKED_FINDING };
@@ -66,23 +66,33 @@ export function parkedMessages(findings: readonly ParkedFinding[], replyTo: numb
     textMessage(PARKED_FINDING, findingText(finding, env.store), {
       task_id: finding.task_id,
       reply_to: replyTo,
-      reply_markup: keyboard(env, [
-        [
-          { text: PARKED_COPY.promote, command: PARKED_PROMOTE, task_id: finding.task_id, args: { finding_id: finding.id } },
-          { text: PARKED_COPY.dismiss, command: PARKED_DISMISS, task_id: finding.task_id, args: { finding_id: finding.id } },
-        ],
-      ]),
+      reply_markup: findingKeyboard(finding, env),
     }),
   );
 }
 
-/** The edit of a `/parked` message to the finding's state line, with no buttons. */
-export function findingStateEdit(finding: ParkedFinding, messageId: number, store: Pick<Store, 'getTask' | 'draftOfFinding'>): OutboxDraft {
+/** `→ Task` · `Dismiss` of a `/parked` message, bound to the finding. */
+function findingKeyboard(finding: ParkedFinding, env: CardEnv): InlineKeyboard {
+  return keyboard(env, [
+    [
+      { text: PARKED_COPY.promote, command: PARKED_PROMOTE, task_id: finding.task_id, args: { finding_id: finding.id } },
+      { text: PARKED_COPY.dismiss, command: PARKED_DISMISS, task_id: finding.task_id, args: { finding_id: finding.id } },
+    ],
+  ]);
+}
+
+/**
+ * The edit of a `/parked` message to the finding's state line. No buttons, except for a finding open again after
+ * its promotion made no draft: `→ Not drafted` keeps `→ Task` · `Dismiss` (Sprint Change Proposal 2026-12-24).
+ */
+export function findingStateEdit(finding: ParkedFinding, messageId: number, env: CardEnv): OutboxDraft {
+  const text = `${findingText(finding, env.store)}\n\n${escapeHtml(findingStateLine(finding, env.store))}`;
+  const reply_markup = finding.status === 'open' ? findingKeyboard(finding, env) : NO_KEYBOARD;
   return {
     kind: PARKED_FINDING,
     task_id: finding.task_id,
     target_message_id: messageId,
-    payload: { method: 'editMessageText', params: { text: `${findingText(finding, store)}\n\n${escapeHtml(findingStateLine(finding, store))}`, reply_markup: NO_KEYBOARD } },
+    payload: { method: 'editMessageText', params: { text, reply_markup } },
   };
 }
 
@@ -104,5 +114,5 @@ export function renderParkedFinding(input: NoticeInput, env: CardEnv): OutboxDra
   const project = input.task === undefined ? undefined : env.store.getProject(input.task.project_id);
   if (project?.telegram_chat_id !== chatId) return [];
   if (env.store.getTelegramMessage(chatId, messageId)?.kind === REVIEW_CARD) return [];
-  return [findingStateEdit(finding, messageId, env.store)];
+  return [findingStateEdit(finding, messageId, env)];
 }

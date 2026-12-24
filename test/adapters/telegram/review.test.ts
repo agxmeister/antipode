@@ -511,16 +511,22 @@ describe('the Parking Lot on the Review card and /parked messages (spec 1-17)', 
     expect(callbackOf(h, listMarkup, 0, 1)).toMatchObject({ command: 'parked_dismiss', task_id: h.task.id, round: null });
 
     const tapped = list[0]!.sent_message_id!;
-    const states: Array<[() => void, string]> = [
-      [() => promoteTo(h, p1!.id, null), '→ Drafting'],
-      [() => h.ts.db.prepare('UPDATE tasks SET task_no = 15 WHERE source_finding_id = ?').run(p1!.id), '→ Drafted #15'],
-      [() => h.ts.store.setParkedStatus(p1!.id, 'promoted', 'open'), '→ Not drafted'],
-      [() => h.ts.store.setParkedStatus(p1!.id, 'open', 'dismissed'), 'Dismissed'],
+    const states: Array<[() => void, string, string[][]]> = [
+      [() => promoteTo(h, p1!.id, null), '→ Drafting', []],
+      [() => h.ts.db.prepare('UPDATE tasks SET task_no = 15 WHERE source_finding_id = ?').run(p1!.id), '→ Drafted #15', []],
+      [() => h.ts.store.setParkedStatus(p1!.id, 'promoted', 'open'), '→ Not drafted', [['→ Task', 'Dismiss']]],
+      [() => h.ts.store.setParkedStatus(p1!.id, 'open', 'dismissed'), 'Dismissed', []],
     ];
-    for (const [change, line] of states) {
+    for (const [change, line, buttons] of states) {
       change();
       await h.notify('parked_finding', { finding_id: p1!.id, chat_id: CHAT_ID, message_id: tapped });
-      expect(h.tg.callsOf('editMessageText').at(-1)).toMatchObject({ message_id: tapped, text: `🅿️ P1 timer text overlaps (from #12)\n\n${line}`, reply_markup: { inline_keyboard: [] } });
+      const edit = h.tg.callsOf('editMessageText').at(-1) as { reply_markup: Markup };
+      expect(edit).toMatchObject({ message_id: tapped, text: `🅿️ P1 timer text overlaps (from #12)\n\n${line}` });
+      expect(rowsOf(edit.reply_markup)).toEqual(buttons);
+      if (buttons.length > 0) {
+        expect(callbackOf(h, edit.reply_markup, 0, 0)).toMatchObject({ command: 'parked_promote', task_id: h.task.id, round: null, args: { finding_id: p1!.id } });
+        expect(callbackOf(h, edit.reply_markup, 0, 1)).toMatchObject({ command: 'parked_dismiss', task_id: h.task.id, round: null, args: { finding_id: p1!.id } });
+      }
     }
     const edits = h.tg.callsOf('editMessageText').length;
     await h.notify('parked_finding', { finding_id: p2!.id, chat_id: CHAT_ID, message_id: sent.message });

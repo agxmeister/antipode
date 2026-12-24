@@ -197,3 +197,6 @@
 - source_spec: `docs/implementation-artifacts/spec-1-17-parking-lot-promotion.md`
   summary: Add a test for promotion when `origin/main` cannot be read (`Parked.#mainSha` logs `main_sha_unreadable` and drafts with `config_sha: null`).
   evidence: No test makes `repo.mainSha` throw for a promotion; removing the try/catch would fail no test.
+- source_spec: `docs/implementation-artifacts/spec-1-17-not-drafted-buttons.md`
+  summary: Find why `test/app/loop.test.ts` "round 2 prior: ANTIPOD_PRIOR holds the round-1 files and index …" failed once under the full `pnpm verify` run.
+  evidence: unverified, medium if true (a flaky test hides real failures). On 2026-12-24 it failed 2 of 3 `pnpm verify` runs (`readdirSync(prior)` empty, `loop.test.ts:570`) but 0 of 4 plain `pnpm test` runs and 0 of 4 runs of the file alone, with and without spec 1-17-not-drafted-buttons, which touches no Evidence code. Likely a race on the prior-files copy under load; settle by looping `pnpm verify`.

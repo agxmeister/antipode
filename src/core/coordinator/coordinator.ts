@@ -19,7 +19,8 @@ export const INTAKE_ROLE = 'intake';
 /**
  * A Parking Lot finding's message after a tap (CAP-33, spec 1-17), payload `{finding_id, chat_id, message_id}`: the
  * tapped message, edited to the finding's state read from the rows (`→ Drafting`, `→ Drafted #n`, `→ Not drafted`,
- * `Dismissed`). Its `task_id` is the finding's Task. A tap on a Review card is shown by the card's own redraw instead.
+ * `Dismissed`); with `→ Not drafted` the finding is open again and the message gets `→ Task` · `Dismiss` back. Its
+ * `task_id` is the finding's Task. A tap on a Review card is shown by the card's own redraw instead.
  */
 export const PARKED_FINDING = 'parked_finding';
 
@@ -561,7 +562,8 @@ export class Coordinator {
   /**
    * After an event applied to a promoted draft (CAP-33, AD-9), in its transaction: its first `task_no` shows
    * `→ Drafted #n` on the finding's messages; its retirement before any number (`cancelled`, `task_no` null)
-   * reopens the finding, `promoted → open`, and shows `→ Not drafted`. Returns the effects inserted.
+   * reopens the finding, `promoted → open`, and shows `→ Not drafted` with the `/parked` buttons back (on a Review
+   * card, the plain line and its button). Returns the effects inserted.
    */
   #promotionHooks(before: Task): number {
     if (before.source_finding_id == null || before.task_no !== null) return 0;
