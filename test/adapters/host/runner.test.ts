@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CAPABILITY_ENV, HostRunner, killLeased, killSteps, parseElapsed, PID_FILE, readProcessTable, stepGroupMismatch, writePidFile } from '../../../src/adapters/host/runner.ts';
+import { CAPABILITY_ENV, HostRunner, killLeased, killSteps, parseStarted, PID_FILE, readProcessTable, stepGroupMismatch, writePidFile } from '../../../src/adapters/host/runner.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
 import { taskSchema } from '../../../src/core/domain/task.ts';
 import type { StepSpec } from '../../../src/core/ports/step-runner.ts';
@@ -233,13 +233,58 @@ describe('HostRunner (AD-7, AD-19)', () => {
     expect(await running).toEqual({ outcome: 'exited', exit_code: 0 });
   });
 
-  it('parseElapsed reads every ps etime form', () => {
-    expect(parseElapsed('05')).toBeNaN();
-    expect(parseElapsed('00:07')).toBe(7);
-    expect(parseElapsed(' 12:34')).toBe(754);
-    expect(parseElapsed('01:00:00')).toBe(3600);
-    expect(parseElapsed('2-03:04:05')).toBe(2 * 86400 + 3 * 3600 + 4 * 60 + 5);
-    expect(parseElapsed('ELAPSED')).toBeNaN();
+  it('parseStarted reads ps lstart in UTC, space-padded day included', () => {
+    expect(parseStarted('Fri Dec 25 19:15:49 2026')).toBe(Date.UTC(2026, 11, 25, 19, 15, 49) / 1000);
+    expect(parseStarted(' Sat Dec  5 01:02:03 2026 ')).toBe(Date.UTC(2026, 11, 5, 1, 2, 3) / 1000);
+    expect(parseStarted('Fri Dec 25 19:15:49')).toBeNaN();
+    expect(parseStarted('STARTED')).toBeNaN();
+    expect(parseStarted('')).toBeNaN();
+  });
+
+  it('readProcessTable gives a process’s absolute start, however long after the spawn ps runs', async () => {
+    const before = Math.floor(Date.now() / 1000);
+    const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+    const after = Math.ceil(Date.now() / 1000);
+    try {
+      expect(child.pid).toBeDefined();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const entry = readProcessTable(child.pid).find((row) => row.pid === child.pid);
+      expect(entry).toBeDefined();
+      expect(entry!.start).toBeGreaterThanOrEqual(before - 1);
+      expect(entry!.start).toBeLessThanOrEqual(after);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it('a slow ps at spawn time does not make boot recovery spare the step (ps runs with TZ=UTC)', async () => {
+    const h = setup();
+    const s = h.spec('true');
+    const bin = mkdtempSync(join(tmpdir(), 'antipod-slow-ps-'));
+    const seen = join(bin, 'tz');
+    const real = ['/bin/ps', '/usr/bin/ps'].find((path) => existsSync(path))!;
+    writeFileSync(join(bin, 'ps'), `#!/bin/sh\nprintf '%s' "$TZ" > '${seen}'\ncase " $* " in *" -p "*) sleep 3;; esac\nexec ${real} "$@"\n`);
+    chmodSync(join(bin, 'ps'), 0o755);
+    const child = spawn('sh', ['-c', 'sleep 60 & wait'], { detached: true, stdio: 'ignore' });
+    child.unref();
+    const pid = child.pid!;
+    const path = process.env['PATH'];
+    try {
+      process.env['PATH'] = `${bin}:${path}`;
+      mkdirSync(join(h.stepsDir, s.stepRunId), { recursive: true });
+      writePidFile(join(h.stepsDir, s.stepRunId, PID_FILE), pid);
+      expect(readFileSync(seen, 'utf8')).toBe('UTC');
+      const { lines, log } = capture();
+      expect(killSteps([s.stepRunId], h.stepsDir, log), JSON.stringify(lines)).toBe(1);
+      await until(() => !alive(pid));
+    } finally {
+      process.env['PATH'] = path;
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
   });
 
   it('stepGroupMismatch: leader with the recorded start, or members only that started no earlier, never before boot', () => {

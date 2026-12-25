@@ -14,7 +14,10 @@ export const KILL_GRACE_MS = 10_000;
  * `<pid> <start>`, the leader's pid and its start time in epoch seconds, so a reused pid is never killed.
  */
 export const PID_FILE = 'pid';
-/** `ps -o etime` has one-second resolution; start times this close are the same process. */
+/**
+ * `ps -o lstart` has one-second resolution and the recorded and observed starts are each truncated;
+ * start times this close are the same process.
+ */
 const START_TOLERANCE_S = 2;
 /** The variable through which a host step reaches its capability command. */
 export const CAPABILITY_ENV = 'ANTIPOD_CAPABILITY';
@@ -216,25 +219,32 @@ export interface ProcessEntry {
 /** How long one `ps` call may take before it is killed. */
 const PS_TIMEOUT_MS = 10_000;
 
-/** `[[dd-]hh:]mm:ss` (`ps -o etime`) in seconds; NaN when malformed. */
-export function parseElapsed(text: string): number {
-  const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(text.trim());
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * `ps -o lstart` under `LC_ALL=C TZ=UTC` (`Fri Dec 25 19:15:49 2026`, the day maybe space-padded) in
+ * epoch seconds, parsed field by field (no engine date parsing); NaN when malformed.
+ */
+export function parseStarted(text: string): number {
+  const match = /^[A-Z][a-z]{2}\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})$/.exec(text.trim());
   if (match === null) return Number.NaN;
-  const [, days, hours, minutes, seconds] = match;
-  return ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds);
+  const [, month, day, hours, minutes, seconds, year] = match;
+  const monthIndex = MONTHS.indexOf(month!);
+  if (monthIndex < 0) return Number.NaN;
+  return Date.UTC(Number(year), monthIndex, Number(day), Number(hours), Number(minutes), Number(seconds)) / 1000;
 }
 
 /**
- * The host's processes (`ps -A`), or only `pid` when given, with start times derived from their
- * elapsed time. Pid 1 starts at boot, so its entry also dates the boot.
+ * The host's processes (`ps -A`), or only `pid` when given, with their absolute start times
+ * (`lstart`), so how long `ps` took never shifts them. Pid 1 starts at boot, so its entry also dates the boot.
  */
-export function readProcessTable(pid?: number, nowMs: number = Date.now()): ProcessEntry[] {
+export function readProcessTable(pid?: number): ProcessEntry[] {
   const select = pid === undefined ? ['-A'] : ['-p', String(pid)];
   let text: string;
   try {
-    text = execFileSync('ps', [...select, '-o', 'pid=,pgid=,etime='], {
+    text = execFileSync('ps', [...select, '-o', 'pid=,pgid=,lstart='], {
       encoding: 'utf8',
-      env: { PATH: process.env['PATH'] ?? '/bin:/usr/bin', LC_ALL: 'C' },
+      env: { PATH: process.env['PATH'] ?? '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' },
       timeout: PS_TIMEOUT_MS,
       killSignal: 'SIGKILL',
     });
@@ -243,14 +253,13 @@ export function readProcessTable(pid?: number, nowMs: number = Date.now()): Proc
     if (pid !== undefined && (error as { status?: number }).status === 1) return [];
     throw error;
   }
-  const now = Math.floor(nowMs / 1000);
   const entries: ProcessEntry[] = [];
   for (const line of text.split('\n')) {
-    const [pidText, pgidText, etime] = line.trim().split(/\s+/);
-    if (pidText === undefined || pgidText === undefined || etime === undefined) continue;
-    const elapsed = parseElapsed(etime);
-    if (Number.isNaN(elapsed)) continue;
-    entries.push({ pid: Number(pidText), pgid: Number(pgidText), start: now - elapsed });
+    const [pidText, pgidText, ...started] = line.trim().split(/\s+/);
+    if (pidText === undefined || pgidText === undefined) continue;
+    const start = parseStarted(started.join(' '));
+    if (Number.isNaN(start)) continue;
+    entries.push({ pid: Number(pidText), pgid: Number(pgidText), start });
   }
   return entries;
 }
