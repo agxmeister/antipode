@@ -567,6 +567,10 @@ describe('Evidence production, ingest and verification (CAP-21, CAP-22, CAP-23, 
     setFakeRuns(h.fake, [...round1Runs, done('changed the timer'), verdict('pass'), produce(artifacts().map((a) => (a['criterion_id'] === 'AC1' ? { ...a, before_of: before.id } : a))), HOLD]);
     await h.daemon.coordinator.applyEvent(h.task.id, { type: 'correction', note: 'change the timer' });
     await vi.waitFor(() => expect(h.stateOf()).toBe('verifying'), { timeout: 20_000 });
+    // The `verifying` Stage's launch rebuilds ANTIPOD_PRIOR (rm, an empty mkdir, the copies, then index.json), after
+    // the state change: read it once that Stage's claude run has started, i.e. after the rebuild.
+    const verifyingStage = h.daemon.store.getTask(h.task.id)!.current_stage_id;
+    await vi.waitFor(() => expect(fakeCalls(h.fake).at(-1)?.env['ANTIPOD_STAGE_ID']).toBe(verifyingStage), { timeout: 20_000 });
     expect(readdirSync(prior).sort()).toEqual([...round1.map((row) => `${row.id}.${row.kind === 'screencast' ? 'mp4' : 'png'}`), 'index.json'].sort());
     expect(JSON.parse(readFileSync(join(prior, 'index.json'), 'utf8'))).toEqual(round1.map((row) => ({ evidence_id: row.id, criterion_id: row.criterion_id, kind: row.kind })));
     expect(readFileSync(join(prior, `${before.id}.mp4`))).toEqual(AC1_VIDEO);
@@ -576,7 +580,7 @@ describe('Evidence production, ingest and verification (CAP-21, CAP-22, CAP-23, 
     const round2 = rows(h, 2);
     expect(round2).toHaveLength(2);
     expect(round2.find((row) => row.criterion_id === 'AC1')?.before_of).toBe(before.id);
-  });
+  }, 60_000);
 
   it('a listed name that is a symlink out of ANTIPOD_OUT is refused and nothing is copied', async () => {
     const outside = join(mkdtempSync(join(tmpdir(), 'antipod-outside-')), 'secret.png');
