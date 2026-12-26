@@ -29,13 +29,13 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-07-2026 18:46
-last_updated: 23-12-2026 23:24
+last_updated: 12-26-2026 12:36
 project: antipod
 project_key: NOKEY
 tracking_system: file-system
 story_location: docs/implementation-artifacts
 development_status:
-  epic-1: in-progress
+  epic-1: done
   1-1-scaffold-and-operations-envelope: done
   1-2-coordinator-core: done
   1-3-scheduler-gates: done
@@ -52,8 +52,8 @@ development_status:
   1-14-owner-messages-and-controls: done
   1-15-read-only-commands: done
   1-16-usage-window-and-cost: done
-  1-17-parking-lot-promotion: review
-  epic-1-retrospective: optional
+  1-17-parking-lot-promotion: done
+  epic-1-retrospective: done
 
   epic-2: backlog
   2-18-android-training-tracker-onboarding: backlog
@@ -67,3 +67,87 @@ development_status:
   4-20-openscad-project: backlog
   4-21-unity-project: backlog
   epic-4-retrospective: optional
+action_items:
+  - id: "epic-1-retro-item-1-a1-fix-the-boot-recovery-effect-stall-dr"
+    epic: 1
+    action: "A1: fix the boot-recovery effect stall (drain after recover or hook before
+      it, plus a periodic drain); daemon test for a failing relaunch during recovery"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-2-a2-integration-validator-hook-checks-its"
+    epic: 1
+    action: "A2: integration Validator hook checks its Stage is current and not aborted;
+      origin/main containing the Branch head counts as merged"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-3-a3-a-correction-sent-as-a-text-reply-str"
+    epic: 1
+    action: "A3: a Correction sent as a text reply strips the Review card buttons"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-4-a4-bmad-correct-course-on-unrecorded-div"
+    epic: 1
+    action: "A4: bmad-correct-course on unrecorded divergences D-A1..D-A7, CAP-22
+      before/after enforcement, SPEC.md lag on D-R1/D-R2"
+    owner: "Owner"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-5-a5-usage-window-bundle-r5-r6-r8-r13-r15"
+    epic: 1
+    action: "A5: usage-window bundle (R5, R6, R8, R13, R15)"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-6-a6-tap-race-and-worktree-overlap-bundle"
+    epic: 1
+    action: "A6: tap-race and worktree-overlap bundle (R7, R9, R10, R11, R12)"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-7-a7-silent-failure-audit-log-only-owner-v"
+    epic: 1
+    action: "A7: silent-failure audit: log-only Owner-visible failures become outbox
+      notices (effect_failed, inbox_import_failed, swallowed Recipe reads first)"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-8-a8-structural-pass-before-epic-2-shared"
+    epic: 1
+    action: "A8: structural pass before epic 2: shared Stage-lifecycle runner, readRecipeAt,
+      errorText, clip helper, split briefs from stages.ts, notice kinds to domain,
+      inbound Messenger port, depcruise no-circular and adapter-to-coordinator rules,
+      deny git rm/mv on .antipod"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-9-a9-decide-hard-coded-timeouts-config-or"
+    epic: 1
+    action: "A9: decide hard-coded timeouts (config or accepted constant) and the
+      unused intake.retries key"
+    owner: "Owner"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-10-a10-owner-run-real-instance-checks-stage"
+    epic: 1
+    action: "A10: Owner-run real-instance checks: Stage containment with real claude;
+      desktop alert from the launchd agent"
+    owner: "Owner"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-11-a11-mark-the-spec-1-9-re-parking-deferre"
+    epic: 1
+    action: "A11: mark the spec-1-9 re-parking deferred-work entry resolved (done
+      in 1-17)"
+    owner: "Dev"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-12-a12-state-x-event-table-in-every-spec-ad"
+    epic: 1
+    action: "A12: state x event table in every spec adding a Task event or card button;
+      story review reads neighbouring seams"
+    owner: "Owner"
+    status: open
+    ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
