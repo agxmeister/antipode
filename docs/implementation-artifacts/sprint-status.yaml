@@ -81,7 +81,8 @@ action_items:
     action: "A2: integration Validator hook checks its Stage is current and not aborted;
       origin/main containing the Branch head counts as merged"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a2-integration-merge-guard.md; a pause landing during the push itself is deferred (deferred-work.md)"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-3-a3-a-correction-sent-as-a-text-reply-str"
     epic: 1

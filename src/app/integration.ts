@@ -5,7 +5,7 @@ import { branchName, slugOf } from '../core/domain/contract.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import { RELEASE_LABEL_MAX, type Event } from '../core/domain/events.ts';
 import { RECIPE_FILE, RELEASE_STEP, type Recipe } from '../core/domain/recipe.ts';
-import { oneLineDetail } from '../core/domain/stage.ts';
+import { isLiveStage, oneLineDetail } from '../core/domain/stage.ts';
 import type { StepRun } from '../core/domain/step.ts';
 import type { Project, Task } from '../core/domain/task.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
@@ -139,9 +139,17 @@ export class Integration {
    * The Validator's `pass` or `nonblocking` verdict in `integrating` (AD-13): fast-forward `main` to the
    * Branch and push it, then `merged`; `stage_failed(main_moved)` when `main` moved since the rebase.
    */
-  readonly validatorHook: OutputHook = async ({ task, stage, usage }) => {
-    if (task.state !== 'integrating') return undefined;
-    const project = this.#options.store.getProject(task.project_id);
+  readonly validatorHook: OutputHook = async ({ task: seen, stage, usage }) => {
+    const { store } = this.#options;
+    // A Stage a pause or cancel already ended (its process is signalled only after that commit) never pushes `main` (retro A2).
+    // A pause that lands while the push is in flight is not closed here: the next `integrate` finds the Branch on `main`.
+    const task = store.getTask(seen.id);
+    const row = store.getStage(stage.id);
+    if (task?.state !== 'integrating' || task.current_stage_id !== stage.id || !isLiveStage(row)) {
+      this.#log.info({ event: 'integration_validator_stale', task_id: seen.id, stage_id: stage.id, state: task?.state ?? null, current_stage_id: task?.current_stage_id ?? null, stage_status: row?.status ?? null }, 'integration_validator_stale');
+      return undefined;
+    }
+    const project = store.getProject(task.project_id);
     if (project === undefined || task.task_no === null) return undefined;
     const fields = { task_id: task.id, stage_id: stage.id };
     try {
@@ -320,6 +328,12 @@ export class Integration {
       return failed(LAUNCH, `fetch: ${errorText(error)}`);
     }
     if (signal.aborted) return undefined;
+    // Every Branch carries its own contract commit, so a head already on `main` was merged: by a push a pause,
+    // a crash or a timeout left unanswered (retro A2). Nothing to rebase, test or validate.
+    if (await repo.isAncestor(project.name, `refs/heads/${branch}`, ORIGIN_MAIN)) {
+      this.#log.info({ event: 'integration_already_merged', ...fields }, 'integration_already_merged');
+      return { type: 'merged', stage_id: stageId };
+    }
     if (await repo.isAncestor(project.name, ORIGIN_MAIN, `refs/heads/${branch}`)) {
       this.#log.info({ event: 'integration_rebase_skipped', ...fields }, 'integration_rebase_skipped');
     } else {

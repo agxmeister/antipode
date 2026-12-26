@@ -1173,6 +1173,33 @@ describe('Integration and Release (CAP-29, CAP-30; AD-5, AD-13)', () => {
     expect(h.stateOf()).toBe('release_failed');
   });
 
+  it('a Branch already on main when the integration resumes is merged: no test, no Validator (retro A2)', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], {
+      recipe: RELEASE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      tests: [{ outcome: 'exited', exit_code: 0 }, { hang: true }],
+    });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.specs).toHaveLength(2), { timeout: 20_000 });
+    expect((await h.daemon.coordinator.applyEvent(h.task.id, { type: 'pause' })).applied).toBe(true);
+    await vi.waitFor(() => expect(h.daemon.store.stepRunsOfTask(h.task.id, 'test')[0]).toMatchObject({ status: 'failed', reason: 'aborted' }));
+    await h.daemon.coordinator.idle();
+    expect(h.stateOf()).toBe('paused');
+    // A push that raced the pause (or a timed-out one the remote took) put the rebased Branch on main.
+    const head = git(h.remote.dir, 'rev-parse', `refs/heads/${branchOf(h)}`);
+    git(h.remote.dir, 'update-ref', 'refs/heads/main', head);
+    const calls = fakeCalls(h.fake).length;
+
+    expect((await h.daemon.coordinator.applyEvent(h.task.id, { type: 'resume' })).applied).toBe(true);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    expect(appliedTypes(h)).toContain('merged');
+    expect(appliedTypes(h)).not.toContain('rebase_or_revalidation_failed');
+    expect(h.specs).toHaveLength(2);
+    expect(fakeCalls(h.fake)).toHaveLength(calls);
+    expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(head);
+  });
+
   it('pause while the post-rebase test runs aborts it: no rebase_or_revalidation_failed, no Validator; resume re-runs the integration', async () => {
     const h = await harness([...ROUND, REVALIDATE, HOLD], {
       recipe: RELEASE_RECIPE,

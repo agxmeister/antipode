@@ -415,6 +415,11 @@ export class GitRepo implements Repo {
       } catch {
         throw error;
       }
+      // The remote took the push though git reported a failure (a timeout, a lost answer): `main` holds the Branch.
+      if (await this.isAncestor(name, ref, MAIN_REF)) {
+        this.#log.warn({ event: 'push_failed_but_landed', branch, error: error instanceof Error ? error.message : String(error) }, 'push_failed_but_landed');
+        return 'ok';
+      }
       if (!(await this.isAncestor(name, MAIN_REF, ref))) return 'moved';
       // `refused` only when the remote said no; a timeout or a lost connection keeps `git push failed: …`.
       throw error instanceof GitError && !error.timedOut && remoteRefused(error.stderr) ? new Error(`push to main refused: ${error.reason}`, { cause: error }) : error;

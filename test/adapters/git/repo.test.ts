@@ -435,6 +435,16 @@ describe('GitRepo (temporary local remote, AD-24)', () => {
       expect(logged.map(([level, fields]) => [level, fields['event']])).toEqual([['debug', 'git_failed']]);
     });
 
+    it('a push git reports failed although the remote took it is ok: main holds the Branch (retro A2)', async () => {
+      const { remote, repo, worktree } = await branchOnMain();
+      const head = git(worktree, 'rev-parse', 'HEAD');
+      // The remote lands the Branch on main, then answers with a failure, as a timed-out or cut push can.
+      preReceive(remote, `env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main ${head}\nexit 1`);
+      expect(await repo.fastForwardMain('p', 'antipod/4-timer')).toBe('ok');
+      expect(git(remote.dir, 'rev-parse', 'main')).toBe(head);
+      expect(await repo.mainSha('p')).toBe(head);
+    });
+
     it('a push refused because main moved after the ancestor check is main_moved, not an error', async () => {
       const { remote, repo } = await branchOnMain();
       // Another merge lands between the ancestor check and the push: the hook moves main, then refuses.
