@@ -34,6 +34,9 @@ function isLaunch(effect: Effect): effect is EffectOf<'start_stage' | 'run_test_
  * Crash-only boot recovery (AD-18): every live Stage failed `restart` through the normal retry
  * policy, then every pending effect re-executed, except a Stage launch whose row is no longer
  * `starting`, which is marked `done` without launching.
+ *
+ * Runs before the caller attaches the commit hook, so an effect committed inside this drain (a
+ * relaunch that failed, a wait notice) stays `pending`: the caller attaches the hook, then drains again.
  */
 export async function recover(deps: RecoveryDeps): Promise<RecoveryReport> {
   const { store, coordinator, executor, clock } = deps;

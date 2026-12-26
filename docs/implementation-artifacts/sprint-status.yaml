@@ -73,7 +73,8 @@ action_items:
     action: "A1: fix the boot-recovery effect stall (drain after recover or hook before
       it, plus a periodic drain); daemon test for a failing relaunch during recovery"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a1-boot-recovery-drain.md; a second drain at boot after the hook attaches. No periodic drain: no path missed the hook other than recovery, and a 1 s drain would amplify R13 (see A5)"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-2-a2-integration-validator-hook-checks-its"
     epic: 1

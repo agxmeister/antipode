@@ -386,6 +386,8 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     const recovery = await recover({ store, coordinator, executor, clock, log: logger });
     // Attached after recovery so nothing drains until recovery has settled the orphaned launches.
     coordinator.onEffectsCommitted(() => executor.notify());
+    // Effects committed inside recovery's own drain (a relaunch that failed, a wait notice) had no hook to wake it: run them now.
+    await executor.drain();
     // A release whose effect already ran is never lost nor run twice: its step run decides (spec 1-12).
     const releasesResumed = await integration.resumeReleases();
     // After recovery: the replayed effects have queued their rows, and the sender resends every unsent one (AD-18).

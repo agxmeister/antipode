@@ -327,6 +327,35 @@ describe('daemon', () => {
     await restarted.stop('test');
   });
 
+  it('an effect committed while boot recovery drains still runs: a relaunch that fails during recovery is retried (retro A1)', async () => {
+    const home = createTempHome();
+    const resets_at = '2026-11-08T15:00:00.000Z';
+    let full = true;
+    const windowReader = { read: async () => ({ five_hour: { utilization: full ? 97 : 5, resets_at }, weekly: { utilization: 5, resets_at } }) };
+    const daemon = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader });
+    const project = await daemon.coordinator.createProject('p');
+    const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'bootstrap' });
+    await daemon.coordinator.applyEvent(task.id, { type: 'scheduler_start' });
+    await daemon.coordinator.idle();
+    await daemon.executor.drain();
+    expect(daemon.store.effectsOfTask(task.id).find((r) => r.kind === 'start_stage')?.status).toBe('pending');
+    await daemon.stop('test');
+
+    // The window is open now: recovery relaunches attempt 2, which fails (the Project has no main to branch from), and
+    // that failure commits attempt 3 inside recovery's own drain.
+    full = false;
+    const restarted = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader });
+    // Boot itself drains them: nothing waits for a later notify or tick.
+    expect(restarted.store.pendingEffects().filter((r) => r.task_id === task.id)).toEqual([]);
+    const launches = restarted.store.effectsOfTask(task.id).filter((r) => r.kind === 'start_stage');
+    expect(launches.map((r) => r.effect.kind === 'start_stage' ? r.effect.attempt : 0)).toEqual([1, 2, 3]);
+    expect(launches.every((r) => r.status === 'done')).toBe(true);
+    // The Task ends where the Owner sees it, not silently `implementing`.
+    expect(restarted.store.getTask(task.id)).toMatchObject({ state: 'cancelled', cancel_reason: 'onboarding_blocked' });
+    expect(restarted.store.effectsOfTask(task.id).find((r) => r.effect.kind === 'notify' && r.effect.notice_kind === 'onboarding_blocked')).toMatchObject({ status: 'done' });
+    await restarted.stop('test');
+  });
+
   it('stop() waits for a tick whose window read is in flight, and the tick finishes cleanly', async () => {
     const home = createTempHome();
     let answer!: (value: null) => void;
