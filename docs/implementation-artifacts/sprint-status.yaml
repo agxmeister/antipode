@@ -142,7 +142,7 @@ action_items:
     action: "A11: mark the spec-1-9 re-parking deferred-work entry resolved (done
       in 1-17)"
     owner: "Dev"
-    status: open
+    status: done
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-12-a12-state-x-event-table-in-every-spec-ad"
     epic: 1

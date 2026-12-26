@@ -83,6 +83,7 @@
 - source_spec: `docs/implementation-artifacts/spec-1-9-implement-validate-and-triage-loop.md`
   summary: Stop parking the same non-blocking finding again every lap, and tie `parking_lot.criterion_id` to a real criterion before promotion (1-17).
   evidence: `insertParkedFindings` does no dedupe, the Validator brief does not list open parked findings, and `criterion_id` is the Validator's free-text label (review pass 1, #13, #14).
+  resolved: story 1-17 (`docs/implementation-artifacts/spec-1-17-parking-lot-promotion.md`): `insertParkedFindings` skips a repeat of any parked row (`src/adapters/sqlite/store.ts:721-730`), the Validator brief lists open findings as already parked, and Triage parking normalizes `criterion_id` to a live `AC<n>` (`src/app/stages.ts:335-339`).
 - source_spec: `docs/implementation-artifacts/spec-1-9-stuck-by-cause.md`
   summary: Give refused or stale taps on the Stuck card their own toast instead of `STALE_TAP_TOAST` ("This Review was replaced by a newer one.").
   evidence: `src/app/stuck.ts` answers every non-applied Stuck card tap with the Review wording from `poller.ts:15`; EXPERIENCE.md has no Stuck card stale copy, so the text needs an Owner/UX decision.
