@@ -276,6 +276,7 @@ export class SqliteStore implements Store {
     latestReading: Statement;
     latestNotify: Statement;
     latestNotifyAnyKey: Statement;
+    latestProjectNotify: Statement;
     insertStage: Statement;
     getStage: Statement;
     stagesOfTask: Statement;
@@ -399,6 +400,11 @@ export class SqliteStore implements Store {
       ),
       latestNotifyAnyKey: db.prepare(
         `SELECT * FROM effects WHERE task_id = ? AND kind = 'notify' AND json_extract(payload, '$.notice_kind') = ?
+         ORDER BY effect_id DESC LIMIT 1`,
+      ),
+      latestProjectNotify: db.prepare(
+        `SELECT * FROM effects WHERE task_id IS NULL AND kind = 'notify' AND json_extract(payload, '$.project_id') = ?
+         AND json_extract(payload, '$.notice_kind') = ? AND json_extract(payload, '$.payload.key') = ?
          ORDER BY effect_id DESC LIMIT 1`,
       ),
       insertStage: db.prepare(insertSql('stages', STAGE_COLUMNS)),
@@ -806,6 +812,11 @@ export class SqliteStore implements Store {
     const row = (
       key === undefined ? this.#stmt.latestNotifyAnyKey.get(taskId, noticeKind) : this.#stmt.latestNotify.get(taskId, noticeKind, key)
     ) as EffectDbRow | undefined;
+    return row === undefined ? undefined : toEffectRow(row);
+  }
+
+  latestProjectNotify(projectId: string, noticeKind: string, key: string): EffectRow | undefined {
+    const row = this.#stmt.latestProjectNotify.get(projectId, noticeKind, key) as EffectDbRow | undefined;
     return row === undefined ? undefined : toEffectRow(row);
   }
 

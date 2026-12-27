@@ -115,7 +115,8 @@ action_items:
     action: "A7: silent-failure audit: log-only Owner-visible failures become outbox
       notices (effect_failed, inbox_import_failed, swallowed Recipe reads first)"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a7-silent-failures.md; fetch, main-sha and remaining core log-only failures are deferred (deferred-work.md); new copy goes to A4"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-8-a8-structural-pass-before-epic-2-shared"
     epic: 1

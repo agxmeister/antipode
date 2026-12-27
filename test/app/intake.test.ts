@@ -6,6 +6,7 @@ import { TOAST } from '../../src/app/intake.ts';
 import { stateToast } from '../../src/adapters/telegram/poller.ts';
 import { DISCARD_PENDING_LINE, DISCARD_REPLY } from '../../src/adapters/telegram/cards/draft-card.ts';
 import { INTAKE_FAILED_REPLY } from '../../src/adapters/telegram/messenger.ts';
+import { GitRepo } from '../../src/adapters/git/repo.ts';
 import { projectContract } from '../../src/core/domain/contract.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
 import type { Task } from '../../src/core/domain/task.ts';
@@ -590,6 +591,81 @@ describe('Intake drafts from the inbox (CAP-6, AD-5)', () => {
     expect(briefs.some((brief) => brief.includes('As a lifter I want a rest timer.'))).toBe(true);
     expect(briefs.some((brief) => brief.includes('goal: [unclosed'))).toBe(true);
     expect(h.tasks()).toHaveLength(2);
+  });
+
+  /** The texts of the failure notices sent, each checked to be silent (retro A7). */
+  function failures(h: Harness): unknown[] {
+    const sent = h.tg.callsOf('sendMessage').filter((call) => String(call['text']).startsWith('⚠️'));
+    for (const call of sent) expect(call['disable_notification']).toBe(true);
+    return sent.map((call) => call['text']);
+  }
+
+  /** `payload.key` of every failure notice queued, in any status. */
+  function failureKeys(h: Harness): unknown[] {
+    return h.daemon.db
+      .prepare("SELECT json_extract(payload, '$.payload.key') FROM effects WHERE kind = 'notify' AND json_extract(payload, '$.notice_kind') = 'failure'")
+      .pluck()
+      .all();
+  }
+
+  it('a file whose import throws sends one silent notice over two scans, and is imported once it can be (retro A7)', async () => {
+    const h = await harness([output(newDraft())], { '.antipod/inbox/a.yaml': COMPLETE_CONTRACT });
+    const insert = vi.spyOn(h.daemon.store, 'insertContractSource').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    await scanned(h);
+    h.clock.advance(60_000);
+    await scanned(h);
+    expect(insert).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(failures(h)).toEqual(["⚠️ couldn't import .antipod/inbox/a.yaml: disk full"]));
+    insert.mockRestore();
+    h.clock.advance(60_000);
+    await scanned(h);
+    await vi.waitFor(() => expect(h.cardSends()).toHaveLength(1));
+    expect(failures(h)).toHaveLength(1);
+  });
+
+  it('a Recipe on main that no longer validates sends one notice for its commit, shared by the scans and the Intake Stage (retro A7)', async () => {
+    const h = await harness([output(newDraft())]);
+    h.remote.commit({ 'antipod.yaml': 'name: [unclosed\n', '.antipod/inbox/b.md': '# Story: rest timer\n' });
+    const sha = git(h.remote.dir, 'rev-parse', 'main');
+    await scanned(h);
+    await vi.waitFor(() => expect(h.cardSends()).toHaveLength(1), { timeout: 10_000 });
+    expect(h.tasks()[0]?.config_sha).toBe(sha);
+    expect(fakeCalls(h.fake)).toHaveLength(1);
+    h.clock.advance(60_000);
+    await scanned(h);
+    // Counted in the store: a duplicate still on its way to the chat would be missed there.
+    expect(failureKeys(h)).toEqual([`recipe:${sha}`]);
+    await vi.waitFor(() =>
+      expect(failures(h)).toEqual([expect.stringMatching(new RegExp(`^⚠️ Recipe unreadable at ${sha.slice(0, 7)}, using defaults: Recipe is not valid YAML`))]),
+    );
+  });
+
+  it('a Recipe that cannot be read only once Intake has answered still sends its notice (retro A7)', async () => {
+    const h = await harness([output(newDraft())]);
+    await scanned(h);
+    const real = GitRepo.prototype.readFile;
+    // The scan and the brief read it; every read after the fake claude ran fails.
+    const read = vi.spyOn(GitRepo.prototype, 'readFile').mockImplementation(function (this: GitRepo, name, sha, path) {
+      if (path === 'antipod.yaml' && fakeCalls(h.fake).length > 0) return Promise.reject(new Error('bad object'));
+      return real.call(this, name, sha, path);
+    });
+    try {
+      const task = await textToDraftCard(h);
+      expect(failureKeys(h)).toEqual([`recipe:${task.config_sha}`]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('Approve with an unreadable Recipe on main is refused with a toast and leaves the draft waiting', async () => {
+    const h = await harness([output(newDraft())]);
+    const task = await textToDraftCard(h);
+    h.remote.commit({ 'antipod.yaml': 'name: [unclosed\n' });
+    h.tap('Approve');
+    await vi.waitFor(() => expect(toasts(h)).toEqual([TOAST.noRecipe]));
+    expect(h.daemon.store.getTask(task.id)?.state).toBe('awaiting_approval');
   });
 
   it('a changed blob at an imported path waits while its draft is open, and becomes a new draft once that Task is terminal', async () => {

@@ -5,7 +5,7 @@ import { INTAKE_ROLE, type Coordinator, type EventRows } from '../core/coordinat
 import { sortedCriteria } from '../core/coordinator/drafts.ts';
 import { activeCriteria, branchName, slugOf, type ContractRow, type CriterionRow, type DraftQuestionRow, type IntakeMessageRow } from '../core/domain/contract.ts';
 import { lapsOf, lastLapOf, normalizeCriterionId, triageCause, type IntegrationFailureNote, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
-import { EVIDENCE_KINDS, RECIPE_FILE } from '../core/domain/recipe.ts';
+import { EVIDENCE_KINDS, type Recipe } from '../core/domain/recipe.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import { roleLimits, type RoleLimits } from '../core/domain/role.ts';
@@ -24,7 +24,8 @@ import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evide
 import { messageSource } from './intake.ts';
 import { shownCandidates } from '../adapters/telegram/cards/controls.ts';
 import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
-import { validateRecipeText } from './recipe-file.ts';
+import { reportRecipe, reportStalled } from './failures.ts';
+import { readRecipe } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
 
 /** `stage_failed` reason of an attempt that could not be launched (AD-4; deferred 1-2 item). */
@@ -60,7 +61,7 @@ export type OutputHook = (input: StageOutputInput) => Event | HookResult | undef
 
 export interface StagesOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent' | 'setStageRetries'>;
+  coordinator: Pick<Coordinator, 'applyEvent' | 'setStageRetries' | 'notifyOnce' | 'notifyProjectOnce'>;
   runner: AgentRunner;
   resolver: Pick<RoleConfigResolver, 'resolve' | 'materialize'>;
   /** Reads the repo layer at `tasks.config_sha` from the bare clone (AD-22). */
@@ -270,8 +271,11 @@ export class Stages {
         },
         (error: unknown) => this.#fail(task.id, stage.id, LAUNCH, error),
       )
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         this.#log.error({ event: 'stage_result_failed', ...fields, error: errorText(error) }, 'stage_result_failed');
+        // A Stage the Coordinator ended meanwhile is not stalled.
+        if (controller.signal.aborted) return;
+        await reportStalled(this.#options.coordinator, this.#log, task.id, stage.id, error);
       })
       .finally(() => {
         this.#live.delete(stage.id);
@@ -418,12 +422,13 @@ export class Stages {
     };
   }
 
-  /** The Recipe at `config_sha` (AD-22), or undefined when it cannot be read or is invalid. */
-  async #recipe(project: Project, task: Task) {
+  /** The Recipe at `config_sha` (AD-22), or undefined, with one notice per commit, when it cannot be read or is invalid (retro A7). */
+  async #recipe(project: Project, task: Task): Promise<Recipe | undefined> {
     if (task.config_sha === null) return undefined;
-    const text = await this.#options.repo.readFile(project.name, task.config_sha, RECIPE_FILE).catch(() => undefined);
-    const recipe = text === undefined ? undefined : validateRecipeText(text);
-    return recipe?.ok === true ? recipe.recipe : undefined;
+    const recipe = await readRecipe(this.#options.repo, project.name, task.config_sha);
+    if (recipe.ok) return recipe.recipe;
+    await reportRecipe(this.#options.coordinator, this.#log, project.id, task.config_sha, recipe.reason);
+    return undefined;
   }
 
   /** For the Evidence Producer, the step of the Recipe's `demo`, or null when it declares none (Owner decision 2026-11-30). */

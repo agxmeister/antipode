@@ -209,3 +209,18 @@
 - source_spec: `docs/implementation-artifacts/spec-retro-a2-integration-merge-guard.md`
   summary: A pause that lands while the integration Validator's `main` push is in flight leaves the Task `paused` with its code on `main`. `/resume` then merges it, but a `/cancel` of the paused Task is accepted, which AD-3 forbids.
   evidence: the `validatorHook` stale check runs before the push, and the `merged` it returns is ignored as stale after the pause commits. Only the next `integrate` sees the Branch on `origin/main`. The Coordinator can't consult git (AD-1), so a fix needs either a refusal of `pause` while a merge push runs, or a cancel path that asks the Repo first. Narrow window (the push's duration).
+- source_spec: `docs/implementation-artifacts/spec-retro-a7-silent-failures.md`
+  summary: Tell the Owner when a Project's fetch (or its `_main` sync) keeps failing, after a new config key such as `git.fetch_down_after_ms`; route the key and the copy through `bmad-correct-course`.
+  evidence: medium. `Intake.scanInbox` logs `inbox_fetch_failed` and `main_sync_failed` and retries every `git.fetch_interval_ms`, so a revoked deploy key or a moved remote stops inbox detection with nothing in the chat. One failed fetch is normal (offline, asleep), so the notice needs a threshold, which belongs in `config-defaults.md` (Owner decision 2026-12-27).
+- source_spec: `docs/implementation-artifacts/spec-retro-a7-silent-failures.md`
+  summary: Tell the Owner when a Project's `origin/main` can't be read during an inbox scan (`main_sha_unreadable`, or no log at all when the ref is missing).
+  evidence: medium. `Intake.scanInbox` returns when `#mainSha` is null, so inbox detection stops with nothing in the chat. Handle it with the fetch-failure notice above; it needs the same threshold.
+- source_spec: `docs/implementation-artifacts/spec-retro-a7-silent-failures.md`
+  summary: Give the remaining log-only core failures a verdict: `effects_drain_failed`, `effect_guard_failed`, `deadline_callback_failed`, `inbox_scan_request_failed`, `stage_output_hook_failed`.
+  evidence: medium. None is in the A7 Site Verdicts. `effects_drain_failed` matters most: if `markEffect(..., 'failed')` throws in `EffectExecutor.#runOne`, the drain aborts and `onFailed` never runs.
+- source_spec: `docs/implementation-artifacts/spec-retro-a7-silent-failures.md`
+  summary: Raise a desktop alert when a failure notice itself can't be queued (`failure_notice_failed`).
+  evidence: medium. The database fault that blocks a Stage's result write can also block `notifyOnce`, and the Task then stalls until a restart with only log lines. `Alerter` needs no database; its title and body need an Owner decision.
+- source_spec: `docs/implementation-artifacts/spec-retro-a7-silent-failures.md`
+  summary: Test that a Stage stopped while its result write fails queues no stalled notice.
+  evidence: low. Removing the `controller.signal.aborted` check before `reportStalled` in `src/app/stages.ts` fails no test (shown by mutation on 2026-12-27).

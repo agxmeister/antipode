@@ -11,6 +11,7 @@ import type { Project, Task } from '../core/domain/task.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { ORIGIN_MAIN, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
+import { reportStalled } from './failures.ts';
 import { validateRecipeText } from './recipe-file.ts';
 import { LAUNCH, type OutputHook, type Stages } from './stages.ts';
 import { ABORTED, RESTART, type StepRequest, type StepRunResult } from './steps.ts';
@@ -29,7 +30,7 @@ export const VALIDATOR_ROLE = 'validator';
 
 export interface IntegrationOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent'>;
+  coordinator: Pick<Coordinator, 'applyEvent' | 'notifyOnce' | 'notifyProjectOnce'>;
   repo: Pick<Repo, 'fetch' | 'readFile' | 'isAncestor' | 'rebaseWorktree' | 'pushBranch' | 'fastForwardMain' | 'removeTaskWorktree' | 'deleteTaskBranch'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
   stages: Pick<Stages, 'startStage'>;
@@ -114,8 +115,9 @@ export class Integration {
       .catch(async (error: unknown) => {
         this.#log.error({ event: 'integration_failed', ...fields, error: errorText(error) }, 'integration_failed');
         if (controller.signal.aborted) return;
-        await this.#options.coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch((inner: unknown) => {
+        await this.#options.coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch(async (inner: unknown) => {
           this.#log.error({ event: 'integration_fail_failed', ...fields, error: errorText(inner) }, 'integration_fail_failed');
+          await reportStalled(this.#options.coordinator, this.#log, effect.task_id, effect.stage_id, inner);
         });
       })
       .finally(() => this.#live.delete(effect.stage_id));
@@ -215,6 +217,8 @@ export class Integration {
     }
     const controller = new AbortController();
     const fields = { task_id: task.id };
+    // `merged` has no current Stage: the event that brought the Task here keys a stalled release, so one after `Retry release` is told again.
+    const stallId = store.stageEventsOfTask(task.id).at(-1)?.id ?? task.id;
     const done = this.#runRelease(task, controller.signal)
       .then(async (event) => {
         if (controller.signal.aborted) {
@@ -228,8 +232,9 @@ export class Integration {
         this.#log.error({ event: 'release_result_failed', ...fields, error: errorText(error) }, 'release_result_failed');
         if (controller.signal.aborted) return;
         // The Owner must see it (AGENTS.md): the Task never rests in `merged` without an outcome.
-        await this.#options.coordinator.applyEvent(task.id, { type: 'release_failed', reason: oneLineDetail(errorText(error)) ?? 'failed' }).catch((inner: unknown) => {
+        await this.#options.coordinator.applyEvent(task.id, { type: 'release_failed', reason: oneLineDetail(errorText(error)) ?? 'failed' }).catch(async (inner: unknown) => {
           this.#log.error({ event: 'release_fail_failed', ...fields, error: errorText(inner) }, 'release_fail_failed');
+          await reportStalled(this.#options.coordinator, this.#log, task.id, stallId, inner);
         });
       })
       .finally(() => this.#releases.delete(task.id));

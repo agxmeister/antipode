@@ -128,6 +128,8 @@ export interface Store {
    * equals `key` (any key when omitted). Backs once-only notices.
    */
   latestNotify(taskId: string, noticeKind: string, key?: string): EffectRow | undefined;
+  /** `latestNotify` for the Project's own notices: `notify` effects with `project_id` and no Task. */
+  latestProjectNotify(projectId: string, noticeKind: string, key: string): EffectRow | undefined;
   markEffect(effectId: string, status: EffectStatus, finishedAt: string, error?: string): void;
 
   /** `settings` (AD-2): instance-wide values such as `telegram.last_update_id`. */

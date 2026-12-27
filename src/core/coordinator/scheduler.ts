@@ -1,6 +1,7 @@
 import type { Task, TaskState, WaitingReason } from '../domain/task.ts';
 import { ACTIVE_STATES } from '../domain/task.ts';
 import { resumedIndividuallySince } from '../domain/loop.ts';
+import type { Alerter } from '../ports/alerter.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
@@ -21,6 +22,8 @@ export interface SchedulerOptions {
   windowReader: WindowReader;
   clock: Clock;
   policy: () => SchedulerPolicy;
+  /** Raises a desktop alert when a step fails (retro A7); without it the failure is only logged. */
+  alerter?: Alerter;
   log?: Log;
 }
 
@@ -42,6 +45,9 @@ const UNDO_STATES: readonly TaskState[] = ['accept_pending', 'discard_pending'];
 /** Owner notices this module queues; templates arrive with the Telegram stories. */
 export const USAGE_WINDOW_WAIT = 'usage_window_wait';
 export const USAGE_WINDOW_RESUMED = 'usage_window_resumed';
+
+/** Title of the desktop alert for a failing scheduler step (Owner decision 2026-12-27). */
+export const SCHEDULER_ALERT = 'Antipode scheduler failing';
 
 /** A failing AD-11 gate: a `waiting_reason`, or `dependencies`, which moves the Task to `waiting_on_dependencies`. */
 export type Gate = WaitingReason | 'dependencies';
@@ -122,6 +128,9 @@ export class Scheduler {
   readonly #clock: Clock;
   readonly #policy: () => SchedulerPolicy;
   readonly #log: Log;
+  readonly #alerter: Alerter | undefined;
+  /** Errors already alerted for each step since it last succeeded; in memory, so a restart may alert again. */
+  readonly #alerted = new Map<string, Set<string>>();
   #reading: UsageReading | null = null;
   #lastPollMono: number | undefined;
   #polling: Promise<void> | undefined;
@@ -135,6 +144,7 @@ export class Scheduler {
     this.#clock = options.clock;
     this.#policy = options.policy;
     this.#log = options.log ?? silentLog;
+    this.#alerter = options.alerter;
   }
 
   /** The last usage reading, or null when there is none or it was unreadable. */
@@ -197,13 +207,27 @@ export class Scheduler {
       for (const [step, run] of steps) {
         try {
           await run();
+          this.#alerted.delete(step);
         } catch (error) {
           this.#log.error({ event: 'scheduler_step_failed', step, error: message(error) }, 'scheduler_step_failed');
+          this.#alert(step, message(error));
         }
       }
+      this.#alerted.delete('tick');
     } catch (error) {
       this.#log.error({ event: 'scheduler_tick_failed', error: message(error) }, 'scheduler_tick_failed');
+      this.#alert('tick', message(error));
     }
+  }
+
+  /** One desktop alert per step and error until the step succeeds again; never awaited, so a slow alert holds no tick. */
+  #alert(step: string, error: string): void {
+    const seen = this.#alerted.get(step) ?? new Set<string>();
+    if (seen.has(error)) return;
+    this.#alerted.set(step, seen.add(error));
+    void this.#alerter?.alert(SCHEDULER_ALERT, `${step} failed: ${error}. antipod.log has details.`).catch((alertError: unknown) => {
+      this.#log.error({ event: 'desktop_alert_failed', error: message(alertError) }, 'desktop_alert_failed');
+    });
   }
 
   #hold(): { resets_at: string } | null {

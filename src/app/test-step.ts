@@ -9,6 +9,7 @@ import { oneLineDetail } from '../core/domain/stage.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
+import { reportStalled } from './failures.ts';
 import { validateRecipeText } from './recipe-file.ts';
 import { LAUNCH } from './stages.ts';
 import type { StepRequest, StepRunResult } from './steps.ts';
@@ -22,7 +23,7 @@ const LOG_TAIL_BYTES = 16 * 1024;
 
 export interface TestStepOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent'>;
+  coordinator: Pick<Coordinator, 'applyEvent' | 'notifyOnce' | 'notifyProjectOnce'>;
   repo: Pick<Repo, 'pushBranch' | 'readFile'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
   log?: Log;
@@ -108,8 +109,9 @@ export class TestStep {
         this.#log.error({ event: 'test_step_result_failed', ...fields, error: errorText(error) }, 'test_step_result_failed');
         if (controller.signal.aborted) return;
         // Never leave the Stage running: the failure is retried, then ends at the Stuck card (AD-4).
-        await coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch((inner: unknown) => {
+        await coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch(async (inner: unknown) => {
           this.#log.error({ event: 'test_step_fail_failed', ...fields, error: errorText(inner) }, 'test_step_fail_failed');
+          await reportStalled(coordinator, this.#log, effect.task_id, effect.stage_id, inner);
         });
       })
       .finally(() => this.#live.delete(effect.stage_id));

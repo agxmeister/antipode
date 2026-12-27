@@ -193,6 +193,28 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     expect(failed.map((event) => event.payload['detail'])).toEqual(['exit 1: boom', 'exit 1: boom', 'exit 1: boom']);
   });
 
+  it('a stage_failed that cannot be written leaves the Stage running and queues one stalled notice (retro A7)', async () => {
+    const { daemon, queuedTask } = await harness([{ result: false, exit: 1 }]);
+    const task = await queuedTask();
+    const apply = daemon.coordinator.applyEvent.bind(daemon.coordinator);
+    vi.spyOn(daemon.coordinator, 'applyEvent').mockImplementation((id, event, rows) =>
+      event.type === 'stage_failed' ? Promise.reject(new Error('database is locked')) : apply(id, event, rows),
+    );
+    await daemon.tick();
+    await vi.waitFor(() => expect(daemon.store.latestNotify(task.id, 'failure')).toBeDefined());
+    const [stage] = implementerStages(daemon, task);
+    expect(stage?.status).toBe('running');
+    const notices = daemon.store.effectsOfTask(task.id).filter((row) => row.effect.kind === 'notify');
+    expect(notices.map((row) => row.effect)).toEqual([
+      {
+        kind: 'notify',
+        notice_kind: 'failure',
+        task_id: task.id,
+        payload: { what: 'Stage result not recorded · restart Antipode to recover', reason: 'database is locked', key: `stalled:${stage!.id}` },
+      },
+    ]);
+  });
+
   it('crash with a long stderr line: the stored detail and the Stuck reason are clipped to 200 characters (AD-4)', async () => {
     const { daemon, queuedTask } = await harness([{ result: false, exit: 1, stderr: `first\n${'e'.repeat(500)}\n` }]);
     const task = await queuedTask();
@@ -435,6 +457,24 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     expect(fakeCalls(fake)).toHaveLength(1);
     expect(fakeCalls(fake)[0]?.argv).toEqual(expect.arrayContaining(['--max-turns', '7']));
     expect(daemon.store.stagesOfTask(task.id)[0]?.retries).toBe(0);
+  });
+
+  it('an Intake Stage whose config_sha holds an invalid Recipe queues the Recipe notice itself, with no inbox scan (retro A7)', async () => {
+    const { daemon, home } = await harness([{ structured_output: { instructions: [{ kind: 'not_actionable', reason: 'chat' }] } }]);
+    const remote = createTempRemote();
+    const sha = remote.commit({ 'antipod.yaml': 'name: [unclosed\n' });
+    await new GitRepo({ dataDir: join(home.root, 'data'), secretsDir: join(home.root, 'secrets') }).ensureClone(remote.dir, 'training');
+    // No repo_url, so the Project is never scanned.
+    const project = await daemon.coordinator.createProject('training');
+    const task = await daemon.coordinator.createTask({ project_id: project.id, kind: 'feature', config_sha: sha });
+    mkdirSync(join(home.root, 'data', 'worktrees', 'training', '_main'), { recursive: true });
+    const stageId = ulid();
+    const now = new Date().toISOString();
+    daemon.store.insertStage({ id: stageId, task_id: task.id, role: 'intake', attempt: 1, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    daemon.store.updateTask(task.id, { current_stage_id: stageId, updated_at: now });
+    await daemon.stages.startStage({ kind: 'start_stage', stage_id: stageId, task_id: task.id, role: 'intake', attempt: 1 });
+    await vi.waitFor(() => expect(daemon.stages.running()).toEqual([]));
+    expect(daemon.store.latestProjectNotify(project.id, 'failure', `recipe:${sha}`)).toBeDefined();
   });
 
   it('an intake Stage on a draft Task runs in _main, and its env has no ANTIPOD_TASK or ANTIPOD_PRIOR', async () => {

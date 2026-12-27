@@ -2,7 +2,8 @@
 title: 'Retro A7: failures the Owner must see stop being log-only'
 type: 'bugfix'
 created: '2026-12-27'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'd8404cc1805d70ed6de8cebb0eef931408320019'
 route: 'dispatch'
 review_loop_iteration: 0
 context:
@@ -66,15 +67,15 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/adapters/sqlite/store.ts`, `src/core/coordinator/coordinator.ts` -- `notifyProjectOnce(projectId, kind, key, payload)` with the same dedup as `notifyOnce` -- Project-level notices have no Task
-- [ ] `src/core/coordinator/effects.ts`, `src/app/daemon.ts` -- an `onFailed(row, error)` option, called on both `effect_failed` branches; the daemon queues `failure` (key `effect:<effect_id>`, Task or Project), skipping a failed `failure` notify -- failed effects are terminal
-- [ ] `src/adapters/telegram/cards/failure.ts`, `messenger.ts` -- render and register `failure`, silent -- the copy above
-- [ ] `src/app/intake.ts` -- `inbox_import_failed` queues `failure` (key `inbox:<path>:<blob_sha>`); `#evidenceKinds` returns its reason and the scan queues the Recipe notice (key `recipe:<sha>`) -- silent retries and defaults
-- [ ] `src/app/stages.ts` -- `#recipe` failure queues the same `recipe:<sha>` notice; `stage_result_failed` queues the stalled notice (key `stalled:<stage_id>`)
-- [ ] `src/app/integration.ts`, `src/app/test-step.ts` -- the `*_fail_failed` and `test_step_*_failed` catches queue the stalled notice
-- [ ] `src/core/coordinator/scheduler.ts` -- optional `Alerter`; alert once per step and error, cleared when the step succeeds -- no chat in scope
-- [ ] `docs/implementation-artifacts/deferred-work.md` -- the fetch-failure notice and its config key
-- [ ] Tests -- one per row of the matrix below
+- [x] `src/adapters/sqlite/store.ts`, `src/core/coordinator/coordinator.ts` -- `notifyProjectOnce(projectId, kind, key, payload)` with the same dedup as `notifyOnce` -- Project-level notices have no Task
+- [x] `src/core/coordinator/effects.ts`, `src/app/daemon.ts` -- an `onFailed(row, error)` option, called on both `effect_failed` branches; the daemon queues `failure` (key `effect:<effect_id>`, Task or Project), skipping a failed `failure` notify -- failed effects are terminal
+- [x] `src/adapters/telegram/cards/failure.ts`, `messenger.ts` -- render and register `failure`, silent -- the copy above
+- [x] `src/app/intake.ts` -- `inbox_import_failed` queues `failure` (key `inbox:<path>:<blob_sha>`); `#evidenceKinds` returns its reason and the scan queues the Recipe notice (key `recipe:<sha>`) -- silent retries and defaults
+- [x] `src/app/stages.ts` -- `#recipe` failure queues the same `recipe:<sha>` notice; `stage_result_failed` queues the stalled notice (key `stalled:<stage_id>`)
+- [x] `src/app/integration.ts`, `src/app/test-step.ts` -- the `*_fail_failed` and `test_step_*_failed` catches queue the stalled notice
+- [x] `src/core/coordinator/scheduler.ts` -- optional `Alerter`; alert once per step and error, cleared when the step succeeds -- no chat in scope
+- [x] `docs/implementation-artifacts/deferred-work.md` -- the fetch-failure notice and its config key
+- [x] Tests -- one per row of the matrix below
 
 **Acceptance Criteria:**
 - Given an effect handler that throws, when the executor runs it, then the row is `failed` and one silent `failure` notice names the action and the error; running another failed effect of the same Task queues its own.
@@ -85,6 +86,17 @@ context:
 - Given a scheduler step that throws on three ticks, then one desktop alert is raised; after a passing tick and a new throw, a second one.
 
 ## Implementation Notes
+
+- `src/app/failures.ts` (new) is the one path from `src/app/` to a failure notice: it queues through `notifyOnce` or `notifyProjectOnce`, never rejects, and logs `failure_notice_failed` when the notice itself cannot be written.
+- The reason is cut to one line of at most 200 characters (`oneLineDetail`, as for a Stage detail). `antipod.log` keeps the full error.
+- The Recipe notice is always Project-level, also from a Stage. A Task-bound one would not share `recipe:<sha>` with the scan's, and the acceptance criterion asks for one notice per sha.
+- `#evidenceKindsOr` queues the Recipe notice for the scan and for the two Intake output paths that fall back to every kind. Approve queues none: its toast already says the Recipe cannot be read.
+- `test_step_result_failed` queues nothing by itself, unlike its row in Site Verdicts. The handler then applies `stage_failed`. When that applies, the Stage is retried, and "restart Antipode to recover" would be false. When it throws, `test_step_fail_failed` queues the stalled notice. So the notice goes out exactly when the Stage stays `running`.
+- A stalled release has no current Stage. Its key uses the Task's newest `stage_events` row, so a second stall after `Retry release` queues its own notice.
+- A Task with no number yet (a scratch draft) gets the Project form of the copy, since `#${id}` has nothing to show.
+- `scheduler_tick_failed` alerts with step `tick`.
+- Copy deviation for A4's `bmad-correct-course`: the `failure` lines and the `Antipode scheduler failing` alert are in neither EXPERIENCE.md nor DESIGN.md, and AD-10 names `Alerter` only for the Telegram channel.
+- `scan_inbox` runs as a new effect at every scan, so a failed one is keyed `effect:scan_inbox:<one-line error>` instead of by effect id: one notice per Project and error.
 
 ## Spec Change Log
 
@@ -100,3 +112,34 @@ context:
 - `pnpm verify` -- expected: exit 0
 
 ## Review Triage Log
+
+| Layer | Finding | Verdict | Route | Evidence |
+|---|---|---|---|---|
+| blind | Repeated `scan_inbox` failure notifies every scan | medium | patch | each scan is a new effect, so `effect:<effect_id>` never dedups; the frozen Approach says once per cause. Keyed by error instead |
+| blind | `main_sha_unreadable` stops inbox detection silently | medium | defer | `scanInbox` returns on a null sha; pre-existing, same family as the deferred fetch failure |
+| blind | `effects_drain_failed`, `effect_guard_failed`, `deadline_callback_failed`, `inbox_scan_request_failed`, `stage_output_hook_failed` have no verdict | medium | defer | all are log-only today and were before this change |
+| blind | A handled effect whose `done` write throws is reported as failed | low | reject | real (same `try`), but needs one failed SQLite write followed by a good one; the row was already marked `failed` before this change |
+| blind | A failed launch effect's notice has no restart hint | low | reject | the Owner is told the launch failed; the copy is frozen |
+| blind | `using defaults` is inexact for a scan, which falls back to no kinds | low | reject | true of the wording; the copy is a frozen Owner decision, raise it in A4 |
+| blind | A transient git error uses up the notice for that sha | low | reject | needs a local `ls-tree` of a present commit to fail once, then an invalid Recipe at the same sha; the Owner was already told about that sha |
+| blind | Second release stall after `Retry release` is silent | low | patch | the last Stage id is unchanged by a retry, so `notifyOnce` dedups; a one-line change of key source fixes it |
+| blind | Stalled copy names a Stage for a release | low | reject | frozen copy; restart does resume a `merged` Task (`resumeReleases`) |
+| blind | Notices of a Project with no chat are lost | false | reject | `registration.ts:153-154` binds the chat right after creating the Project, and scans need its `repo_url` |
+| blind | `latestProjectNotify` slows as `effects` grows | low | reject | runs only while a fault lasts and uses `effects_task`; the fix is a migration |
+| blind | Scheduler dedup relies on raw error text | low | reject | no step error with a per-tick variable part was found |
+| blind | Abort during the fallback write can queue a false stalled notice | low | reject | needs a stop and a failing write in the same await; one silent notice |
+| blind | Untested branches; intake test asserts too early | medium | patch | confirmed by the verification-gap mutations |
+| edge | Repeated `scan_inbox` notice | medium | patch | same root cause as the first row |
+| edge | `done` write failure reported as failed | low | reject | as above |
+| edge | Second release stall deduplicated | low | patch | as above |
+| edge | A database fault that blocks the result also blocks the notice | medium | defer | Design Notes accept it as logged; an `Alerter` fallback needs new Owner copy |
+| edge | Transient read shares the `recipe:<sha>` key | low | reject | as above |
+| edge | A step alternating pass and fail alerts repeatedly | low | reject | the frozen decision asks for a new alert after each success |
+| edge | Variable error text defeats the scheduler dedup | low | reject | as above |
+| gap | Stage Recipe notice unverified | medium | patch | pre-verified by mutation |
+| gap | Intake output Recipe notice unverified | medium | patch | pre-verified by mutation |
+| gap | `readRecipe` never rejecting unverified | medium | patch | pre-verified by mutation |
+| gap | Approve refusal unverified | medium | patch | pre-verified by mutation |
+| gap | `tick` alert unverified | medium | patch | pre-verified by mutation |
+| gap | Stopped-Stage guard unverified | low | defer | as filed: needs a stop and a failing write to coincide |
+| gap | Repeated `scan_inbox` notice (other findings) | medium | patch | same root cause as the first row |

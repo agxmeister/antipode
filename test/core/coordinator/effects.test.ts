@@ -23,12 +23,12 @@ function recordingLog() {
   return { log, lines };
 }
 
-function setup() {
+function setup(options: ConstructorParameters<typeof EffectExecutor>[3] = {}) {
   const ts = openTestStore();
   open.push(ts);
   const clock = fakeClock();
   const { log, lines } = recordingLog();
-  const executor = new EffectExecutor(ts.store, clock, log);
+  const executor = new EffectExecutor(ts.store, clock, log, options);
   const insert = (effect: Effect): EffectRow => {
     const row: EffectRow = { effect_id: ulid(), task_id: null, kind: effect.kind, effect, status: 'pending', error: null, created_at: clock.now().toISOString(), finished_at: null };
     ts.store.insertEffect(row);
@@ -76,6 +76,33 @@ describe('EffectExecutor (AD-3)', () => {
     await e.executor.drain();
     expect(e.store.getEffect(row.effect_id)).toMatchObject({ status: 'failed', error: NO_HANDLER });
     expect(e.lines).toMatchObject([{ level: 'error', fields: { event: 'effect_failed', kind: 'remove_worktree', error: NO_HANDLER } }]);
+  });
+
+  it('onFailed gets each failed row after it was marked, with the stored error, for a throw and for a missing handler', async () => {
+    const failed: Array<[string, string, string | undefined]> = [];
+    const e: ReturnType<typeof setup> = setup({ onFailed: (row, error) => void failed.push([row.effect_id, error, e.store.getEffect(row.effect_id)?.status]) });
+    e.executor.register('back_online', (effect) => {
+      if (effect.project_id === 'boom') throw new Error('handler exploded');
+    });
+    const [bad, , unhandled] = [e.insert(online('boom')), e.insert(online('fine')), e.insert({ kind: 'remove_worktree', task_id: 'task' })];
+    await e.executor.drain();
+    expect(failed).toEqual([
+      [bad.effect_id, 'handler exploded', 'failed'],
+      [unhandled.effect_id, NO_HANDLER, 'failed'],
+    ]);
+  });
+
+  it('a throwing onFailed is logged and the next effect still runs', async () => {
+    const e = setup({ onFailed: async () => Promise.reject(new Error('hook broke')) });
+    e.executor.register('back_online', () => {});
+    e.insert({ kind: 'remove_worktree', task_id: 'task' });
+    const good = e.insert(online('fine'));
+    await e.executor.drain();
+    expect(e.store.getEffect(good.effect_id)).toMatchObject({ status: 'done' });
+    expect(e.lines.filter((l) => l.level === 'error').map((l) => [l.fields['event'], l.fields['error']])).toEqual([
+      ['effect_failed', NO_HANDLER],
+      ['effect_failed_hook_failed', 'hook broke'],
+    ]);
   });
 
   it('skips rows that were settled since the pending list was read (idempotent by effect_id)', async () => {

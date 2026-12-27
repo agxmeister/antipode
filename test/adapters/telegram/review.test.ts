@@ -344,7 +344,7 @@ describe('notice templates', () => {
 
   it('every notice kind the Coordinator emits has a template', async () => {
     const h = harness();
-    for (const kind of ['draft_card', 'stuck_card', 'review', 'review_card', 'intake_reply', 'usage_window_wait', 'usage_window_resumed', 'released', 'release_failed']) {
+    for (const kind of ['draft_card', 'stuck_card', 'review', 'review_card', 'intake_reply', 'usage_window_wait', 'usage_window_resumed', 'released', 'release_failed', 'failure']) {
       expect(h.messenger.hasNotice(kind), kind).toBe(true);
     }
   });

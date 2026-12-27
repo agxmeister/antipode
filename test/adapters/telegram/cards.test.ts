@@ -14,6 +14,7 @@ import {
 } from '../../../src/adapters/telegram/cards/card.ts';
 import { candidatesMessage, PICK_CANCEL } from '../../../src/adapters/telegram/cards/controls.ts';
 import { deliveryFailedCard } from '../../../src/adapters/telegram/cards/delivery-failed.ts';
+import { effectFailed, FAILURE, importFailed, recipeUnreadable, renderFailure } from '../../../src/adapters/telegram/cards/failure.ts';
 import { formatMinutes, formatShare, formatTokens, projectCostText, taskCostText } from '../../../src/adapters/telegram/cards/cost.ts';
 import { reviewCardText } from '../../../src/adapters/telegram/cards/review.ts';
 import type { CostSample, UsageSample } from '../../../src/core/domain/usage.ts';
@@ -392,5 +393,32 @@ describe('the cost line and the Cost reply (spec 1-16, DESIGN cost-line)', () =>
     expect(visibleLength(taskCostText(task, many))).toBeLessThanOrEqual(TEXT_LIMIT);
     expect(taskCostText(task, many).endsWith('…')).toBe(true);
     expect(taskCostText(task, [])).toBe('No usage recorded yet.');
+  });
+});
+
+describe('failure (Owner decision 2026-12-27)', () => {
+  const render = (task: Task | undefined, payload?: Record<string, unknown>) =>
+    renderFailure({ effect: { kind: 'notify', notice_kind: FAILURE, ...(payload === undefined ? {} : { payload }) }, task, replyTo: undefined });
+
+  it('names the Task when it has a number, and only the failure for a Project or an unnumbered draft', () => {
+    const e = env();
+    const project = insertProject(e.ts.store, 1);
+    const numbered = insertTask(e.ts.store, project.id, { task_no: 12 });
+    const payload = { what: "couldn't send review card", reason: 'a < b' };
+    expect(text(render(numbered, payload))).toBe("⚠️ #12 couldn't send review card: a &lt; b");
+    expect(render(numbered, payload)[0]).toMatchObject({ kind: FAILURE, task_id: numbered.id });
+    expect(text(render({ ...numbered, task_no: null }, payload))).toBe("⚠️ couldn't send review card: a &lt; b");
+    expect(text(render(undefined, { what: importFailed('.antipod/inbox/a&b.yaml'), reason: 'x' }))).toBe("⚠️ couldn't import .antipod/inbox/a&amp;b.yaml: x");
+    expect(text(render(undefined, { what: recipeUnreadable('c0ffee0123456789'), reason: 'x' }))).toBe('⚠️ Recipe unreadable at c0ffee0, using defaults: x');
+  });
+
+  it('names a failed effect by what it was to do', () => {
+    expect(effectFailed({ kind: 'notify', notice_kind: 'review_card' })).toBe("couldn't send review card");
+    expect(effectFailed({ kind: 'start_stage', stage_id: 's', task_id: 't', role: 'evidence-producer', attempt: 1 })).toBe("couldn't start the evidence-producer Stage");
+    expect(effectFailed({ kind: 'commit_contract', task_id: 't' })).toBe("couldn't commit contract");
+  });
+
+  it('throws without what and reason', () => {
+    expect(() => render(undefined)).toThrow('needs payload.what');
   });
 });

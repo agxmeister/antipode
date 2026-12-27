@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { parseRecipeDocument, validateRecipeText } from '../../src/app/recipe-file.ts';
+import { parseRecipeDocument, readRecipe, validateRecipeText } from '../../src/app/recipe-file.ts';
 import { validRecipe } from '../helpers/git.ts';
+
+describe('readRecipe', () => {
+  const read = (readFile: () => Promise<string | undefined>) => readRecipe({ readFile }, 'training', 'c0ffee');
+
+  it('gives the Recipe, or why there is none: a read that rejects, a missing file', async () => {
+    expect(await read(async () => validRecipe())).toMatchObject({ ok: true, recipe: { name: 'training' } });
+    expect(await read(async () => Promise.reject(new Error('bad object c0ffee')))).toEqual({ ok: false, reason: 'bad object c0ffee' });
+    expect(await read(async () => undefined)).toEqual({ ok: false, reason: 'antipod.yaml is missing' });
+  });
+});
 
 describe('validateRecipeText', () => {
   it('accepts a valid Recipe', () => {

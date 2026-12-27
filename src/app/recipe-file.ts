@@ -1,5 +1,6 @@
 import { isMap, isPair, isScalar, isSeq, LineCounter, parseDocument, type Document } from 'yaml';
-import { findProdMisuse, findSecretValue, firstRecipeIssue, recipeSchema, type Recipe, type RecipePath } from '../core/domain/recipe.ts';
+import { findProdMisuse, findSecretValue, firstRecipeIssue, RECIPE_FILE, recipeSchema, type Recipe, type RecipePath } from '../core/domain/recipe.ts';
+import type { Repo } from '../core/ports/repo.ts';
 
 export type RecipeValidation = { ok: true; recipe: Recipe } | { ok: false; reason: string };
 
@@ -74,4 +75,14 @@ export function validateRecipeText(text: string): RecipeValidation {
     return { ok: false, reason: `${prod.name} is only allowed in the release step (line ${lineOf(prod.path)})` };
   }
   return { ok: true, recipe: parsed.data };
+}
+
+/** The Project's Recipe at commit `sha` (AD-22), or why it cannot be read or is invalid. Never rejects. */
+export async function readRecipe(repo: Pick<Repo, 'readFile'>, projectName: string, sha: string): Promise<RecipeValidation> {
+  try {
+    const text = await repo.readFile(projectName, sha, RECIPE_FILE);
+    return text === undefined ? { ok: false, reason: `${RECIPE_FILE} is missing` } : validateRecipeText(text);
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
 }

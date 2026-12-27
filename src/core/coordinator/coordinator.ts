@@ -716,6 +716,23 @@ export class Coordinator {
     });
   }
 
+  /**
+   * `notifyOnce` for a notice about a Project and no Task: one `notify` effect of `noticeKind` with
+   * `project_id`, unless the Project already has one with the same `key` in any status. Resolves whether it inserted.
+   */
+  notifyProjectOnce(projectId: string, noticeKind: string, key: string, payload: Record<string, unknown> = {}): Promise<boolean> {
+    return this.#enqueue(() => {
+      const inserted = this.#store.transaction(() => {
+        if (this.#store.getProject(projectId) === undefined) throw new ProjectNotFoundError(projectId);
+        if (this.#store.latestProjectNotify(projectId, noticeKind, key) !== undefined) return false;
+        this.#insertEffect(null, { kind: 'notify', notice_kind: noticeKind, project_id: projectId, payload: { ...payload, key } });
+        return true;
+      });
+      if (inserted) this.#onEffectsCommitted();
+      return inserted;
+    });
+  }
+
   /** One `back_online` effect per Project with an ACTIVE Task (AD-18). */
   backOnline(gapMs: number): Promise<number> {
     return this.#enqueue(() => {

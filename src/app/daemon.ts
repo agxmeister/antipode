@@ -34,6 +34,7 @@ import { Registration, REGISTER_USAGE } from './registration.ts';
 import { readInstanceSecrets } from './secrets.ts';
 import { SOCKET_FILE, startStepSocket, type StepSocket } from './step-socket.ts';
 import { Evidence, EVIDENCE_PRODUCER_ROLE } from './evidence.ts';
+import { reportFailedEffect } from './failures.ts';
 import { Intake } from './intake.ts';
 import { Interpretations } from './interpretation.ts';
 import { INTAKE_ROLE, Stages } from './stages.ts';
@@ -107,7 +108,7 @@ export interface BootOptions {
   telegramApi?: Api;
   /** IANA zone for times in messages; the host's local zone by default. */
   timeZone?: string;
-  /** The desktop alert of a down Telegram channel; the host adapter's notification by default. Tests pass a fake. */
+  /** The desktop alert of a down Telegram channel or a failing scheduler step; the host adapter's notification by default. Tests pass a fake. */
   alerter?: Alerter;
   /** The podman binary for container steps; `podman` on PATH by default. */
   podman?: string;
@@ -178,7 +179,10 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       log: logger,
       policy: () => ({ limits: config.limits, roles: config.roles }),
     });
-    executor = new EffectExecutor(store, clock, logger);
+    // A failed effect is terminal (AD-3): the Owner is told what never happened.
+    const notifier = coordinator;
+    executor = new EffectExecutor(store, clock, logger, { onFailed: (row, error) => reportFailedEffect(notifier, logger, row, error) });
+    const alerter = options.alerter ?? new DesktopAlerter({ log: logger });
     const gitRepo = new GitRepo({ dataDir: paths.data, secretsDir: paths.secrets, log: logger });
     intake = new Intake({ store, coordinator, repo: gitRepo, clock, config: () => config, log: logger });
     const draftIntake = intake;
@@ -229,7 +233,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
           outboxRetries: config.outbox.retries,
           conflictDownAfterMs: config.telegram.conflict_down_after_ms,
         }),
-        alerter: options.alerter ?? new DesktopAlerter({ log: logger }),
+        alerter,
         ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
         evidence: evidenceStore,
         dataDir: paths.data,
@@ -312,6 +316,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       executor,
       windowReader: meter,
       clock,
+      alerter,
       log: logger,
       policy: () => ({ limits: config.limits, usage: config.usage }),
     });

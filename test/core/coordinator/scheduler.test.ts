@@ -4,6 +4,7 @@ import { EffectExecutor } from '../../../src/core/coordinator/effects.ts';
 import {
   evaluateGates,
   Scheduler,
+  SCHEDULER_ALERT,
   usageHold,
   USAGE_WINDOW_RESUMED,
   USAGE_WINDOW_WAIT,
@@ -67,7 +68,9 @@ function setup(limits: Partial<SchedulerPolicy['limits']> = {}, usage: Partial<S
     limits: { concurrency: 2, open_reviews: 3, ...limits },
     usage: { pause_at_percent: 85, poll_interval_ms: POLL_MS, ...usage },
   };
-  const scheduler = new Scheduler({ store: ts.store, coordinator, executor, windowReader, clock, policy: () => policy, log });
+  const alerts: Array<[string, string]> = [];
+  const alerter = { alert: async (title: string, body: string) => void alerts.push([title, body]) };
+  const scheduler = new Scheduler({ store: ts.store, coordinator, executor, windowReader, clock, policy: () => policy, alerter, log });
   executor.setGuard(['start_stage', 'integrate'], scheduler.launchGuard);
 
   /** One scheduler tick, then everything it caused has committed and drained. */
@@ -122,7 +125,7 @@ function setup(limits: Partial<SchedulerPolicy['limits']> = {}, usage: Partial<S
   const notifyRows = (taskId: string, kind: string) =>
     ts.store.effectsOfTask(taskId).filter((r) => r.effect.kind === 'notify' && r.effect.notice_kind === kind);
 
-  return { ...ts, clock, coordinator, executor, scheduler, window, warnings, launched, notices, tick, project, task, bootstrapped, bootstrapOf, get, notifyRows };
+  return { ...ts, alerts, clock, coordinator, executor, scheduler, window, warnings, launched, notices, tick, project, task, bootstrapped, bootstrapOf, get, notifyRows };
 }
 
 describe('evaluateGates (AD-11)', () => {
@@ -191,6 +194,58 @@ describe('evaluateGates (AD-11)', () => {
 });
 
 describe('Scheduler (AD-11)', () => {
+  it('a failing step raises one desktop alert per error, and again only after it has succeeded (retro A7)', async () => {
+    const s = setup();
+    const queued = vi.spyOn(s.store, 'queuedTasks');
+    const broken = (text: string) => () => {
+      throw new Error(text);
+    };
+    const locked: [string, string] = [SCHEDULER_ALERT, 'queued failed: database is locked. antipod.log has details.'];
+    queued.mockImplementation(broken('database is locked'));
+    for (let i = 0; i < 3; i++) await s.tick();
+    expect(s.alerts).toEqual([locked]);
+
+    // Another error of the same step is news; the first one coming back is not.
+    queued.mockImplementation(broken('disk full'));
+    await s.tick();
+    queued.mockImplementation(broken('database is locked'));
+    await s.tick();
+    expect(s.alerts).toEqual([locked, [SCHEDULER_ALERT, 'queued failed: disk full. antipod.log has details.']]);
+
+    queued.mockRestore();
+    await s.tick();
+    vi.spyOn(s.store, 'queuedTasks').mockImplementation(broken('database is locked'));
+    await s.tick();
+    expect(s.alerts).toHaveLength(3);
+    expect(s.alerts[2]).toEqual(locked);
+  });
+
+  it('a tick that fails outside its steps alerts as `tick`, and again only after a tick has passed (retro A7)', async () => {
+    const s = setup();
+    const alerts: string[] = [];
+    let broken = true;
+    const scheduler = new Scheduler({
+      store: s.store,
+      coordinator: s.coordinator,
+      executor: s.executor,
+      windowReader: { read: async () => null },
+      clock: s.clock,
+      policy: () => {
+        if (broken) throw new Error('no config');
+        return { limits: { concurrency: 2, open_reviews: 3 }, usage: { pause_at_percent: 85, poll_interval_ms: POLL_MS } };
+      },
+      alerter: { alert: async (_title, body) => void alerts.push(body) },
+    });
+    const alert = 'tick failed: no config. antipod.log has details.';
+    for (let i = 0; i < 3; i++) await scheduler.tick();
+    expect(alerts).toEqual([alert]);
+    broken = false;
+    await scheduler.tick();
+    broken = true;
+    await scheduler.tick();
+    expect(alerts).toEqual([alert, alert]);
+  });
+
   it('Start: a queued feature Task with its bootstrap released starts', async () => {
     const s = setup();
     const p = s.bootstrapped('alpha');

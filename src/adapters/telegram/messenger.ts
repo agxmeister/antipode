@@ -13,6 +13,7 @@ import type { Store } from '../../core/ports/store.ts';
 import { backOnlineCard } from './cards/back-online.ts';
 import { escapeHtml, NO_KEYBOARD, textMessage, type CardEnv } from './cards/card.ts';
 import { defaultNotices, type NoticeRenderer } from './cards/index.ts';
+import { FAILURE, renderFailure } from './cards/failure.ts';
 import { registrationFailedCard, registrationReplyCard } from './cards/registration.ts';
 import { INTAKE_REPLY, renderIntakeReply } from './cards/intake-reply.ts';
 import { INTAKE_QUESTION, INTERPRETATION_CARD, renderIntakeQuestion, renderInterpretationCard } from './cards/interpretation-card.ts';
@@ -171,6 +172,7 @@ export class TelegramMessenger implements Messenger {
     this.registerNotice(RELEASED, renderReleased);
     this.registerNotice(RELEASE_FAILED, renderReleaseFailed);
     this.registerNotice(ONBOARDING_BLOCKED, renderOnboardingBlocked);
+    this.registerNotice(FAILURE, renderFailure);
   }
 
   /** The env templates render with: callbacks rows, clock and time zone. */

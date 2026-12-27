@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RESULT_NOT_RECORDED } from '../../src/adapters/telegram/cards/failure.ts';
 import { logTail, TestStep, LOG_TAIL_LINES } from '../../src/app/test-step.ts';
 import type { StepRequest, StepRunResult } from '../../src/app/steps.ts';
 import type { EventRows } from '../../src/core/coordinator/coordinator.ts';
@@ -26,10 +27,11 @@ interface Harness extends TestStore {
   applied: Array<{ event: Event; rows?: EventRows }>;
   pushes: Array<[string, string]>;
   requests: StepRequest[];
+  notices: Array<unknown[]>;
   testStep: TestStep;
 }
 
-function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (request: StepRequest) => Promise<StepRunResult>; onStarted?: () => void } = {}): Harness {
+function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (request: StepRequest) => Promise<StepRunResult>; onStarted?: () => void; apply?: (event: Event) => void } = {}): Harness {
   const ts = openTestStore();
   open.push(ts);
   ts.store.insertProject({ id: 'p1', name: 'training', paused_at: null, telegram_chat_id: null, repo_url: null, exclusive_capabilities: [], created_at: NOW });
@@ -42,10 +44,12 @@ function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (
   const applied: Harness['applied'] = [];
   const pushes: Harness['pushes'] = [];
   const requests: StepRequest[] = [];
+  const notices: Harness['notices'] = [];
   const testStep = new TestStep({
     store: ts.store,
     coordinator: {
       applyEvent: async (_taskId, event, rows) => {
+        options.apply?.(event);
         applied.push({ event, ...(rows === undefined ? {} : { rows }) });
         if (event.type === 'stage_started') {
           ts.store.updateStage('s1', { status: 'running' });
@@ -53,6 +57,8 @@ function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (
         }
         return { applied: true, state: 'testing', effects: 0 };
       },
+      notifyOnce: async (...args) => notices.push(args) > 0,
+      notifyProjectOnce: async (...args) => notices.push(args) > 0,
     },
     repo: {
       pushBranch: async (name, branch) => {
@@ -68,7 +74,7 @@ function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (
       },
     },
   });
-  return { ...ts, task, stageId: 's1', applied, pushes, requests, testStep };
+  return { ...ts, task, stageId: 's1', applied, pushes, requests, notices, testStep };
 }
 
 async function result(h: Harness): Promise<{ event: Event; rows?: EventRows }> {
@@ -131,6 +137,26 @@ describe('the testing Stage (AD-5, AD-13)', () => {
   it('a step that throws fails the Stage launch, with the error as its detail, instead of leaving it running', async () => {
     const h = harness({ run: async () => Promise.reject(new Error('EACCES: mkdir data/steps')) });
     expect((await result(h)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'launch', detail: 'EACCES: mkdir data/steps' });
+  });
+
+  it('a result that cannot be written: silent for the Owner when stage_failed then applies, one stalled notice when it cannot either (retro A7)', async () => {
+    const retried = harness({
+      apply: (event) => {
+        if (event.type === 'test_passed') throw new Error('database is locked');
+      },
+    });
+    expect((await result(retried)).event).toMatchObject({ type: 'stage_failed', detail: 'database is locked' });
+    await vi.waitFor(() => expect(retried.testStep.running()).toEqual([]));
+    expect(retried.notices).toEqual([]);
+
+    const stalled = harness({
+      apply: (event) => {
+        if (event.type !== 'stage_started') throw new Error('database is locked');
+      },
+    });
+    await stalled.testStep.run({ kind: 'run_test_step', stage_id: 's1', task_id: 't1', attempt: 1 });
+    await vi.waitFor(() => expect(stalled.testStep.running()).toEqual([]));
+    expect(stalled.notices).toEqual([['t1', 'failure', 'stalled:s1', { what: RESULT_NOT_RECORDED, reason: 'database is locked' }]]);
   });
 
   it('a stop while stage_started is applied pushes and runs nothing', async () => {

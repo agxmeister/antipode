@@ -25,7 +25,7 @@ import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import { ulid } from '../core/domain/ids.ts';
 import { stuckCause } from '../core/domain/loop.ts';
-import { EVIDENCE_KINDS, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
+import { EVIDENCE_KINDS, type EvidenceKind } from '../core/domain/recipe.ts';
 import { ownerInstructionSchema, type DraftQuestion, type Instruction } from '../core/domain/stage-output/index.ts';
 import type { Stage, StageUsage } from '../core/domain/stage.ts';
 import { TERMINAL_STATES, type Project, type Task, type TaskState } from '../core/domain/task.ts';
@@ -34,7 +34,9 @@ import type { Clock } from '../core/ports/clock.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
-import { validateRecipeText } from './recipe-file.ts';
+import { importFailed } from '../adapters/telegram/cards/failure.ts';
+import { reportFailure, reportRecipe } from './failures.ts';
+import { readRecipe } from './recipe-file.ts';
 import type { HookResult, OutputHook } from './stages.ts';
 
 /** Toasts of the Draft card buttons (EXPERIENCE: every tap is acknowledged; `Queued.` per Flow 1). */
@@ -62,6 +64,7 @@ export interface IntakeOptions {
     | 'refreshCard'
     | 'correct'
     | 'notifyOnce'
+    | 'notifyProjectOnce'
     | 'recordInterpretation'
   >;
   repo: Pick<Repo, 'fetch' | 'mainSha' | 'syncMain' | 'readFile' | 'listTree' | 'addTaskWorktree' | 'commitInWorktree'>;
@@ -209,12 +212,19 @@ export class Intake {
     }
   }
 
-  /** The Evidence kinds of the Recipe at `sha` (AD-22), or undefined when it cannot be read or is invalid. */
-  async #evidenceKinds(project: Project, sha: string | null): Promise<EvidenceKind[] | undefined> {
-    if (sha === null) return undefined;
-    const text = await this.#repo.readFile(project.name, sha, RECIPE_FILE).catch(() => undefined);
-    const recipe = text === undefined ? undefined : validateRecipeText(text);
-    return recipe?.ok === true ? recipe.recipe.evidence_kinds : undefined;
+  /** The Evidence kinds of the Recipe at `sha` (AD-22), or the reason it cannot be read or is invalid. */
+  async #evidenceKinds(project: Project, sha: string): Promise<{ kinds: EvidenceKind[] } | { reason: string }> {
+    const recipe = await readRecipe(this.#repo, project.name, sha);
+    return recipe.ok ? { kinds: recipe.recipe.evidence_kinds } : { reason: recipe.reason };
+  }
+
+  /** `#evidenceKinds`, or `fallback` with one notice per commit when the Recipe gives none (retro A7). */
+  async #evidenceKindsOr(project: Project, sha: string | null, fallback: readonly EvidenceKind[]): Promise<EvidenceKind[]> {
+    if (sha === null) return [...fallback];
+    const result = await this.#evidenceKinds(project, sha);
+    if ('kinds' in result) return result.kinds;
+    await reportRecipe(this.#coordinator, this.#log, project.id, sha, result.reason);
+    return [...fallback];
   }
 
   #message(taskId: string, sender: IntakeMessageRow['sender'], text: string, messageId: number | null = null): IntakeMessageRow {
@@ -326,7 +336,7 @@ export class Intake {
     if (newDraft === undefined && !hasContract) return undefined;
     const project = this.#store.getProject(task.project_id);
     if (project === undefined) return undefined;
-    const evidenceKinds = (await this.#evidenceKinds(project, task.config_sha)) ?? [...EVIDENCE_KINDS];
+    const evidenceKinds = await this.#evidenceKindsOr(project, task.config_sha, EVIDENCE_KINDS);
     let draft: DraftInput | undefined;
     if (newDraft !== undefined) {
       const questions = newDraft.questions.map(question);
@@ -427,7 +437,7 @@ export class Intake {
     const project = this.#store.getProject(task.project_id);
     const target = this.#store.taskByNo(task.project_id, named);
     if (project === undefined || target === undefined || target.task_no === null) return undefined;
-    const evidenceKinds = (await this.#evidenceKinds(project, task.config_sha)) ?? [...EVIDENCE_KINDS];
+    const evidenceKinds = await this.#evidenceKindsOr(project, task.config_sha, EVIDENCE_KINDS);
     if (amendment?.criteria.some((c) => c.infeasible !== undefined || !evidenceKinds.includes(c.required_evidence)) === true) return undefined;
     // A draft being revised or already discarded is never named by `cancel` (as `/cancel`, controls `NOT_CANCELLABLE`).
     const refused =
@@ -504,7 +514,7 @@ export class Intake {
       this.#log.warn({ event: 'main_sync_failed', ...fields, error: errorText(error) }, 'main_sync_failed');
     });
     const entries = await this.#repo.listTree(project.name, sha, INBOX_DIR);
-    const evidenceKinds = (await this.#evidenceKinds(project, sha)) ?? [];
+    const evidenceKinds = await this.#evidenceKindsOr(project, sha, []);
     for (const entry of entries) {
       if (!INBOX_FILE.test(entry.path) || this.#store.getContractSource(project.id, entry.path, entry.blob_sha) !== undefined) continue;
       const open = this.#store.contractSourcesAt(project.id, entry.path).some((row) => {
@@ -518,8 +528,9 @@ export class Intake {
         await this.#import(project, sha, entry, text, evidenceKinds);
         this.#log.info({ event: 'inbox_imported', ...fields, path: entry.path, blob_sha: entry.blob_sha }, 'inbox_imported');
       } catch (error) {
-        // One bad file never stops the others; it is offered again at the next scan.
+        // One bad file never stops the others; it is offered again at the next scan, and the Owner is told once.
         this.#log.error({ event: 'inbox_import_failed', ...fields, path: entry.path, blob_sha: entry.blob_sha, error: errorText(error) }, 'inbox_import_failed');
+        await reportFailure(this.#coordinator, this.#log, fields, `inbox:${entry.path}:${entry.blob_sha}`, importFailed(entry.path), error);
       }
     }
   }
@@ -685,9 +696,9 @@ export class Intake {
               this.#log.warn({ event: 'approve_fetch_failed', project_id: project.id, error: errorText(error) }, 'approve_fetch_failed');
             });
             const sha = (await this.#mainSha(project)) ?? task!.config_sha;
-            const kinds = await this.#evidenceKinds(project, sha);
-            if (kinds === undefined) return { toast: TOAST.noRecipe };
-            const result = await this.#coordinator.approveDraft(task!.id, { config_sha: sha, evidence_kinds: kinds });
+            const recipe = sha === null ? undefined : await this.#evidenceKinds(project, sha);
+            if (recipe === undefined || !('kinds' in recipe)) return { toast: TOAST.noRecipe };
+            const result = await this.#coordinator.approveDraft(task!.id, { config_sha: sha, evidence_kinds: recipe.kinds });
             return { toast: result.ok ? TOAST.queued : `Can't approve: ${result.reason}` };
           },
         },

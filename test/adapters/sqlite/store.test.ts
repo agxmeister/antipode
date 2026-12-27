@@ -424,6 +424,25 @@ describe('SqliteStore', () => {
     expect(ts.store.latestNotify(t.id, 'other')).toBeUndefined();
   });
 
+  it('latestProjectNotify finds only the notices of a Project that name no Task, by notice kind and key', () => {
+    const ts = setup();
+    const [p, q] = [project('a'), project('b')];
+    for (const x of [p, q]) ts.store.insertProject(x);
+    const t = task(p.id);
+    ts.store.insertTask(t);
+    const notify = (taskId: string | null, projectId: string, key: string): EffectRow => {
+      const e = { kind: 'notify', notice_kind: 'failure', project_id: projectId, payload: { key } } as const;
+      return { effect_id: ulid(), task_id: taskId, kind: 'notify', effect: e, status: 'pending', error: null, created_at: NOW, finished_at: null };
+    };
+    const own = notify(null, p.id, 'k1');
+    for (const r of [own, notify(null, q.id, 'k2'), notify(t.id, p.id, 'k3')]) ts.store.insertEffect(r);
+    ts.store.markEffect(own.effect_id, 'failed', NOW, 'x');
+    expect(ts.store.latestProjectNotify(p.id, 'failure', 'k1')?.effect_id).toBe(own.effect_id);
+    expect(ts.store.latestProjectNotify(p.id, 'failure', 'k2')).toBeUndefined();
+    expect(ts.store.latestProjectNotify(p.id, 'failure', 'k3')).toBeUndefined();
+    expect(ts.store.latestProjectNotify(p.id, 'other', 'k1')).toBeUndefined();
+  });
+
   it('settings get and set, overwriting the value', () => {
     const ts = setup();
     expect(ts.store.getSetting('telegram.last_update_id')).toBeUndefined();

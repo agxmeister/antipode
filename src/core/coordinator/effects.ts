@@ -13,6 +13,9 @@ export const NO_HANDLER = 'no_handler';
  */
 export type EffectGuard = (row: EffectRow) => 'run' | 'held' | Promise<'run' | 'held'>;
 
+/** Told after an effect was marked `failed`, which is terminal (AD-3), with the stored error. */
+export type EffectFailed = (row: EffectRow, error: string) => void | Promise<void>;
+
 /**
  * Acts second (AD-3): drains `effects` rows in insertion order after the Coordinator commits,
  * marking each `done` or `failed`. Handlers are registered by kind from the composition root;
@@ -23,15 +26,17 @@ export class EffectExecutor {
   readonly #store: Store;
   readonly #clock: Clock;
   readonly #log: Log;
+  readonly #onFailed: EffectFailed | undefined;
   readonly #handlers = new Map<EffectKind, EffectHandler>();
   readonly #guards = new Map<EffectKind, EffectGuard>();
   #draining: Promise<void> | undefined;
   #again = false;
 
-  constructor(store: Store, clock: Clock, log: Log = silentLog) {
+  constructor(store: Store, clock: Clock, log: Log = silentLog, options: { onFailed?: EffectFailed } = {}) {
     this.#store = store;
     this.#clock = clock;
     this.#log = log;
+    this.#onFailed = options.onFailed;
   }
 
   register<K extends EffectKind>(kind: K, handler: EffectHandler<K>): void {
@@ -124,6 +129,7 @@ export class EffectExecutor {
     if (handler === undefined) {
       this.#store.markEffect(row.effect_id, 'failed', this.#now(), NO_HANDLER);
       this.#log.error({ event: 'effect_failed', ...fields, error: NO_HANDLER }, 'effect_failed');
+      await this.#failed(row, NO_HANDLER);
       return;
     }
     try {
@@ -134,6 +140,17 @@ export class EffectExecutor {
       const message = error instanceof Error ? error.message : String(error);
       this.#store.markEffect(row.effect_id, 'failed', this.#now(), message);
       this.#log.error({ event: 'effect_failed', ...fields, error: message }, 'effect_failed');
+      await this.#failed(row, message);
+    }
+  }
+
+  /** A hook that throws is logged: it never stops the queue. */
+  async #failed(row: EffectRow, error: string): Promise<void> {
+    try {
+      await this.#onFailed?.(row, error);
+    } catch (hookError) {
+      const message = hookError instanceof Error ? hookError.message : String(hookError);
+      this.#log.error({ event: 'effect_failed_hook_failed', effect_id: row.effect_id, kind: row.kind, task_id: row.task_id, error: message }, 'effect_failed_hook_failed');
     }
   }
 
