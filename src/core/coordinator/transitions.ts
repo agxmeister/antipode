@@ -491,7 +491,13 @@ const TABLE: RuleTable = {
     evidence_verified: stageDone('in_review'),
   },
   in_review: {
-    correction: go('implementing'),
+    // A Correction can arrive without a `Request changes` tap (a text reply to the card, or `#n`; spec 1-14c):
+    // the card loses its buttons here, or nothing retires it if the Task never reaches another Review (AD-10).
+    correction: (task, stage, event, ctx) => {
+      const outcome = enter('implementing', task, stage, ctx, { cause: event.type });
+      if (task.review_round > 0) outcome.effects.unshift({ kind: 'retire_card', task_id: task.id, round: task.review_round });
+      return outcome;
+    },
     accepted: go('accept_pending'),
   },
   accept_pending: {

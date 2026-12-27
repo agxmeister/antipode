@@ -746,11 +746,12 @@ describe('other columns', () => {
     expect(undone.effects).toEqual([{ kind: 'notify', notice_kind: REVIEW_CARD, task_id: 'task-1', payload: { mode: 'restore', round: 2 } }]);
   });
 
-  it('a correction carries its note and starts the Implementer with no budget unit or card effect (AD-3)', () => {
+  it('a correction carries its note, retires the round card and starts the Implementer with no budget unit (AD-3, AD-10, retro R3)', () => {
     const outcome = applied(transition(task('in_review', { current_stage_id: null, review_round: 1, budget_used: 3 }), undefined, sample('correction'), ctx()));
     expect(outcome.next).toBe('implementing');
     expect(outcome.patch.budget_used).toBeUndefined();
-    expect(outcome.effects.map((effect) => effect.kind)).toEqual(['commit_contract', 'start_stage']);
+    expect(outcome.effects.map((effect) => effect.kind)).toEqual(['retire_card', 'commit_contract', 'start_stage']);
+    expect(outcome.effects[0]).toEqual({ kind: 'retire_card', task_id: 'task-1', round: 1 });
   });
 
   it('approved assigns the per-Project Task number once', () => {

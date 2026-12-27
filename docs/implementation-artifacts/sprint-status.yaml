@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-07-2026 18:46
-last_updated: 12-26-2026 12:36
+last_updated: 12-27-2026 21:00
 project: antipod
 project_key: NOKEY
 tracking_system: file-system
@@ -88,7 +88,8 @@ action_items:
     epic: 1
     action: "A3: a Correction sent as a text reply strips the Review card buttons"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a3-correction-strips-review-buttons.md; the correction transition queues retire_card for the round (keyboard removed, text kept, no new state line, as after a Request changes tap)"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-4-a4-bmad-correct-course-on-unrecorded-div"
     epic: 1

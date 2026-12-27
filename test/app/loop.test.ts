@@ -744,6 +744,27 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     expect(h.stateOf()).toBe('in_review');
   });
 
+  it('a Correction sent as a text reply to the Review card strips its buttons while the Task is back in implementing (retro R3)', async () => {
+    const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    const n = h.task.task_no!;
+    await h.start();
+    await vi.waitFor(() => expect(cards(h)).toHaveLength(1), { timeout: 20_000 });
+    const text = String(card(h, 1)['text']);
+    const oldAccept = callbackOf(h, 1, 'Accept');
+
+    // No `Request changes` tap: the reply goes to the card itself, and the next Implementer run holds.
+    setFakeRuns(h.fake, [...ROUND, correction(n, 'make the timer bigger'), HOLD]);
+    reply(h, 'make the timer bigger', cards(h)[0]!.sent_message_id!, 720);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('implementing'), { timeout: 20_000 });
+    expect(appliedTypes(h)).toContain('correction');
+    await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual([]));
+    expect(card(h, 1)['text']).toBe(text);
+    expect(prompts(h)).toEqual([]);
+    tapCard(h, 1, oldAccept);
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(STALE_TAP_TOAST));
+    expect(h.stateOf()).toBe('implementing');
+  });
+
   it('Accept shows [Undo]; Undo restores the same round; a late Correction reply names the state; the window expires into integrating', async () => {
     const h = await harness([...ROUND, HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
     const n = h.task.task_no!;
