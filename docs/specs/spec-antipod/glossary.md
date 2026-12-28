@@ -21,7 +21,7 @@ Fixed vocabulary for every Antipode artifact. Capitalized terms in SPEC.md, the 
 - **Required Evidence** — the kind of proof expected for a criterion: screenshot, screencast, render, composite, test result, measurement or file.
 - **Dependency** — a Task that must be merged to `main` before this one starts. No stacked Branches.
 - **Branch** — the git branch and worktree of one Task (`antipod/<n>-<slug>`). Kept after cancel; worktree removed after release or cancel.
-- **Iteration Budget** — the maximum number of Implementer runs for a Task, whatever caused them, except Owner Corrections, Stage retries, resumes and amendments. A spent budget makes the Task Stuck.
+- **Iteration Budget** — the maximum number of Implementer runs for a Task, whatever caused them, except Owner Corrections, Stage retries, restarts, resumes and amendments. The run that follows `Raise budget +2` counts. A spent budget makes the Task Stuck.
 - **Lap** — one Implementer run counted against the budget (`lap 2/5`).
 - **Stuck** — the Task state when the budget is spent, a blocker cannot be resolved, Stage retries are exhausted or dependencies are unsatisfiable. The Owner must decide.
 - **Parking Lot (Pn)** — non-blocking findings Triage deferred instead of fixing, shown on the Review card and in `/parked`. Promoted or dismissed only by the Owner.
@@ -43,7 +43,7 @@ Fixed vocabulary for every Antipode artifact. Capitalized terms in SPEC.md, the 
 - **Degraded Evidence** — non-visual proof (test output) for a criterion with a visible result. Allowed, always labeled `⚠️` with the reason.
 - **Before/after composite** — one image with labelled BEFORE and AFTER halves; after a Correction the before half is the previous Review's Evidence.
 - **Demo** — Evidence the Owner can try from the phone: an APK, STL or zipped WebGL build sent as a file. Optional. Link Demos are post-MVP.
-- **Review** — the message sequence sent when a Task is reviewable: one Evidence message per criterion, the Demo, then the **Review card** (summary, criteria strip, Parking Lot, cost line, `Accept` / `Request changes`).
+- **Review** — the message sequence sent when a Task is reviewable: one or more Evidence messages per criterion, the Demo, then the **Review card** (summary, criteria strip, Parking Lot, cost line, `Accept` / `Request changes`).
 - **Review round** — increments once per Review delivered (entry to in review from verifying); a return through Undo or resume keeps the round. The only round number. Callbacks are valid only for the current round.
 - **Review Queue** — Reviews delivered and not yet answered, counted across all Projects for backpressure.
 - **Correction** — the Owner's `Request changes` feedback. Returns the same Task to the Implementer on the same Branch; does not use the budget.

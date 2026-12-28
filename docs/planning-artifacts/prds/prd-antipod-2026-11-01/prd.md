@@ -179,7 +179,7 @@ The Owner can approve a draft, reply with changes (Intake revises the draft), or
 - Dependencies on other Tasks are recorded and enforced (FR-15).
 
 #### FR-10: Interpret Owner Messages
-Before the Coordinator acts on any Owner Message about an existing Task, Intake turns it into one structured instruction: a Correction note; a contract amendment (dropping, adding or editing a criterion, or raising the budget); a new draft Task Contract; or a cancellation.
+Before the Coordinator acts on any Owner Message about an existing Task, Intake turns it into one structured instruction: a Correction note; a contract amendment (dropping, adding or editing a criterion); a new draft Task Contract; or a cancellation.
 - If the meaning is ambiguous, Intake asks exactly one clarifying question.
 - Any change to Acceptance Criteria needs the Owner's confirmation before it takes effect.
 
@@ -237,7 +237,7 @@ The Coordinator tracks how much of the subscription's Usage Window has been cons
 **Description:** Each Role is a fresh agent session with its own Role Config. The worker never grades its own work. Agents share visibility of the whole repo, but each writes only to its own Task's Branch.
 
 #### FR-18: Role Configs and extensible Roles
-The Owner can define Role Configs (instructions, skills, MCPs) globally and override them per Project. The Owner can also add Roles beyond the five MVP Roles, in configuration rather than code.
+The Owner can define Role Configs (instructions, skills, MCPs) globally and override them per Project. Adding Roles beyond the five MVP Roles is post-MVP.
 - Example: a Unity Project gives its Implementer and Evidence Producer a Unity MCP, and an OpenSCAD Project gives them a render/validation MCP.
 
 #### FR-19: Independent validation
@@ -297,7 +297,7 @@ The Owner can accept a Review with one tap. Accepting starts Integration (FR-29)
 - **Correction:** the Owner can request changes by text or voice. After Intake interprets the note (FR-10), the same Task returns to the Implementer on the same Branch with the note and the previous Evidence in context. No new Task Contract is drafted: the original criteria still apply, plus the note. The next Review opens with what changed since the previous Review (FR-22). Realizes UJ-3.
 - **Progress Peek:** the Owner can request a Progress Peek on any running Task. A Peek never interrupts or restarts a Stage. Realizes UJ-5.
 - **Status:** the Owner can request a list of all Tasks and their states.
-- **Stuck:** the Owner can answer a Stuck message by amending the contract, dropping a criterion, raising the budget or cancelling. Intake interprets the reply (FR-10).
+- **Stuck:** the Owner can answer a Stuck message by amending the contract, dropping a criterion, raising the budget or cancelling. Raising the budget is a button; Intake interprets a free-text reply (FR-10).
 
 ### 4.7 Integration & Release
 **Description:** Accept does not mean merge. Integration (FR-29) comes first, then the Recipe's Release step (FR-30). Nothing changed after the Owner accepted may reach a Release without a new Review.

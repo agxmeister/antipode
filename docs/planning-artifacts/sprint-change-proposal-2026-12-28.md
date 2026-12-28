@@ -3,7 +3,8 @@ title: 'Sprint Change Proposal: divergences between the spec and the epic 1 buil
 date: '2026-12-28'
 trigger_story: 'epic 1 retrospective, action item A4'
 scope: 'moderate'
-status: 'proposed'
+status: 'approved'
+approved: '2026-12-28'
 mode: 'batch'
 ---
 

@@ -29,7 +29,7 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 # - Retrospective appends its action items to action_items; the status view surfaces open ones
 generated: 11-07-2026 18:46
-last_updated: 12-27-2026 21:00
+last_updated: 12-28-2026 22:07
 project: antipod
 project_key: NOKEY
 tracking_system: file-system
@@ -96,7 +96,8 @@ action_items:
     action: "A4: bmad-correct-course on unrecorded divergences D-A1..D-A7, CAP-22
       before/after enforcement, SPEC.md lag on D-R1/D-R2"
     owner: "Owner"
-    status: open
+    status: done
+    note: "sprint-change-proposal-2026-12-28.md, approved 2026-12-28; documents edited; the code changes are A13 and A14"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-5-a5-usage-window-bundle-r5-r6-r8-r13-r15"
     epic: 1
@@ -155,3 +156,17 @@ action_items:
     owner: "Owner"
     status: open
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
+  - id: "epic-1-retro-item-13-a13-coordinator-and-status-follow-up"
+    epic: 1
+    action: "A13: Raise budget +2 gives exactly 2 Implementer runs; a restart never uses a Stage
+      retry; /status shows lap and waiting reason; Recipe failure notice drops 'using defaults'"
+    owner: "Dev"
+    status: open
+    ref: "docs/planning-artifacts/sprint-change-proposal-2026-12-28.md"
+  - id: "epic-1-retro-item-14-a14-evidence-and-the-correction-round"
+    epic: 1
+    action: "A14: ingest checks Evidence kind against required_evidence; Validator requires before/after
+      Evidence for a visible Correction, sent first; Implementer brief lists previous Evidence"
+    owner: "Dev"
+    status: open
+    ref: "docs/planning-artifacts/sprint-change-proposal-2026-12-28.md"

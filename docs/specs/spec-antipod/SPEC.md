@@ -59,15 +59,15 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 
 - **CAP-9** Approve, revise or discard a draft (FR-9)
   - **intent:** The Owner approves a draft with one tap, revises it by replying, or discards it.
-  - **success:** On approval the Task gets its per-Project number, Branch and worktree and enters the queue; dependencies are recorded; the contract is committed on the Branch as a projection of the stored rows; the card is edited in place; Discard is undoable for 1 min.
+  - **success:** The Task gets its per-Project number with its first draft; on approval it gets its Branch and worktree and enters the queue; dependencies are recorded; the contract is committed on the Branch as a projection of the stored rows; the card is edited in place; Discard is undoable for 1 min.
 
 - **CAP-10** Interpret every Owner Message (FR-10)
   - **intent:** Every free-text or voice message about an existing Task becomes one typed instruction (correction, contract amendment, new draft, cancellation or not actionable) before the Coordinator acts on it.
-  - **success:** An ambiguous message gets exactly one clarifying question with buttons and nothing acts until answered; any free-text change to criteria, budget or cancellation needs `Confirm` on an Interpretation card; button taps never pass through Intake.
+  - **success:** An ambiguous message gets exactly one clarifying question with buttons and nothing acts until answered; any free-text change to criteria, or a free-text cancellation, needs `Confirm` on an Interpretation card; the budget changes only by the `Raise budget +2` button; button taps never pass through Intake.
 
 - **CAP-11** Persisted Task state (FR-11)
   - **intent:** Every Task's state and Stage history survive a restart of Antipode or the Mac.
-  - **success:** Killing the daemon or rebooting mid-Task resumes every Task from its last completed Stage with no recorded Stage output, Evidence or Parking Lot entry lost; a Stage that was running is retried under the normal policy, never counted as a failure.
+  - **success:** Killing the daemon or rebooting mid-Task resumes every Task from its last completed Stage with no recorded Stage output, Evidence or Parking Lot entry lost; a Stage that was starting, held or running is relaunched, and the restart never counts as a failure or uses a Stage retry.
 
 - **CAP-12** Stage execution with timeouts and retries (FR-12)
   - **intent:** The Coordinator runs each Stage as a fresh, ephemeral agent session with a per-Role timeout and typed output, and retries failures.
@@ -75,7 +75,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 
 - **CAP-13** Validation routing and Iteration Budget (FR-13)
   - **intent:** The Coordinator routes each validated Task by outcome, and one Iteration Budget bounds every Implementer run whatever caused it.
-  - **success:** Blocking findings return the Task to the Implementer; non-blocking findings and a blocked Implementer go to Triage, which reruns, parks or writes the Stuck reason (after a blocked Implementer, a park becomes the Stuck reason; on a spent budget, every decision does); a pass goes to evidencing. Implementer runs caused by findings, Triage, failed tests, missing or rejected Evidence or Integration rework each use one budget unit; Corrections, retries, resumes and amendments never do. A spent budget produces a Stuck card with Triage's one-line reason, up to three attempts and the last Evidence. Triage always runs in a fresh session.
+  - **success:** Blocking findings return the Task to the Implementer; non-blocking findings and a blocked Implementer go to Triage, which reruns, parks or writes the Stuck reason (after a blocked Implementer, a park becomes the Stuck reason; on a spent budget, every decision does); a pass goes to evidencing. Implementer runs caused by findings, Triage, failed tests, missing or rejected Evidence, Integration rework or a raised budget each use one budget unit, so `Raise budget +2` gives exactly two runs; Corrections, retries, resumes and amendments never do. A spent budget produces a Stuck card with Triage's one-line reason, up to three attempts and the last Evidence. Triage always runs in a fresh session.
 
 - **CAP-14** Owner controls (FR-14)
   - **intent:** The Owner can pause or resume any Task or Project at any time, cancel any Task until its Integration starts, and edit any Task's contract.
@@ -83,7 +83,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 
 - **CAP-15** Dependencies and concurrency (FR-15)
   - **intent:** A Task starts only when its dependencies are merged to `main`, and a global cap limits Tasks running at once.
-  - **success:** The cap is configurable in 1–3 with default 2; no Task ever starts on another Task's unmerged Branch; a waiting Task shows `Queued · after #n` in `/status`.
+  - **success:** The cap is configurable in 1–3 with default 2; no Task ever starts on another Task's unmerged Branch; a waiting Task shows `queued · after #n` in `/status`.
 
 - **CAP-16** Review Queue backpressure (FR-16)
   - **intent:** While the Owner has too many unanswered Reviews, no new Task starts.
@@ -93,9 +93,9 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
   - **intent:** The Coordinator tracks the subscription's 5-hour and weekly windows and holds new Stages before a limit, resuming when the window allows.
   - **success:** A held Task shows `⏸ waiting for usage window · resumes ~time` once per pause and a silent `Resumed` after, never a failure; running Stages are never killed for the window; an unreadable window falls back to a local estimate.
 
-- **CAP-18** Role Configs and extensible Roles (FR-18)
-  - **intent:** The Owner defines a Role's instructions, tools and MCPs globally, overrides them per Project, and adds new Roles by configuration.
-  - **success:** Role files resolve package → `$ANTIPOD_HOME` → repo, file by file; a new Role directory is usable by name with no code change; a Unity Project can give its Implementer and Evidence Producer a Unity MCP; repo-level Role Config is read only from pinned `main`.
+- **CAP-18** Role Configs (FR-18)
+  - **intent:** The Owner defines a Role's instructions, tools and MCPs globally, and overrides them per Project.
+  - **success:** Role files resolve package → `$ANTIPOD_HOME` → repo, file by file; a Unity Project can give its Implementer and Evidence Producer a Unity MCP; repo-level Role Config is read only from pinned `main`.
 
 - **CAP-19** Independent validation (FR-19)
   - **intent:** A Validator in its own session checks the Branch against every criterion and, before any Review, checks that each Evidence artifact shows its criterion.
@@ -107,15 +107,15 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 
 - **CAP-21** Evidence per criterion (FR-21)
   - **intent:** The Evidence Producer creates Evidence for every criterion, each artifact linked to its criterion.
-  - **success:** A Task with any criterion lacking Evidence goes back to the Implementer and never reaches the Owner; only the Evidence Producer creates artifacts; the Validator verifies every artifact before the Review is sent.
+  - **success:** A Task with any criterion lacking Evidence of its Required Evidence kind, or an artifact marked Degraded in its place, goes back to the Implementer and never reaches the Owner; only the Evidence Producer creates artifacts; the Validator verifies every artifact before the Review is sent.
 
 - **CAP-22** Visual-first, before/after Evidence (FR-22)
   - **intent:** A criterion with a visible result gets a visual; a change to something that already existed visibly gets a before/after pair; non-visual proof for a visible result is labeled Degraded.
-  - **success:** The Review after a Correction opens with before/after composites against the previous Review; a Degraded artifact carries `⚠️` and its reason in the caption and the criteria strip and is never hidden; composites and callouts come from one renderer using the DESIGN.md tokens.
+  - **success:** The Review after a Correction that changed something visible opens with before/after Evidence against the previous Review, and the Validator rejects Evidence that lacks it; a Degraded artifact carries `⚠️` and its reason in the caption and the criteria strip and is never hidden; composites and callouts come from one renderer using the DESIGN.md tokens.
 
 - **CAP-23** Phone-native Evidence (FR-23)
   - **intent:** Evidence arrives in forms a phone shows inline: images, videos of 60 s or less, and small files.
-  - **success:** Ingest rejects a video over 60 s or an artifact over 50 MB and sends the Task back to the Implementer with the reason; each criterion is one media message; a screencast shows only the behavior of its criterion.
+  - **success:** Ingest rejects a video over 60 s or an artifact over 50 MB and sends the Task back to the Implementer with the reason; each artifact is its own media message, and a criterion may have several; a screencast shows only the behavior of its criterion.
 
 - **CAP-24** Demo when feasible (FR-24)
   - **intent:** When the Recipe declares a Demo and the Task changes something the Owner can try, the Review includes a file to try.
@@ -160,7 +160,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 ## Constraints
 
 - The agent is the unmodified Claude Code CLI on the Owner's subscription; API-key mode is a configuration switch (`agent.auth`), never a redesign. After one week of daily runs the Owner decides whether API-key mode enters the MVP.
-- The Coordinator is deterministic, contains no LLM and is the only component that changes Task state; LLM judgment enters only through typed Stage outputs, and free text that changes criteria, budget or cancellation takes effect only after the Owner confirms.
+- The Coordinator is deterministic, contains no LLM and is the only component that changes Task state; LLM judgment enters only through typed Stage outputs, and free text that changes criteria or cancels a Task takes effect only after the Owner confirms.
 - Telegram is the only Owner surface. The bot uses long polling with no public URL; Evidence and Demos are private to the Owner and leave the Mac only through Telegram.
 - Every Owner action is acknowledged within 5 s even when the work takes longer.
 - MVP host is the Owner's Mac, plugged in and awake; sleep pauses Tasks and never fails them. Nothing outside the host adapter assumes macOS, and Recipes name host capabilities, not paths, so a Linux VM is the next host without redesign.
@@ -181,6 +181,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 - A web UI, multi-vendor agents (e.g. Codex), API-key billing, or a dedicated VM host; all phase two.
 - An automated reviewer replacing the Owner.
 - iOS for the training app.
+- Custom Roles beyond the five shipped ones; post-MVP.
 - Steering or interrupting a running Stage; Progress Peek is read-only.
 - Link Demos, preview environments and preview sleep/wake; Demos over 50 MB; off-machine Evidence copies and retention policy; all post-MVP.
 - Auto-drafting Tasks from Parking Lot findings.
