@@ -310,9 +310,9 @@ describe('Iteration Budget (AD-3)', () => {
     expect(outcome.startStage).toBeDefined();
   });
 
-  it('the counting causes are exactly the AD-3 list: rejected Evidence costs a unit (Owner decision 2026-11-27)', () => {
+  it('the counting causes are exactly the AD-3 list: rejected Evidence (Owner decision 2026-11-27) and a raised budget (2026-12-28) cost a unit', () => {
     expect([...COUNTING_CAUSES].sort()).toEqual(
-      ['blocking_findings', 'evidence_missing', 'evidence_rejected', 'rebase_or_revalidation_failed', 'rerun', 'scheduler_start', 'test_failed'],
+      ['blocking_findings', 'budget_raised', 'evidence_missing', 'evidence_rejected', 'rebase_or_revalidation_failed', 'rerun', 'scheduler_start', 'test_failed'],
     );
     const rejected = applied(transition(task('verifying', { budget_used: 2 }), stage('verifying'), sample('evidence_rejected'), ctx()));
     expect(rejected.patch.budget_used).toBe(3);
@@ -334,11 +334,10 @@ describe('Iteration Budget (AD-3)', () => {
     expect(outcome.effects.map((e) => e.kind)).toEqual(['cancel_stage', 'start_stage']);
   });
 
-  it('budget_raised adds to the limit and re-enters implementing without counting; the Stuck card closes', () => {
+  it('budget_raised adds to the limit and re-enters implementing on the first of them, so +2 gives two runs; the Stuck card closes', () => {
     const outcome = applied(transition(task('stuck', { budget_used: 5, budget_limit: 5, stuck_reason: 'x' }), undefined, { type: 'budget_raised', amount: 2 }, ctx()));
     expect(outcome.next).toBe('implementing');
-    expect(outcome.patch).toMatchObject({ budget_limit: 7, stuck_reason: null, current_stage_id: 'new-1' });
-    expect(outcome.patch.budget_used).toBeUndefined();
+    expect(outcome.patch).toMatchObject({ budget_limit: 7, budget_used: 6, stuck_reason: null, current_stage_id: 'new-1' });
     expect(outcome.effects[0]).toEqual({ kind: 'notify', notice_kind: STUCK_CARD, task_id: 'task-1', payload: { closed: 'raised', amount: 2 } });
   });
 
@@ -421,9 +420,20 @@ describe('Stage retries (AD-4)', () => {
     const last = applied(transition(task('implementing'), stage('implementing', { attempt: 3 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'launch', detail }, ctx()));
     expect(last.stageUpdate).toEqual({ status: 'failed', reason: 'launch', detail });
     expect(last.derived).toEqual([{ type: 'stage_retries_exhausted', reason: `implementer Stage failed 3 times; last failure: launch (${detail})` }]);
-    const none = applied(transition(task('implementing'), stage('implementing', { attempt: 3 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'restart' }, ctx()));
-    expect(none.stageUpdate).toEqual({ status: 'failed', reason: 'restart', detail: null });
-    expect(none.derived).toEqual([{ type: 'stage_retries_exhausted', reason: 'implementer Stage failed 3 times; last failure: restart' }]);
+    const none = applied(transition(task('implementing'), stage('implementing', { attempt: 3 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'timeout' }, ctx()));
+    expect(none.stageUpdate).toEqual({ status: 'failed', reason: 'timeout', detail: null });
+    expect(none.derived).toEqual([{ type: 'stage_retries_exhausted', reason: 'implementer Stage failed 3 times; last failure: timeout' }]);
+  });
+
+  it('stage_failed(restart) relaunches the same attempt in every Stage state, even the last one, and uses no budget (AD-18)', () => {
+    for (const state of Object.keys(STAGE_ROLES) as TaskState[]) {
+      const outcome = applied(transition(task(state), stage(state, { attempt: 3, retries: 2 }), { type: 'stage_failed', stage_id: CURRENT, reason: 'restart' }, ctx()));
+      expect(outcome.next, state).toBe(state);
+      expect(outcome.stageUpdate).toEqual({ status: 'failed', reason: 'restart', detail: null });
+      expect(outcome.startStage).toMatchObject({ role: STAGE_ROLES[state], attempt: 3 });
+      expect(outcome.derived).toEqual([]);
+      expect(outcome.patch.budget_used).toBeUndefined();
+    }
   });
 
   it('stage_retries_exhausted writes stuck_reason and cancels a still-live Stage', () => {

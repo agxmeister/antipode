@@ -1,6 +1,6 @@
 import type { Effect } from '../domain/effects.ts';
 import { isStageEvent, type Event, type EventOf, type EventType, type IgnoreReason } from '../domain/events.ts';
-import { isLiveStage, LIVE_STAGE_STATUSES, type Stage, type StageStatus } from '../domain/stage.ts';
+import { isLiveStage, LIVE_STAGE_STATUSES, STAGE_RESTART, type Stage, type StageStatus } from '../domain/stage.ts';
 import { ACTIVE_STATES, ONBOARDING_BLOCKED, TERMINAL_STATES, type Task, type TaskPatch, type TaskState } from '../domain/task.ts';
 
 /** What `transition` needs from the outside world, so the function itself stays pure. */
@@ -197,6 +197,7 @@ export const COUNTING_CAUSES: ReadonlySet<EventType> = new Set<EventType>([
   'evidence_rejected',
   'test_failed',
   'rebase_or_revalidation_failed',
+  'budget_raised',
 ]);
 
 export function isStageState(state: TaskState): boolean {
@@ -593,6 +594,10 @@ function generic(task: Task, stage: Stage | undefined, event: Event, ctx: Transi
     case 'stage_failed': {
       if (!isStageState(task.state) || stage === undefined) return { ignored: 'invalid' };
       const failed: StageUpdate = { status: 'failed', reason: event.reason, detail: event.detail ?? null };
+      // The daemon went down, not the Stage: the same attempt again, however many restarts (AD-4, AD-18, CAP-11).
+      if (event.reason === STAGE_RESTART) {
+        return enter(task.state, task, stage, ctx, { cause: event.type, attempt: stage.attempt, stageUpdate: failed });
+      }
       // The Role Config resolved at launch wins (AD-15); a Stage that never got that far uses the config default.
       const retries = stage.retries ?? ctx.retriesFor(stage.role);
       if (stage.attempt <= retries) {

@@ -341,9 +341,18 @@ describe('the loop through the Coordinator (AD-3, CAP-13)', () => {
     expect(c.store.latestNotify(c.task.id, 'stuck_card')?.effect).toMatchObject({ payload: { mode: 'confirm' } });
 
     expect(await c.coordinator.raiseBudget(c.task.id, 2)).toMatchObject({ applied: true, state: 'implementing' });
-    expect(c.store.getTask(c.task.id)).toMatchObject({ budget_limit: 3, budget_used: 1, stuck_reason: null });
+    expect(c.store.getTask(c.task.id)).toMatchObject({ budget_limit: 3, budget_used: 2, stuck_reason: null });
     expect(await c.coordinator.refreshCard(c.task.id, 'stuck_card', 'stuck', { mode: 'restore' })).toBe(false);
     expect(await c.coordinator.raiseBudget(c.task.id, 2)).toEqual({ applied: false, ignored: 'invalid' });
+
+    // `+2` is two Implementer runs, this one included: the second one that fails ends in Triage again (2026-12-28).
+    for (const next of ['implementing', 'triage']) {
+      await finish(c, (id) => ({ type: 'implementer_done', stage_id: id }));
+      await finish(c, (id) => ({ type: 'test_passed', stage_id: id }));
+      await finish(c, (id) => ({ type: 'blocking_findings', stage_id: id }));
+      expect(c.store.getTask(c.task.id)?.state).toBe(next);
+    }
+    expect(c.store.stagesOfTask(c.task.id, 'implementer')).toHaveLength(3);
   });
 
   it('a non-blocking Triage after a resume still parks; cancelTask cancels from any open state', async () => {

@@ -348,7 +348,7 @@ describe('/status (spec 1-15)', () => {
         '<a href="https://t.me/c/123/700">❓ #12 Rest timer · ready for review</a>',
         '',
         '<b>Running</b>',
-        '⏳ #14 Dark mode · being implemented',
+        '⏳ #14 Dark mode · being implemented (lap 1/5)',
         '',
         '<b>Queued</b>',
         '⏳ #15 Export CSV · queued',
@@ -360,6 +360,57 @@ describe('/status (spec 1-15)', () => {
         'Elsewhere: Unity 1 running · OpenSCAD idle',
       ].join('\n'),
     );
+  });
+
+  it('Status says why each Task waits, and shows the lap from implementing to verifying (CAP-15, AD-11)', async () => {
+    const h = harness();
+    const dep = h.task(1, 'implementing', { budget_used: 2, budget_limit: 5 });
+    const merged = h.task(2, 'release_failed');
+    const later = h.task(3, 'verifying', { budget_used: 6, budget_limit: 7, waiting_reason: 'usage_window' });
+    const blocked = h.task(4, 'waiting_on_dependencies');
+    for (const on of [later, merged, dep]) h.store.insertDependency(blocked.id, on.id);
+    const freed = h.task(5, 'waiting_on_dependencies');
+    h.store.insertDependency(freed.id, merged.id);
+    h.task(6, 'queued', { waiting_reason: 'usage_window' });
+    h.task(7, 'queued', { waiting_reason: 'concurrency' });
+    h.task(8, 'queued', { waiting_reason: 'open_reviews' });
+    h.task(9, 'queued', { waiting_reason: 'bootstrap' });
+    h.task(10, 'queued', { waiting_reason: 'capability' });
+    h.task(11, 'queued', { waiting_reason: 'paused' });
+    h.task(12, 'integrating', { waiting_reason: 'usage_window' });
+    // Open Reviews count across Projects.
+    const unity = insertProject(h.store, null, 'unity');
+    insertTask(h.store, unity.id, { task_no: 1, state: 'in_review' });
+    insertTask(h.store, unity.id, { task_no: 2, state: 'accept_pending' });
+    await h.say('/status');
+    const lines = h.lastText().text.split('\n');
+    expect(lines.slice(lines.indexOf('<b>Running</b>'))).toEqual([
+      '<b>Running</b>',
+      '⏳ #1 Task 1 · being implemented (lap 2/5)',
+      '⏳ #3 Task 3 · checking Evidence (lap 6/7) · waiting for usage window',
+      '⏳ #12 Task 12 · being merged · waiting for usage window',
+      '',
+      '<b>Queued</b>',
+      '⏳ #4 Task 4 · queued · after #1, #3',
+      '⏳ #5 Task 5 · queued',
+      '⏳ #6 Task 6 · queued · waiting for usage window',
+      '⏳ #7 Task 7 · queued · waiting for a free slot',
+      '⏳ #8 Task 8 · queued · waiting on 2 open Reviews',
+      '⏳ #9 Task 9 · queued · waiting for the bootstrap Review',
+      '⏳ #10 Task 10 · queued · waiting for a tool another Project is using',
+      '⏳ #11 Task 11 · queued · Project paused',
+    ]);
+  });
+
+  it('Status counts one open Review in the singular, and drops the reason once none is left', async () => {
+    const h = harness();
+    h.task(8, 'queued', { waiting_reason: 'open_reviews' });
+    await h.say('/status');
+    expect(h.lastText().text).toBe('<b>Queued</b>\n⏳ #8 Task 8 · queued');
+    h.task(9, 'in_review');
+    await h.say('/status');
+    expect(h.lastText().text).toContain('⏳ #8 Task 8 · queued · waiting on 1 open Review');
+    expect(h.lastText().text).not.toContain('Reviews');
   });
 
   it('Status empty: no numbered Task', async () => {
@@ -467,6 +518,17 @@ describe('/log (spec 1-15)', () => {
     for (const call of [...h.tg.callsOf('sendMessage'), ...h.tg.callsOf('sendDocument')]) {
       expect(call).toMatchObject({ reply_parameters: { message_id: cmd }, disable_notification: true });
     }
+  });
+
+  it('the transcript of a Stage cut off by a restart is told apart from its relaunch, which keeps the attempt (AD-18)', async () => {
+    const h = harness();
+    const t = h.task(12, 'validating');
+    const cut = h.stage(t, { status: 'failed', reason: 'restart', created_at: at(0), ended_at: at(MIN) });
+    const again = h.stage(t, { status: 'succeeded', created_at: at(MIN), ended_at: at(2 * MIN) });
+    mkdirSync(join(h.dataDir, 'stages'), { recursive: true });
+    for (const stage of [cut, again]) writeFileSync(join(h.dataDir, 'stages', `${stage.id}.jsonl`), '{}\n');
+    await h.say('/log 12');
+    expect(h.rows().slice(1).map((r) => r.payload.params['caption'])).toEqual(['Implementer · attempt 1 · restart', 'Implementer · attempt 1']);
   });
 
   it('Unknown: /log 99 names the Project; /log with no Stage anywhere', async () => {

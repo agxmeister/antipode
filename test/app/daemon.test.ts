@@ -302,7 +302,7 @@ describe('daemon', () => {
     await daemon.stop('test');
   });
 
-  it('a full window holds a launch made before the first tick, and the relaunch recovery makes after a restart', async () => {
+  it('a full window holds a launch made before the first tick, and every relaunch recovery makes: ten restarts leave the Stage on attempt 1 (CAP-11)', async () => {
     const home = createTempHome();
     const resets_at = '2026-11-08T15:00:00.000Z';
     const windowReader = { read: async () => ({ five_hour: { utilization: 97, resets_at }, weekly: { utilization: 5, resets_at } }) };
@@ -315,16 +315,20 @@ describe('daemon', () => {
     expect(daemon.store.effectsOfTask(task.id).find((r) => r.kind === 'start_stage')?.status).toBe('pending');
     await daemon.stop('test');
 
-    const restarted = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader });
-    await restarted.coordinator.idle();
-    await restarted.executor.drain();
-    const launches = restarted.store.effectsOfTask(task.id).filter((r) => r.kind === 'start_stage');
-    expect(launches.map((r) => [r.status, r.effect.kind === 'start_stage' ? r.effect.attempt : 0])).toEqual([
-      ['done', 1],
-      ['pending', 2],
-    ]);
-    expect(restarted.store.getTask(task.id)?.waiting_reason).toBe('usage_window');
-    await restarted.stop('test');
+    for (let n = 1; n <= 10; n++) {
+      const restarted = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader });
+      await restarted.coordinator.idle();
+      await restarted.executor.drain();
+      const effects = restarted.store.effectsOfTask(task.id);
+      const launches = effects.filter((r) => r.kind === 'start_stage');
+      expect(launches.map((r) => [r.status, r.effect.kind === 'start_stage' ? r.effect.attempt : 0])).toEqual([
+        ...Array.from({ length: n }, () => ['done', 1]),
+        ['pending', 1],
+      ]);
+      expect(restarted.store.getTask(task.id)).toMatchObject({ state: 'implementing', waiting_reason: 'usage_window' });
+      expect(effects.filter((r) => r.effect.kind === 'notify')).toHaveLength(1);
+      await restarted.stop('test');
+    }
   });
 
   it('an effect committed while boot recovery drains still runs: a relaunch that fails during recovery is retried (retro A1)', async () => {
@@ -341,14 +345,14 @@ describe('daemon', () => {
     expect(daemon.store.effectsOfTask(task.id).find((r) => r.kind === 'start_stage')?.status).toBe('pending');
     await daemon.stop('test');
 
-    // The window is open now: recovery relaunches attempt 2, which fails (the Project has no main to branch from), and
-    // that failure commits attempt 3 inside recovery's own drain.
+    // The window is open now: recovery relaunches attempt 1, which fails (the Project has no main to branch from), and
+    // that failure commits attempt 2 inside recovery's own drain.
     full = false;
     const restarted = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader });
     // Boot itself drains them: nothing waits for a later notify or tick.
     expect(restarted.store.pendingEffects().filter((r) => r.task_id === task.id)).toEqual([]);
     const launches = restarted.store.effectsOfTask(task.id).filter((r) => r.kind === 'start_stage');
-    expect(launches.map((r) => r.effect.kind === 'start_stage' ? r.effect.attempt : 0)).toEqual([1, 2, 3]);
+    expect(launches.map((r) => r.effect.kind === 'start_stage' ? r.effect.attempt : 0)).toEqual([1, 1, 2, 3]);
     expect(launches.every((r) => r.status === 'done')).toBe(true);
     // The Task ends where the Owner sees it, not silently `implementing`.
     expect(restarted.store.getTask(task.id)).toMatchObject({ state: 'cancelled', cancel_reason: 'onboarding_blocked' });

@@ -17,9 +17,9 @@ export function importFailed(path: string): string {
   return `couldn't import ${path}`;
 }
 
-/** `what` of a Recipe that cannot be read or is invalid at `sha`, where defaults stand in for it. */
+/** `what` of a Recipe that cannot be read or is invalid at `sha`. */
 export function recipeUnreadable(sha: string): string {
-  return `Recipe unreadable at ${sha.slice(0, 7)}, using defaults`;
+  return `Recipe unreadable at ${sha.slice(0, 7)}`;
 }
 
 function words(name: string): string {

@@ -161,7 +161,8 @@ action_items:
     action: "A13: Raise budget +2 gives exactly 2 Implementer runs; a restart never uses a Stage
       retry; /status shows lap and waiting reason; Recipe failure notice drops 'using defaults'"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a13-budget-restart-status.md; the wording for a budget raised before it is spent is deferred (deferred-work.md)"
     ref: "docs/planning-artifacts/sprint-change-proposal-2026-12-28.md"
   - id: "epic-1-retro-item-14-a14-evidence-and-the-correction-round"
     epic: 1

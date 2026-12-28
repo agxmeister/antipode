@@ -303,7 +303,7 @@ export class Coordinator {
     });
   }
 
-  /** `Raise budget +2` on the Stuck card (CAP-13): `budget_raised(n)`, back to `implementing` with no budget unit (AD-3). */
+  /** `Raise budget +2` on the Stuck card (CAP-13): `budget_raised(n)`, back to `implementing`; the run it starts uses one of the `n` units (AD-3). */
   raiseBudget(taskId: string, amount: number): Promise<ApplyResult> {
     return this.applyEvent(taskId, { type: 'budget_raised', amount });
   }

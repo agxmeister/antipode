@@ -235,7 +235,15 @@ describe('read-only replies (spec 1-15)', () => {
     const links = new Map<string, string>();
     const link = messageLink(-4567, 7);
     if (link !== undefined) links.set('T1', link);
-    expect(statusText({ tasks: [task()], links, elsewhere: [] })).toBe('<b>Needs you</b>\n❓ #12 Rest timer · ready for review');
+    expect(statusText({ tasks: [task()], links, elsewhere: [], openReviews: 0, blockers: new Map() })).toBe('<b>Needs you</b>\n❓ #12 Rest timer · ready for review');
+  });
+
+  it('the /status lap shows from implementing to verifying only, lap 0 after an amendment, and a held draft says why', () => {
+    const line = (overrides: Partial<Task>) => statusText({ tasks: [task(overrides)], links: new Map(), elsewhere: [], openReviews: 0, blockers: new Map() }).split('\n')[1];
+    const withLap = TASK_STATES.filter((state) => STATUS_PLACES[state] !== undefined && line({ state })!.includes('(lap 2/5)'));
+    expect([...withLap].sort()).toEqual(['evidencing', 'implementing', 'testing', 'triage', 'validating', 'verifying']);
+    expect(line({ state: 'implementing', budget_used: 0 })).toBe('⏳ #12 Rest timer · being implemented (lap 0/5)');
+    expect(line({ state: 'draft', waiting_reason: 'usage_window' })).toBe('⏳ #12 Rest timer · being revised · waiting for usage window');
   });
 
   it('every state but discard_pending has a group', () => {
@@ -244,11 +252,11 @@ describe('read-only replies (spec 1-15)', () => {
 
   it('the /status text is clipped at 4096 on a whole line, then …, and still ends with the Elsewhere line', () => {
     const tasks = Array.from({ length: 200 }, (_, i) => task({ id: `T${i}`, task_no: i + 1, state: 'queued', title: `${'long title '.repeat(10)}<${i}>` }));
-    const text = statusText({ tasks, links: new Map(), elsewhere: [{ name: 'Unity', running: 1 }] });
+    const text = statusText({ tasks, links: new Map(), elsewhere: [{ name: 'Unity', running: 1 }], openReviews: 0, blockers: new Map() });
     expect(visibleLength(text)).toBeLessThanOrEqual(TEXT_LIMIT);
     expect(text.startsWith('<b>Queued</b>\n⏳ #1 ')).toBe(true);
     expect(text.endsWith('\n…\n\nElsewhere: Unity 1 running')).toBe(true);
-    const plain = statusText({ tasks, links: new Map(), elsewhere: [] });
+    const plain = statusText({ tasks, links: new Map(), elsewhere: [], openReviews: 0, blockers: new Map() });
     expect(visibleLength(plain)).toBeLessThanOrEqual(TEXT_LIMIT);
     expect(plain.endsWith('\n…')).toBe(true);
   });
@@ -409,7 +417,7 @@ describe('failure (Owner decision 2026-12-27)', () => {
     expect(render(numbered, payload)[0]).toMatchObject({ kind: FAILURE, task_id: numbered.id });
     expect(text(render({ ...numbered, task_no: null }, payload))).toBe("⚠️ couldn't send review card: a &lt; b");
     expect(text(render(undefined, { what: importFailed('.antipod/inbox/a&b.yaml'), reason: 'x' }))).toBe("⚠️ couldn't import .antipod/inbox/a&amp;b.yaml: x");
-    expect(text(render(undefined, { what: recipeUnreadable('c0ffee0123456789'), reason: 'x' }))).toBe('⚠️ Recipe unreadable at c0ffee0, using defaults: x');
+    expect(text(render(undefined, { what: recipeUnreadable('c0ffee0123456789'), reason: 'x' }))).toBe('⚠️ Recipe unreadable at c0ffee0: x');
   });
 
   it('names a failed effect by what it was to do', () => {

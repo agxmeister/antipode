@@ -224,3 +224,7 @@
 - source_spec: `docs/implementation-artifacts/spec-retro-a7-silent-failures.md`
   summary: Test that a Stage stopped while its result write fails queues no stalled notice.
   evidence: low. Removing the `controller.signal.aborted` check before `reportStalled` in `src/app/stages.ts` fails no test (shown by mutation on 2026-12-27).
+
+- source_spec: `docs/implementation-artifacts/spec-retro-a13-budget-restart-status.md`
+  summary: SPEC CAP-13 and EXPERIENCE `Stuck card` say `Raise budget +2` gives exactly two runs, which holds only when the budget is spent; a Task Stuck with units left gets those as well.
+  evidence: `budget_raised(n)` adds `n` to `budget_limit` (AD-3), so a Task Stuck at 2/5 by exhausted Stage retries continues at 3/7. The wording needs `bmad-correct-course`.

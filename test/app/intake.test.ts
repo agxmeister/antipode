@@ -638,7 +638,7 @@ describe('Intake drafts from the inbox (CAP-6, AD-5)', () => {
     // Counted in the store: a duplicate still on its way to the chat would be missed there.
     expect(failureKeys(h)).toEqual([`recipe:${sha}`]);
     await vi.waitFor(() =>
-      expect(failures(h)).toEqual([expect.stringMatching(new RegExp(`^⚠️ Recipe unreadable at ${sha.slice(0, 7)}, using defaults: Recipe is not valid YAML`))]),
+      expect(failures(h)).toEqual([expect.stringMatching(new RegExp(`^⚠️ Recipe unreadable at ${sha.slice(0, 7)}: Recipe is not valid YAML`))]),
     );
   });
 

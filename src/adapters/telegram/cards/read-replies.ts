@@ -1,4 +1,4 @@
-import type { Task, TaskState } from '../../../core/domain/task.ts';
+import type { Task, TaskState, WaitingReason } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { CAPTION_LIMIT, clip, ELLIPSIS, escapeHtml, fit, replyTo, STATE_WORDS, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
 import { evidenceMedia } from './evidence-media.ts';
@@ -142,11 +142,49 @@ export interface StatusInput {
   links: ReadonlyMap<string, string>;
   /** The other bound Projects, display names, with their running count. */
   elsewhere: ReadonlyArray<{ name: string; running: number }>;
+  /** Open Reviews across all Projects, as the backpressure gate counts them (AD-11). */
+  openReviews: number;
+  /** By Task id, the numbers of the dependencies a waiting Task still needs on `main`. */
+  blockers: ReadonlyMap<string, readonly number[]>;
 }
 
-function statusLine(task: Task, glyph: string, link: string | undefined): string {
+/** States whose line shows the lap (EXPERIENCE `Status list`). */
+const LAP_STATES: readonly TaskState[] = ['implementing', 'testing', 'validating', 'triage', 'evidencing', 'verifying'];
+
+/** Why a Task waits at a gate (EXPERIENCE State Patterns); `open_reviews` also needs the count. */
+const WAITING_WORDS: Readonly<Record<Exclude<WaitingReason, 'open_reviews'>, string>> = {
+  paused: 'Project paused',
+  usage_window: 'waiting for usage window',
+  concurrency: 'waiting for a free slot',
+  bootstrap: 'waiting for the bootstrap Review',
+  capability: 'waiting for a tool another Project is using',
+};
+
+/** The waiting reason of a Task's line, as the last scheduler tick stored it (at most a second old); undefined when there is none. */
+function waitingWords(task: Task, input: StatusInput): string | undefined {
+  if (task.state === 'waiting_on_dependencies') {
+    const blockers = input.blockers.get(task.id) ?? [];
+    return blockers.length === 0 ? undefined : `after ${blockers.map((no) => `#${no}`).join(', ')}`;
+  }
+  const reason = task.waiting_reason as WaitingReason | null;
+  if (reason === null) return undefined;
+  if (reason !== 'open_reviews') return WAITING_WORDS[reason];
+  // Every Review was answered since the last tick: `0 open Reviews` would read as a fault.
+  if (input.openReviews === 0) return undefined;
+  return `waiting on ${input.openReviews} open Review${input.openReviews === 1 ? '' : 's'}`;
+}
+
+/** The state words, with the lap or the waiting reason where there is one; a Task waiting on others reads `queued`. */
+function statusState(task: Task, input: StatusInput): string {
+  const words = STATE_WORDS[task.state === 'waiting_on_dependencies' ? 'queued' : task.state];
+  const lap = LAP_STATES.includes(task.state) ? ` (lap ${task.budget_used}/${task.budget_limit})` : '';
+  const waiting = waitingWords(task, input);
+  return `${words}${lap}${waiting === undefined ? '' : ` · ${waiting}`}`;
+}
+
+function statusLine(task: Task, glyph: string, link: string | undefined, input: StatusInput): string {
   const title = titleOf(task);
-  const label = `${glyph} #${task.task_no}${title === '' ? '' : ` ${escapeHtml(clip(title, TITLE_MAX))}`} · ${STATE_WORDS[task.state]}`;
+  const label = `${glyph} #${task.task_no}${title === '' ? '' : ` ${escapeHtml(clip(title, TITLE_MAX))}`} · ${statusState(task, input)}`;
   return link === undefined ? label : `<a href="${escapeHtml(link)}">${label}</a>`;
 }
 
@@ -175,7 +213,7 @@ export function statusText(input: StatusInput): string {
         tasks = [...tasks].sort((a, b) => (a.task_no as number) - (b.task_no as number));
       }
       if (tasks.length === 0) continue;
-      const lines = tasks.map((task) => statusLine(task, STATUS_PLACES[task.state]!.glyph, group === 'needs_you' ? input.links.get(task.id) : undefined));
+      const lines = tasks.map((task) => statusLine(task, STATUS_PLACES[task.state]!.glyph, group === 'needs_you' ? input.links.get(task.id) : undefined, input));
       blocks.push([`<b>${header}</b>`, ...lines]);
     }
   }

@@ -44,6 +44,12 @@ export type Stage = z.infer<typeof stageSchema>;
 
 export type StagePatch = Partial<Pick<Stage, 'status' | 'reason' | 'started_at' | 'ended_at' | 'retries' | 'detail'>>;
 
+/**
+ * The `stage_failed` reason boot recovery gives a Stage the daemon left `starting` or `running` (AD-18):
+ * not a failure of the Stage, so its relaunch keeps the attempt number and uses no retry.
+ */
+export const STAGE_RESTART = 'restart';
+
 /** The most characters a Stage failure detail keeps (AD-4). */
 export const STAGE_DETAIL_MAX = 200;
 

@@ -1,5 +1,5 @@
 import type { Effect, EffectOf } from '../domain/effects.ts';
-import { isLiveStage } from '../domain/stage.ts';
+import { isLiveStage, STAGE_RESTART } from '../domain/stage.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
@@ -23,17 +23,15 @@ export interface RecoveryReport {
   effects_replayed: number;
 }
 
-export const RESTART = 'restart';
-
 /** Effects that run a Stage whose `stages` row already exists as `starting`. */
 function isLaunch(effect: Effect): effect is EffectOf<'start_stage' | 'run_test_step' | 'integrate'> {
   return effect.kind === 'start_stage' || effect.kind === 'run_test_step' || effect.kind === 'integrate';
 }
 
 /**
- * Crash-only boot recovery (AD-18): every live Stage failed `restart` through the normal retry
- * policy, then every pending effect re-executed, except a Stage launch whose row is no longer
- * `starting`, which is marked `done` without launching.
+ * Crash-only boot recovery (AD-18): every live Stage failed `restart`, and its Task's current one
+ * relaunched as the same attempt, using no retry; then every pending effect re-executed, except a
+ * Stage launch whose row is no longer `starting`, which is marked `done` without launching.
  *
  * Runs before the caller attaches the commit hook, so an effect committed inside this drain (a
  * relaunch that failed, a wait notice) stays `pending`: the caller attaches the hook, then drains again.
@@ -54,10 +52,10 @@ export async function recover(deps: RecoveryDeps): Promise<RecoveryReport> {
   for (const stage of live) {
     // The launch of a Stage about to be failed must never run, even if a drain starts right after the commit.
     retireLaunchesOf(stage.id);
-    await coordinator.applyEvent(stage.task_id, { type: 'stage_failed', stage_id: stage.id, reason: RESTART });
+    await coordinator.applyEvent(stage.task_id, { type: 'stage_failed', stage_id: stage.id, reason: STAGE_RESTART });
     // A row the Task no longer points at is stale to the Coordinator; close it directly so it never reads as live.
     if (isLiveStage(store.getStage(stage.id))) {
-      store.updateStage(stage.id, { status: 'failed', reason: RESTART, ended_at: clock.now().toISOString() });
+      store.updateStage(stage.id, { status: 'failed', reason: STAGE_RESTART, ended_at: clock.now().toISOString() });
     }
     log.info({ event: 'stage_restarted', task_id: stage.task_id, stage_id: stage.id, role: stage.role, attempt: stage.attempt }, 'stage_restarted');
   }

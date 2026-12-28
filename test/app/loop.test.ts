@@ -328,7 +328,7 @@ describe('the implement, validate and triage loop (CAP-13, CAP-19, CAP-20)', () 
 
     h.tap('Raise budget +2');
     await vi.waitFor(() => expect(h.daemon.store.getTask(h.task.id)?.state).toBe('implementing'));
-    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ budget_limit: 3, budget_used: 1, stuck_reason: null });
+    expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ budget_limit: 3, budget_used: 2, stuck_reason: null });
     await vi.waitFor(() => expect(h.toasts()).toEqual([STUCK_TOAST.raised(2)]));
     await vi.waitFor(() => expect(h.buttons()).toEqual([]));
     expect(String(h.stuckCard()['text']).endsWith('Lap 1: added the timer\n\n⏳ Budget +2 · resuming')).toBe(true);

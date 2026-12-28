@@ -25,8 +25,10 @@ import {
   type PeekVisual,
 } from '../adapters/telegram/cards/read-replies.ts';
 import type { CallbackCommand, CommandHandler, CommandInput } from '../adapters/telegram/poller.ts';
+import { isMergedToMain, OPEN_REVIEW_STATES } from '../core/coordinator/scheduler.ts';
 import { STAGE_ROLES } from '../core/coordinator/transitions.ts';
 import { currentRows, extensionOf, MAX_UPLOAD_BYTES, VIDEO_EXTENSIONS } from '../core/domain/evidence.ts';
+import { STAGE_RESTART } from '../core/domain/stage.ts';
 import { projectDisplayName, TASK_STATES, type Project, type Task } from '../core/domain/task.ts';
 import type { OutboxDraft } from '../core/domain/telegram.ts';
 import type { AgentRunner } from '../core/ports/agent-runner.ts';
@@ -60,6 +62,7 @@ export interface ReadCommandsOptions {
     | 'taskByNo'
     | 'tasksInStates'
     | 'queuedTasks'
+    | 'dependenciesOf'
     | 'getStage'
     | 'stagesOfTask'
     | 'stepRunsOfStage'
@@ -285,7 +288,14 @@ export class ReadCommands {
         name: projectDisplayName(other.name),
         running: all.filter((task) => task.project_id === other.id && RUNNING_STATES.includes(task.state)).length,
       }));
-    this.#reply(input.chatId, () => statusReply({ tasks, links, elsewhere }, input.messageId));
+    const openReviews = all.filter((task) => OPEN_REVIEW_STATES.includes(task.state)).length;
+    const blockers = new Map<string, number[]>();
+    for (const task of tasks) {
+      if (task.state !== 'waiting_on_dependencies') continue;
+      const waiting = this.#store.dependenciesOf(task.id).filter((dep) => !isMergedToMain(dep));
+      blockers.set(task.id, waiting.flatMap((dep) => (dep.task_no === null ? [] : [dep.task_no])).sort((a, b) => a - b));
+    }
+    this.#reply(input.chatId, () => statusReply({ tasks, links, elsewhere, openReviews, blockers }, input.messageId));
   }
 
   // ------------------------------------------------------------------------------------------- /cost
@@ -359,7 +369,9 @@ export class ReadCommands {
     const candidates: Array<{ at: string; file_path: string; caption: string }> = [];
     const runIds = new Set<string>();
     for (const stage of stages) {
-      candidates.push({ at: stage.created_at, file_path: join(this.#dataDir, 'stages', `${stage.id}.jsonl`), caption: `${roleName(stage.role)} · attempt ${stage.attempt}` });
+      // A restart relaunches the same attempt (AD-18): the interrupted transcript says so, or the two captions would match.
+      const interrupted = stage.reason === STAGE_RESTART ? ' · restart' : '';
+      candidates.push({ at: stage.created_at, file_path: join(this.#dataDir, 'stages', `${stage.id}.jsonl`), caption: `${roleName(stage.role)} · attempt ${stage.attempt}${interrupted}` });
       for (const run of this.#store.stepRunsOfStage(stage.id)) {
         runIds.add(run.id);
         candidates.push({ at: run.started_at, file_path: join(this.#dataDir, 'steps', run.id, 'log'), caption: `${run.step} log` });
