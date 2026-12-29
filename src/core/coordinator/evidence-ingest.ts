@@ -26,6 +26,8 @@ export interface IngestInput {
   demo?: EvidenceDemo | null | undefined;
   /** The Task's active criteria. */
   criteria: readonly CriterionRow[];
+  /** A bootstrap Task proves every declared kind, so `degraded` does not stand in for one (CAP-3). */
+  bootstrap: boolean;
   /** `evidence_id`s of `prior/index.json`: the previous round's current rows. */
   priorIds: readonly string[];
   /** Each resolvable `name` and its file; a name that resolves to no regular file is absent. */
@@ -60,6 +62,14 @@ export function isRelativeName(name: string): boolean {
   return !name.split(/[\\/]/).includes('..');
 }
 
+/** Whether `artifact` gives `criterion` what the Owner approved (AD-8): its kind, or a Degraded stand-in outside a bootstrap. */
+function satisfiesKind(artifact: EvidenceArtifact, criterion: CriterionRow, bootstrap: boolean): boolean {
+  const required = criterion.required_evidence;
+  if (artifact.kind === required) return true;
+  if (artifact.kind === 'composite' && (required === 'screenshot' || required === 'render')) return true;
+  return !bootstrap && artifact.degraded !== null && artifact.degraded.trim() !== '';
+}
+
 function megabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
@@ -83,6 +93,15 @@ export function ingestEvidence(input: IngestInput): IngestResult {
   const covered = new Set(artifacts.map((artifact) => artifact.criterion_id));
   const uncovered = [...active].filter((id) => !covered.has(id));
   if (uncovered.length > 0) return { ok: false, reason: `no Evidence for ${uncovered.join(', ')}` };
+  const wrongKind = input.criteria.flatMap((criterion) => {
+    const own = artifacts.filter((artifact) => artifact.criterion_id === `AC${criterion.ac_no}`);
+    if (own.some((artifact) => satisfiesKind(artifact, criterion, input.bootstrap))) return [];
+    return [`AC${criterion.ac_no} needs a ${criterion.required_evidence}, got ${[...new Set(own.map((artifact) => artifact.kind))].join(', ')}`];
+  });
+  if (wrongKind.length > 0) {
+    const rule = input.bootstrap ? 'a bootstrap accepts no Degraded stand-in' : 'another kind must be marked Degraded with its reason';
+    return { ok: false, reason: `${wrongKind.join('; ')}; ${rule}` };
+  }
   const prior = new Set(input.priorIds);
   const screenshots = new Set(artifacts.filter((artifact) => artifact.kind === 'screenshot').map((artifact) => artifact.name));
   for (const artifact of artifacts) {

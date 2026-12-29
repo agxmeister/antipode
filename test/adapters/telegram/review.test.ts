@@ -10,7 +10,7 @@ import { ACCEPTED_LINE, CANCELLED_LINE, PAUSED_LINE, REREVIEW_LINE } from '../..
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
 import { EffectExecutor } from '../../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../../src/core/domain/effects.ts';
-import type { DemoRow, EvidenceRow } from '../../../src/core/domain/evidence.ts';
+import { inReviewOrder, type DemoRow, type EvidenceRow } from '../../../src/core/domain/evidence.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
 import type { Task } from '../../../src/core/domain/task.ts';
 import { fakeClock } from '../../helpers/clock.ts';
@@ -104,6 +104,27 @@ const buttons = (params: Record<string, unknown> | undefined): string[] => ((par
 const media = (tg: FakeTelegram) => tg.effective().filter((call) => ['sendPhoto', 'sendVideo', 'sendDocument', 'sendMessage'].includes(call.method));
 
 describe('the Review group (AD-10, DESIGN review-card)', () => {
+  it('a chain of links is sent oldest first, and a cycle still sends every row once', () => {
+    const row = (id: string, criterion_id: string, before_of: string | null) => ({ id, criterion_id, kind: 'screenshot' as const, before_of });
+    const ids = (rows: Array<ReturnType<typeof row>>) => inReviewOrder(rows).map((r) => r.id);
+    expect(ids([row('A', 'AC2', null), row('B', 'AC2', 'A'), row('C', 'AC1', 'B')])).toEqual(['A', 'B', 'C']);
+    expect(ids([row('A', 'AC1', 'B'), row('B', 'AC1', 'A')]).sort()).toEqual(['A', 'B']);
+  });
+
+  it('before/after messages go first: composites and linked pairs, before then after, then the rest by criterion (CAP-22, retro A14)', async () => {
+    const h = harness({ review_round: 2 });
+    const row = (criterion_id: string, caption: string, extra: Partial<EvidenceRow> = {}) => h.evidenceRow({ round: 2, criterion_id, caption, ...extra });
+    row('AC1', 'plain one');
+    const before = row('AC1', 'BEFORE');
+    row('AC2', 'plain two');
+    row('AC2', 'AFTER', { before_of: before.id });
+    row('AC2', 'composite', { kind: 'composite' });
+    row('AC1', 'after the last Review', { before_of: 'PRIOR' });
+    await h.notify('review', { round: 2 });
+    const captions = media(h.tg).slice(0, -1).map((call) => String(call.payload['caption']).replace(/^.*✅ /, ''));
+    expect(captions).toEqual(['after the last Review', 'BEFORE', 'AFTER', 'composite', 'plain one', 'plain two']);
+  });
+
   it('one silent media message per current row, ordered by AC then row order, then the loud card with Accept · Request changes', async () => {
     const h = harness();
     const shot = h.evidenceRow({ criterion_id: 'AC2', kind: 'screenshot', caption: 'the default is 90 s', degraded: 'emulator only' });

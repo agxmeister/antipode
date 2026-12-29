@@ -98,3 +98,24 @@ export function byCriterion<T extends { criterion_id: string }>(rows: readonly T
     .sort((a, b) => acNumber(a.row.criterion_id) - acNumber(b.row.criterion_id) || a.index - b.index)
     .map((entry) => entry.row);
 }
+
+/**
+ * The order Evidence is sent in (AD-8, CAP-22): before/after rows first (a `composite`, or linked by
+ * `before_of`), then the rest, each part by criterion. A before row of the same round goes ahead of its after.
+ */
+export function inReviewOrder<T extends Pick<EvidenceRow, 'id' | 'criterion_id' | 'kind' | 'before_of'>>(rows: readonly T[]): T[] {
+  const ordered = byCriterion(rows);
+  const byId = new Map(ordered.map((row) => [row.id, row]));
+  const seen = new Set<T>();
+  const placed: T[] = [];
+  const place = (row: T): void => {
+    if (seen.has(row)) return;
+    seen.add(row);
+    const before = row.before_of === null ? undefined : byId.get(row.before_of);
+    if (before !== undefined) place(before);
+    placed.push(row);
+  };
+  for (const row of ordered) if (row.kind === 'composite' || row.before_of !== null) place(row);
+  for (const row of ordered) place(row);
+  return placed;
+}

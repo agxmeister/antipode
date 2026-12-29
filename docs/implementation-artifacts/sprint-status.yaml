@@ -169,5 +169,6 @@ action_items:
     action: "A14: ingest checks Evidence kind against required_evidence; Validator requires before/after
       Evidence for a visible Correction, sent first; Implementer brief lists previous Evidence"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a14-evidence-correction-round.md; checking that a file matches its declared kind is deferred (deferred-work.md)"
     ref: "docs/planning-artifacts/sprint-change-proposal-2026-12-28.md"

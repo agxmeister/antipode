@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { byCriterion, currentRows, type EvidenceRow } from '../../../core/domain/evidence.ts';
+import { currentRows, inReviewOrder, type EvidenceRow } from '../../../core/domain/evidence.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { CAPTION_LIMIT, escapeHtml, fit, type CardEnv } from './card.ts';
@@ -34,13 +34,13 @@ export function evidenceMediaDraft(task: Task, taskNo: number, row: EvidenceRow,
 }
 
 /**
- * The media drafts of a round's current Evidence, ordered by `AC<n>`, then row order. None when the env
- * has no Evidence store or data dir.
+ * The media drafts of a round's current Evidence, before/after first, then by `AC<n>` (`inReviewOrder`).
+ * None when the env has no Evidence store or data dir.
  */
 export function evidenceMedia(task: Task, taskNo: number, round: number, env: CardEnv, draftRound: number | null = round): OutboxDraft[] {
   if (env.evidence === undefined || env.dataDir === undefined) return [];
   const dataDir = env.dataDir;
-  return byCriterion(currentRows(env.evidence.evidenceOf(task.id, round))).map((row) => evidenceMediaDraft(task, taskNo, row, dataDir, draftRound));
+  return inReviewOrder(currentRows(env.evidence.evidenceOf(task.id, round))).map((row) => evidenceMediaDraft(task, taskNo, row, dataDir, draftRound));
 }
 
 /** The newest round, from `review_round + 1` down, that has current Evidence rows; undefined when none has. */

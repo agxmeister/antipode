@@ -21,7 +21,8 @@
 //   steps              Recipe step names to run first through `antipod step <name>` (the Stage's PATH)
 //   verifyEvidence     answer as the Validator in Evidence mode: `{verdict?, shows?: boolean[], note?}`; one
 //                      `evidence_verdicts` entry per Evidence line of the brief (`- <id> · AC<n> · ...`),
-//                      `shows[i]` (default true) for the i-th; `shows: []` with `skip: n` drops the last n
+//                      `shows[i]` (default true) for the i-th; `shows: []` with `skip: n` drops the last n;
+//                      `extra` appends verdicts as given
 // Every launch appends `{argv, env, cwd, stdin, pid}` to `calls.jsonl` in the same directory.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -53,12 +54,17 @@ process.stdin.on('end', () => {
   }
   if (run.verifyEvidence) {
     const spec = run.verifyEvidence;
-    const ids = [...stdin.matchAll(/^- ([0-9A-HJKMNP-TV-Z]{26}) · /gm)].map((match) => match[1]);
+    // Only the Evidence to judge: after a Correction the brief also lists the previous Review's.
+    const judge = (stdin.split('### Evidence to judge')[1] ?? '').split('\n### ')[0];
+    const ids = [...judge.matchAll(/^- ([0-9A-HJKMNP-TV-Z]{26}) · /gm)].map((match) => match[1]);
     const judged = ids.slice(0, ids.length - (spec.skip ?? 0));
     run.structured_output = {
       verdict: spec.verdict ?? 'pass',
       findings: [],
-      evidence_verdicts: judged.map((id, i) => ({ evidence_id: id, shows_criterion: spec.shows?.[i] ?? true, note: spec.note ?? `shows it (${i + 1})` })),
+      evidence_verdicts: [
+        ...judged.map((id, i) => ({ evidence_id: id, shows_criterion: spec.shows?.[i] ?? true, note: spec.note ?? `shows it (${i + 1})` })),
+        ...(spec.extra ?? []),
+      ],
     };
   }
   play();

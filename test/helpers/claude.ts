@@ -26,7 +26,7 @@ export interface FakeRun {
   /** Recipe steps to run through `antipod step` before the result. */
   steps?: string[];
   /** Answer as the Validator in Evidence mode, one verdict per Evidence line of the brief. */
-  verifyEvidence?: { verdict?: 'pass' | 'blocking' | 'nonblocking'; shows?: boolean[]; note?: string; skip?: number };
+  verifyEvidence?: { verdict?: 'pass' | 'blocking' | 'nonblocking'; shows?: boolean[]; note?: string; skip?: number; extra?: Array<{ evidence_id: string; shows_criterion: boolean; note: string }> };
 }
 
 /** What the fake recorded about one launch. */

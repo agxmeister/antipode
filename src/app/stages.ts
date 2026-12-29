@@ -4,7 +4,7 @@ import type { RoleConfigResolver, RoleVars } from '../adapters/claude-cli/role-c
 import { INTAKE_ROLE, type Coordinator, type EventRows } from '../core/coordinator/coordinator.ts';
 import { sortedCriteria } from '../core/coordinator/drafts.ts';
 import { activeCriteria, branchName, slugOf, type ContractRow, type CriterionRow, type DraftQuestionRow, type IntakeMessageRow } from '../core/domain/contract.ts';
-import { lapsOf, lastLapOf, normalizeCriterionId, triageCause, type IntegrationFailureNote, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
+import { correctionOf, evidenceRefusalOf, lapsOf, lastLapOf, normalizeCriterionId, triageCause, type EvidenceRefusal, type IntegrationFailureNote, type Lap, type LastLap, type ParkedFinding } from '../core/domain/loop.ts';
 import { EVIDENCE_KINDS, type Recipe } from '../core/domain/recipe.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
@@ -18,7 +18,7 @@ import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import type { EvidenceStore } from '../core/ports/evidence-store.ts';
-import { currentRows, evidenceTaskDir, type EvidenceRow } from '../core/domain/evidence.ts';
+import { currentRows, evidenceFileName, evidenceTaskDir, type EvidenceRow } from '../core/domain/evidence.ts';
 import { systemClock } from './clock.ts';
 import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evidence.ts';
 import { messageSource } from './intake.ts';
@@ -301,9 +301,10 @@ export class Stages {
     await Promise.allSettled(live.map((entry) => entry.done));
   }
 
-  async #deliver(stage: Stage, schema: OutputSchemaName, output: unknown, usage: StageUsage | null, fields: Record<string, unknown>): Promise<void> {
+  async #deliver(stage: Stage, schema: OutputSchemaName, result: unknown, usage: StageUsage | null, fields: Record<string, unknown>): Promise<void> {
     const task = this.#options.store.getTask(stage.task_id);
     if (task === undefined) return;
+    const output = schema === 'validator' && task.state === 'verifying' ? this.#withoutPriorVerdicts(task, result as ValidatorOutput) : result;
     const evidenceIds = task.state === 'verifying' ? this.#roundRows(task).map((row) => row.id) : [];
     let event = eventForOutput(schema, task.state, output, stage.id, usage, evidenceIds);
     let rows: EventRows | undefined;
@@ -345,6 +346,14 @@ export class Stages {
         if (findings.length > 0) store.insertParkedFindings(t.id, stage.id, findings, (this.#options.clock ?? systemClock).now().toISOString());
       }
     });
+  }
+
+  /** The Evidence-mode output without verdicts on the previous Review's Evidence, which the brief lists only to compare with. */
+  #withoutPriorVerdicts(task: Task, output: ValidatorOutput): ValidatorOutput {
+    const { evidence } = this.#options;
+    if (evidence === undefined || output.evidence_verdicts === undefined) return output;
+    const prior = new Set(priorRows(evidence, task).map((row) => row.id));
+    return { ...output, evidence_verdicts: output.evidence_verdicts.filter((verdict) => !prior.has(verdict.evidence_id)) };
   }
 
   /** The current rows of the round being produced (`review_round + 1`, AD-16). */
@@ -500,14 +509,30 @@ export class Stages {
       kind: row.kind,
       caption: row.caption,
       degraded: row.degraded,
+      before_of: row.before_of,
       file: realPath(join(dataDir, row.path)),
     });
-    const rejected = lastLap?.evidenceRejected;
+    const refusal = stage.role === EVIDENCE_PRODUCER_ROLE ? evidenceRefusalOf(events, stages) : undefined;
+    const rejected = refusal?.evidenceRejected ?? lastLap?.evidenceRejected;
+    const correction = correctionOf(events);
+    const ownPrior = task.task_no === null ? undefined : realPath(priorDir(dataDir, project.name, task.task_no));
     return {
       verifying: task.state === 'verifying',
       evidence: task.state === 'verifying' ? round.map(line) : [],
-      prior: evidence === undefined ? [] : priorRows(evidence, task).map((row) => ({ evidence_id: row.id, criterion_id: row.criterion_id, kind: row.kind })),
-      ...(task.task_no === null ? {} : { priorDir: realPath(priorDir(dataDir, project.name, task.task_no)) }),
+      prior:
+        evidence === undefined || ownPrior === undefined
+          ? []
+          : priorRows(evidence, task).map((row) => ({
+              evidence_id: row.id,
+              criterion_id: row.criterion_id,
+              kind: row.kind,
+              caption: row.caption,
+              degraded: row.degraded,
+              file: join(ownPrior, evidenceFileName(row)),
+            })),
+      ...(ownPrior === undefined ? {} : { priorDir: ownPrior }),
+      ...(correction === undefined ? {} : { correction }),
+      ...(refusal === undefined ? {} : { refusal }),
       ...(rejected === undefined ? {} : { rejected: rejectedEvidence(rejected, round) }),
       role: stage.role,
       title,
@@ -764,6 +789,10 @@ export interface LoopBrief {
   prior?: readonly PriorEntry[];
   /** The real path of `ANTIPOD_PRIOR`. */
   priorDir?: string;
+  /** The Owner's Correction this round answers, until the next Review: for the Evidence Producer and the Evidence-mode Validator (AD-8). */
+  correction?: string;
+  /** For the Evidence Producer: why the Task's latest Evidence was refused, if it was. */
+  refusal?: EvidenceRefusal;
   /** Each Evidence artifact the last Evidence-mode Validator did not accept, with its note. */
   rejected?: readonly RejectedEvidence[];
   /** For the Evidence Producer: the Recipe's `demo` step, or null when the Recipe declares no Demo. */
@@ -780,6 +809,8 @@ export interface EvidenceLine {
   kind: string;
   caption: string;
   degraded: string | null;
+  /** The `evidence_id` of the before image this artifact is the after of. */
+  before_of: string | null;
   /** Absolute real path of the file. */
   file: string;
 }
@@ -788,6 +819,10 @@ export interface PriorEntry {
   evidence_id: string;
   criterion_id: string;
   kind: string;
+  caption: string;
+  degraded: string | null;
+  /** Absolute path of its copy in `ANTIPOD_PRIOR`. */
+  file: string;
 }
 
 export interface RejectedEvidence {
@@ -864,7 +899,7 @@ function integrationLines(note: IntegrationFailureNote): string[] {
 }
 
 /** What the Evidence Producer and Validator lap left for the Implementer (AD-8): a failed ingest or rejected Evidence. */
-function evidenceLines(lap: LastLap, rejected: readonly RejectedEvidence[] | undefined): string[] {
+function evidenceLines(lap: EvidenceRefusal, rejected: readonly RejectedEvidence[] | undefined): string[] {
   const lines: string[] = [];
   if (lap.evidenceMissing !== undefined) lines.push(`The Evidence Producer's output was refused: ${lap.evidenceMissing}`, '');
   const output = lap.evidenceRejected;
@@ -878,12 +913,69 @@ function evidenceLines(lap: LastLap, rejected: readonly RejectedEvidence[] | und
   return lines;
 }
 
+/** One Evidence row of a brief; a caption or reason never breaks out of its line. */
+function evidenceLine(id: string, row: Pick<EvidenceLine, 'criterion_id' | 'kind' | 'caption' | 'degraded' | 'file'>, beforeOf: string | null = null): string {
+  const flat = (text: string): string => text.trim().replace(/\s+/g, ' ');
+  const degraded = row.degraded === null ? '' : ` · degraded: ${flat(row.degraded)}`;
+  const before = beforeOf === null ? '' : ` · before_of: ${beforeOf}`;
+  return `- ${id} · ${row.criterion_id} · ${row.kind} · ${flat(row.caption)}${degraded}${before} · ${row.file}`;
+}
+
+function priorEntryLines(prior: readonly PriorEntry[]): string[] {
+  return prior.map((entry) => evidenceLine(entry.evidence_id, entry));
+}
+
+/** The Evidence the Owner saw when they asked for the Correction (CAP-28), for the Implementer. */
+function reviewedLines(prior: readonly PriorEntry[]): string[] {
+  if (prior.length === 0) return [];
+  return ['### Previous Evidence', '', 'What the Owner saw in the last Review, before the Correction; open the files it is about.', ...priorEntryLines(prior), ''];
+}
+
+/** What counts as before/after Evidence (AD-8, DESIGN `before-after-composite`), as the Producer and the Validator read it. */
+const BEFORE_AFTER_FORMS = [
+  '- a `composite`;',
+  '- or a labelled pair in the same list, the after image with `before_of` naming the before one;',
+  '- or, for a video, the new one with `before_of` naming the previous one.',
+];
+
+/** What the Evidence Producer must show after a Correction (CAP-22). */
+function producerCorrectionLines(correction: string | undefined): string[] {
+  if (correction === undefined) return [];
+  return [
+    '### Correction',
+    '',
+    `This round answers a Correction from the Owner: ${correction}`,
+    '',
+    'If it changed something visible, show that before and after against the previous Evidence:',
+    ...BEFORE_AFTER_FORMS,
+    'Without it the Validator rejects the Evidence.',
+    '',
+  ];
+}
+
+/** What the Evidence-mode Validator must check after a Correction (AD-8, CAP-22). */
+function verifierCorrectionLines(correction: string | undefined, prior: readonly PriorEntry[]): string[] {
+  if (correction === undefined) return [];
+  return [
+    '### Correction',
+    '',
+    `This round answers a Correction from the Owner: ${correction}`,
+    '',
+    'If it changed something visible, at least one artifact above must show that before and after against the previous Evidence:',
+    ...BEFORE_AFTER_FORMS,
+    'If none does, report a blocking finding that says what is missing, with verdict `blocking`.',
+    'If it changed nothing visible, no before/after is needed.',
+    '',
+    ...(prior.length === 0 ? [] : ["The previous Review's Evidence, to compare with; give no verdict for it:", ...priorEntryLines(prior), '']),
+  ];
+}
+
 function priorLines(brief: LoopBrief): string[] {
   const prior = brief.prior ?? [];
   if (prior.length === 0) return ['`ANTIPOD_PRIOR` is empty: this is the first Review round.', ''];
   return [
     `\`ANTIPOD_PRIOR\`${brief.priorDir === undefined ? '' : ` (${brief.priorDir})`} holds the previous Review's Evidence as \`<evidence_id>.<ext>\`, listed in \`prior/index.json\`:`,
-    ...prior.map((entry) => `- ${entry.evidence_id} · ${entry.criterion_id} · ${entry.kind}`),
+    ...priorEntryLines(prior),
     '',
   ];
 }
@@ -940,6 +1032,7 @@ export function renderLoopBrief(brief: LoopBrief): string {
         if (lap.triageReason !== undefined) lines.push(`Triage's reason: ${lap.triageReason}`, '');
         lines.push(...evidence);
       }
+      if (lap?.correction !== undefined) lines.push(...reviewedLines(brief.prior ?? []));
       if (brief.parked.length > 0) {
         lines.push('### Parked findings', '', 'These wait in the Parking Lot for the Owner; do not work on them.', ...brief.parked.map((p) => `- P${p.p_no} ${p.criterion_id}: ${p.note}`), '');
       }
@@ -956,11 +1049,8 @@ export function renderLoopBrief(brief: LoopBrief): string {
           '',
         );
         if (evidence.length === 0) lines.push('(no Evidence)');
-        for (const row of evidence) {
-          const degraded = row.degraded === null ? '' : ` · degraded: ${row.degraded}`;
-          lines.push(`- ${row.id} · ${row.criterion_id} · ${row.kind} · ${row.caption}${degraded} · ${row.file}`);
-        }
-        lines.push('');
+        for (const row of evidence) lines.push(evidenceLine(row.id, row, row.before_of));
+        lines.push('', ...verifierCorrectionLines(brief.correction, brief.prior ?? []));
         break;
       }
       lines.push(
@@ -978,11 +1068,17 @@ export function renderLoopBrief(brief: LoopBrief): string {
       lines.push(
         '### What to produce',
         '',
-        'At least one artifact for every criterion above, of the kind it requires. Each `name` is relative to the `ANTIPOD_OUT`',
+        'At least one artifact for every criterion above, of the kind it requires (a `composite` also counts as a `screenshot` or `render`).',
+        brief.bootstrap === true
+          ? 'This is a bootstrap: every kind must really be produced, and an artifact marked `degraded` does not stand in for one.'
+          : 'If you cannot produce that kind, give the closest one and mark it `degraded` with the reason; unmarked, it is refused.',
+        'Each `name` is relative to the `ANTIPOD_OUT`',
         'of a step you ran (`antipod step evidence`); `antipod-evidence ... --out <ANTIPOD_OUT>/<file>` writes there too.',
         'Files are at most 50 MB; videos are .mp4 (or .mov, .m4v) of at most 60 s.',
         '',
         ...priorLines(brief),
+        ...producerCorrectionLines(brief.correction),
+        ...(brief.refusal === undefined ? [] : ['### Why the last Evidence was refused', '', ...evidenceLines(brief.refusal, brief.rejected)]),
         ...demoLines(brief.demoStep),
       );
       break;

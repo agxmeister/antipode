@@ -100,6 +100,7 @@ export class Evidence {
       artifacts,
       demo,
       criteria: activeCriteria(sortedCriteria(this.#store.criteriaOf(task.id))),
+      bootstrap: task.kind === 'bootstrap',
       priorIds: priorRows(this.#evidence, task).map((row) => row.id),
       files,
       taskId: task.id,

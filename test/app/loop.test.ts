@@ -582,6 +582,56 @@ describe('Evidence production, ingest and verification (CAP-21, CAP-22, CAP-23, 
     expect(round2.find((row) => row.criterion_id === 'AC1')?.before_of).toBe(before.id);
   }, 60_000);
 
+  it('a Correction reaches every Stage until the next Review, also after its Evidence was rejected for lacking before/after (CAP-22, CAP-28, retro A14)', async () => {
+    const note = 'make the timer bigger';
+    const h = await harness([done('added the timer'), verdict('pass'), produce(), verify(), HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    await h.start();
+    await vi.waitFor(() => expect(h.stateOf()).toBe('in_review'), { timeout: 20_000 });
+    const before = rows(h).find((row) => row.criterion_id === 'AC2')!;
+    const linked = artifacts().map((item) => (item.criterion_id === 'AC2' ? { ...item, before_of: before.id } : item));
+    const missing = { criterion_id: 'AC2', blocking: true, note: 'nothing shows the timer before and after' };
+    setFakeRuns(h.fake, [
+      ...[done('added the timer'), verdict('pass'), produce(), verify()],
+      ...[done('timer enlarged'), verdict('pass'), produce(), verdict('blocking', [missing])],
+      // It also judges the previous image, which the brief lists only to compare with: that verdict is dropped.
+      ...[done('kept it'), verdict('pass'), produce(linked), { verifyEvidence: { extra: [{ evidence_id: before.id, shows_criterion: false, note: 'too small' }] } }, HOLD],
+    ]);
+    await h.daemon.coordinator.applyEvent(h.task.id, { type: 'correction', note });
+    await vi.waitFor(() => expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'in_review', review_round: 2 }), { timeout: 20_000 });
+    expect(appliedTypes(h)).toContain('evidence_rejected');
+
+    const priorFile = join(realpathSync(join(h.daemon.paths.data, 'prior', 'training', String(h.task.task_no))), `${before.id}.png`);
+    const priorLine = `- ${before.id} · AC2 · screenshot · the default is 90 s · degraded: emulator only · ${priorFile}`;
+    const briefs = h.briefs();
+    // Implementer, Branch Validator, Evidence Producer, Evidence Validator: the first lap after the Correction, then the second.
+    for (const lap of [4, 8]) {
+      expect(briefs[lap]).toContain(`Correction from the Owner: ${note}`);
+      expect(briefs[lap]).toContain(priorLine);
+      expect(briefs[lap + 1]).not.toContain(note);
+      for (const stage of [lap + 2, lap + 3]) {
+        expect(briefs[stage]).toContain(`This round answers a Correction from the Owner: ${note}`);
+        expect(briefs[stage]).toContain(priorLine);
+      }
+    }
+    expect(briefs[8]).toContain('- AC2: nothing shows the timer before and after');
+    // The Producer learns what was wrong, though an Implementer ran in between.
+    expect(briefs[6]).not.toContain('Why the last Evidence was refused');
+    expect(briefs[10]).toContain('### Why the last Evidence was refused');
+    expect(briefs[10]).toContain('- AC2: nothing shows the timer before and after');
+    expect(briefs[11]).toContain(`before_of: ${before.id}`);
+  }, 60_000);
+
+  it('unmarked Evidence of another kind sends the Task back with the approved kind named (CAP-21, retro A14)', async () => {
+    const wrong = artifacts().map((item) => (item.criterion_id === 'AC1' ? { ...item, name: 'shots/default.png', kind: 'screenshot' } : item));
+    const h = await harness([done('added the timer'), verdict('pass'), produce(wrong), done('nothing to change'), verdict('pass'), HOLD], { recipe: EVIDENCE_RECIPE, evidence: EVIDENCE_FILES });
+    await h.start();
+    await vi.waitFor(() => expect(h.briefs()).toHaveLength(6), { timeout: 20_000 });
+    expect(appliedTypes(h)).toContain('evidence_missing');
+    expect(rows(h)).toEqual([]);
+    expect(h.briefs()[5]).toContain('AC1 needs a screencast, got screenshot');
+    expect(h.briefs()[3]).toContain('AC1 needs a screencast, got screenshot');
+  });
+
   it('a listed name that is a symlink out of ANTIPOD_OUT is refused and nothing is copied', async () => {
     const outside = join(mkdtempSync(join(tmpdir(), 'antipod-outside-')), 'secret.png');
     writeFileSync(outside, 'not step output');

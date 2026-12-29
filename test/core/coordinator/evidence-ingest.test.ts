@@ -5,9 +5,11 @@ import type { EvidenceArtifact } from '../../../src/core/domain/stage-output/evi
 
 const MB = 1024 * 1024;
 
-function criterion(acNo: number): CriterionRow {
-  return { task_id: 't', ac_no: acNo, text: `criterion ${acNo}`, required_evidence: 'screenshot', infeasible_wanted: null, infeasible_proposal: null, status: 'active' };
+function criterion(acNo: number, kind: CriterionRow['required_evidence'] = 'screenshot'): CriterionRow {
+  return { task_id: 't', ac_no: acNo, text: `criterion ${acNo}`, required_evidence: kind, infeasible_wanted: null, infeasible_proposal: null, status: 'active' };
 }
+
+const SCREENCAST_FIRST = [criterion(1, 'screencast'), criterion(2)];
 
 function artifact(name: string, criterionId: string, extra: Partial<EvidenceArtifact> = {}): EvidenceArtifact {
   return { name, criterion_id: criterionId, kind: 'screenshot', degraded: null, caption: `shows ${criterionId}`, ...extra };
@@ -21,6 +23,7 @@ function input(artifacts: EvidenceArtifact[], files: Record<string, Partial<Inge
   return {
     artifacts,
     criteria: [criterion(1), criterion(2)],
+    bootstrap: false,
     priorIds: [],
     files: map,
     taskId: 't',
@@ -41,7 +44,7 @@ function reason(result: ReturnType<typeof ingestEvidence>): string {
 
 describe('ingestEvidence (AD-8 checks in order)', () => {
   it('happy: one row per artifact under r<round>, superseded false, the source path kept for the copy', () => {
-    const result = ingestEvidence(input([artifact('timer.mp4', 'AC1', { kind: 'screencast' }), artifact('shots/default.PNG', 'AC2', { degraded: 'emulator only' })]));
+    const result = ingestEvidence(input([artifact('timer.mp4', 'AC1', { kind: 'screencast' }), artifact('shots/default.PNG', 'AC2', { degraded: 'emulator only' })], {}, { criteria: SCREENCAST_FIRST }));
     expect(result).toEqual({
       ok: true,
       artifacts: [
@@ -71,6 +74,34 @@ describe('ingestEvidence (AD-8 checks in order)', () => {
     expect(reason(ingestEvidence(input([artifact('a.png', 'AC1')])))).toBe('no Evidence for AC2');
   });
 
+  it('another kind is refused, naming the approved one, unless an artifact of that criterion is Degraded (AD-8, CAP-21, retro A14)', () => {
+    const only = { criteria: [criterion(1, 'screencast')] };
+    const log = (degraded: string | null) => artifact('test.log', 'AC1', { kind: 'test_result', degraded });
+    expect(reason(ingestEvidence(input([log(null)], {}, only)))).toBe('AC1 needs a screencast, got test_result; another kind must be marked Degraded with its reason');
+    expect(reason(ingestEvidence(input([log('  ')], {}, only)))).toContain('AC1 needs a screencast');
+    expect(ingestEvidence(input([log('no emulator video here')], {}, only)).ok).toBe(true);
+    // One artifact of the approved kind is enough; the others are extra.
+    expect(ingestEvidence(input([log(null), artifact('a.mp4', 'AC1', { kind: 'screencast' })], {}, only)).ok).toBe(true);
+    // A Degraded artifact of one criterion says nothing about another.
+    const both = { criteria: [criterion(1, 'screencast'), criterion(2, 'render')] };
+    expect(reason(ingestEvidence(input([log('no video'), artifact('b.png', 'AC2')], {}, both)))).toContain('AC2 needs a render, got screenshot');
+  });
+
+  it('a composite counts as a screenshot or a render, and as nothing else', () => {
+    const composite = [artifact('c.png', 'AC1', { kind: 'composite' })];
+    const ok = (kind: CriterionRow['required_evidence']) => ingestEvidence(input(composite, {}, { criteria: [criterion(1, kind)] })).ok;
+    expect([ok('screenshot'), ok('render'), ok('composite')]).toEqual([true, true, true]);
+    expect([ok('screencast'), ok('test_result'), ok('measurement'), ok('file')]).toEqual([false, false, false, false]);
+  });
+
+  it('in a bootstrap Degraded does not stand in for a kind, but the right kind may be Degraded (CAP-3)', () => {
+    const boot = { criteria: [criterion(1, 'screencast')], bootstrap: true };
+    expect(reason(ingestEvidence(input([artifact('test.log', 'AC1', { kind: 'test_result', degraded: 'no video' })], {}, boot)))).toBe(
+      'AC1 needs a screencast, got test_result; a bootstrap accepts no Degraded stand-in',
+    );
+    expect(ingestEvidence(input([artifact('a.mp4', 'AC1', { kind: 'screencast', degraded: 'low frame rate' })], {}, boot)).ok).toBe(true);
+  });
+
   it('a name outside ANTIPOD_OUT or not found in any step output is refused first', () => {
     expect(reason(ingestEvidence(input([artifact('../x.png', 'AC1'), artifact('b.png', 'AC2')])))).toContain('not a path relative to ANTIPOD_OUT');
     expect(reason(ingestEvidence(input([artifact('/etc/passwd', 'AC1'), artifact('b.png', 'AC2')])))).toContain('not a path relative');
@@ -92,13 +123,13 @@ describe('ingestEvidence (AD-8 checks in order)', () => {
 
   it('too long: a 61 s mp4 is refused with its duration; an unreadable one too', () => {
     const artifacts = [artifact('a.mp4', 'AC1', { kind: 'screencast' }), artifact('b.png', 'AC2')];
-    expect(reason(ingestEvidence(input(artifacts, { 'a.mp4': { durationS: 61 } })))).toBe('a.mp4 lasts 61.0 s; the limit is 60 s');
-    expect(reason(ingestEvidence(input(artifacts, { 'a.mp4': { durationS: null } })))).toBe('the duration of a.mp4 cannot be read');
-    expect(ingestEvidence(input(artifacts, { 'a.mp4': { durationS: 60 } })).ok).toBe(true);
+    expect(reason(ingestEvidence(input(artifacts, { 'a.mp4': { durationS: 61 } }, { criteria: SCREENCAST_FIRST })))).toBe('a.mp4 lasts 61.0 s; the limit is 60 s');
+    expect(reason(ingestEvidence(input(artifacts, { 'a.mp4': { durationS: null } }, { criteria: SCREENCAST_FIRST })))).toBe('the duration of a.mp4 cannot be read');
+    expect(ingestEvidence(input(artifacts, { 'a.mp4': { durationS: 60 } }, { criteria: SCREENCAST_FIRST })).ok).toBe(true);
   });
 
   it('a .webm, .mkv or .avi is refused as not playable inline', () => {
-    expect(reason(ingestEvidence(input([artifact('a.webm', 'AC1', { kind: 'screencast' }), artifact('b.png', 'AC2')])))).toContain('.webm video, which Telegram cannot play inline');
+    expect(reason(ingestEvidence(input([artifact('a.webm', 'AC1', { kind: 'screencast' }), artifact('b.png', 'AC2')], {}, { criteria: SCREENCAST_FIRST })))).toContain('.webm video, which Telegram cannot play inline');
   });
 
   it('bad before_of: an unknown id is refused; a prior id or a screenshot name is accepted, the name stored as its id', () => {

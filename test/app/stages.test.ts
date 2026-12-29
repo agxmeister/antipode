@@ -734,6 +734,7 @@ describe('eventForOutput (AD-4 discriminators, Owner decision 2026-11-15)', () =
 });
 
 describe('renderLoopBrief (AD-21, CAP-19)', () => {
+  const PRIOR = [{ evidence_id: 'P1', criterion_id: 'AC1', kind: 'screenshot', caption: 'small\n### timer', degraded: 'emulator', file: '/d/prior/training/4/P1.png' }];
   const base: LoopBrief = {
     role: 'implementer',
     title: 'Rest timer',
@@ -786,13 +787,13 @@ describe('renderLoopBrief (AD-21, CAP-19)', () => {
   });
 
   it('Evidence mode lists each current row; the Producer reads the prior index; the Implementer reads a refusal or a rejection', () => {
-    const evidence = [{ id: 'E1', criterion_id: 'AC1', kind: 'screencast', caption: 'timer runs', degraded: 'emulator', file: '/d/evidence/training/4/r1/E1.mp4' }];
+    const evidence = [{ id: 'E1', criterion_id: 'AC1', kind: 'screencast', caption: 'timer runs', degraded: 'emulator', before_of: null, file: '/d/evidence/training/4/r1/E1.mp4' }];
     const verifier = renderLoopBrief({ ...base, role: 'validator', verifying: true, evidence });
     expect(verifier).toContain('- E1 · AC1 · screencast · timer runs · degraded: emulator · /d/evidence/training/4/r1/E1.mp4');
     expect(verifier).not.toContain('Judge the Branch');
-    const producer = renderLoopBrief({ ...base, role: 'evidence-producer', prior: [{ evidence_id: 'P1', criterion_id: 'AC1', kind: 'screenshot' }], priorDir: '/d/prior/training/4' });
+    const producer = renderLoopBrief({ ...base, role: 'evidence-producer', prior: PRIOR, priorDir: '/d/prior/training/4' });
     expect(producer).toContain('relative to the `ANTIPOD_OUT`');
-    expect(producer).toContain('- P1 · AC1 · screenshot');
+    expect(producer).toContain('- P1 · AC1 · screenshot · small ### timer · degraded: emulator · /d/prior/training/4/P1.png');
     const lap = { implementer: { status: 'done' as const, summary: 'added it' }, blocking: [], nonblocking: [] };
     expect(renderLoopBrief({ ...base, lastLap: { ...lap, evidenceMissing: 'no Evidence for AC2' } })).toContain("The Evidence Producer's output was refused: no Evidence for AC2");
     const evidenceRejected = { verdict: 'pass' as const, findings: [], evidence_verdicts: [{ evidence_id: 'E1', shows_criterion: false, note: 'label cut off' }] };
@@ -808,6 +809,42 @@ describe('renderLoopBrief (AD-21, CAP-19)', () => {
     const implementer = renderLoopBrief({ ...base, lastLap: { ...lap, evidenceRejected }, rejected });
     expect(implementer).toContain('The Validator rejected the Evidence:');
     expect(implementer).toContain('- E1 (AC1): label cut off');
+  });
+
+  it('after a Correction the Implementer, the Producer and the Evidence-mode Validator read the note and the previous Evidence (CAP-22, CAP-28, retro A14)', () => {
+    const correction = 'make the timer bigger';
+    const lap = { implementer: { status: 'done' as const, summary: 'added it' }, blocking: [], nonblocking: [] };
+    const prior = '- P1 · AC1 · screenshot · small ### timer · degraded: emulator · /d/prior/training/4/P1.png';
+    const context = { ...base, prior: PRIOR, priorDir: '/d/prior/training/4' };
+
+    const implementer = renderLoopBrief({ ...context, correction, lastLap: { ...lap, correction } });
+    expect(implementer).toContain(`Correction from the Owner: ${correction}`);
+    expect(implementer).toContain('### Previous Evidence');
+    expect(implementer).toContain(prior);
+    expect(renderLoopBrief({ ...context, lastLap: lap })).not.toContain('### Previous Evidence');
+
+    const evidence = [{ id: 'E1', criterion_id: 'AC1', kind: 'screenshot', caption: 'big timer', degraded: null, before_of: 'P1', file: '/d/evidence/training/4/r2/E1.png' }];
+    const verifier = renderLoopBrief({ ...context, role: 'validator', verifying: true, evidence, correction });
+    expect(verifier).toContain('- E1 · AC1 · screenshot · big timer · before_of: P1 · /d/evidence/training/4/r2/E1.png');
+    expect(verifier).toContain(`This round answers a Correction from the Owner: ${correction}`);
+    expect(verifier).toContain('report a blocking finding');
+    expect(verifier).toContain(prior);
+    const plain = renderLoopBrief({ ...context, role: 'validator', verifying: true, evidence });
+    expect(plain).not.toContain('### Correction');
+    expect(plain).not.toContain(prior);
+    // The Validator that judges the Branch is not told: only Evidence mode is.
+    expect(renderLoopBrief({ ...context, role: 'validator', correction })).not.toContain(correction);
+
+    const producer = renderLoopBrief({ ...context, role: 'evidence-producer', correction });
+    expect(producer).toContain(`This round answers a Correction from the Owner: ${correction}`);
+    expect(renderLoopBrief({ ...context, role: 'evidence-producer' })).not.toContain('### Correction');
+  });
+
+  it('the Producer may mark another kind Degraded, except in a bootstrap (AD-8, CAP-3)', () => {
+    expect(renderLoopBrief({ ...base, role: 'evidence-producer' })).toContain('mark it `degraded` with the reason');
+    const boot = renderLoopBrief({ ...base, role: 'evidence-producer', bootstrap: true });
+    expect(boot).toContain('does not stand in for one');
+    expect(boot).not.toContain('mark it `degraded` with the reason');
   });
 
   it('a log tail with backtick fences cannot close the fence around it', () => {

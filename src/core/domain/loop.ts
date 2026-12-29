@@ -126,6 +126,11 @@ export interface IntegrationFailureNote {
 /** The `evidence_missing` reason when ingest gave none. */
 export const EVIDENCE_MISSING_REASON = 'the Evidence Producer listed no usable Evidence';
 
+function missingReasonOf(event: StageEventRow): string {
+  const reason = (JSON.parse(event.payload) as { reason?: unknown }).reason;
+  return typeof reason === 'string' && reason !== '' ? reason : EVIDENCE_MISSING_REASON;
+}
+
 /** The applied event that a Stage's output mapped to, if any. */
 function appliedEventOf(events: readonly StageEventRow[], stageId: string): StageEventRow | undefined {
   return events.find((row) => row.status === 'applied' && row.stage_id === stageId && row.event_type !== 'stage_started' && row.event_type !== 'stage_failed');
@@ -161,8 +166,7 @@ export function lastLapOf(stages: readonly Stage[], current?: string, events: re
       evidenced = true;
       const event = appliedEventOf(events, stage.id);
       if (event?.event_type === 'evidence_missing') {
-        const reason = (JSON.parse(event.payload) as { reason?: unknown }).reason;
-        lap.evidenceMissing = typeof reason === 'string' && reason !== '' ? reason : EVIDENCE_MISSING_REASON;
+        lap.evidenceMissing = missingReasonOf(event);
       }
       continue;
     }
@@ -195,6 +199,29 @@ export function correctionOf(events: readonly StageEventRow[]): string | undefin
     if (row.event_type === 'correction') {
       const note = (JSON.parse(row.payload) as { note?: unknown }).note;
       return typeof note === 'string' && note !== '' ? note : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Why the Task's latest Evidence was refused: by ingest, or by the Evidence-mode Validator. */
+export type EvidenceRefusal = Pick<LastLap, 'evidenceMissing' | 'evidenceRejected'>;
+
+/**
+ * The newest refusal of the Task's Evidence since its latest Review, for the next Evidence Producer: it has to
+ * mend what an Implementer cannot, such as a wrong kind or a missing before/after. Unlike `lastLapOf` it looks
+ * past the Implementer that ran in between.
+ */
+export function evidenceRefusalOf(events: readonly StageEventRow[], stages: readonly Stage[]): EvidenceRefusal | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const row = events[i]!;
+    if (row.status !== 'applied') continue;
+    if (row.event_type === 'evidence_verified') return undefined;
+    if (row.event_type === 'evidence_missing') return { evidenceMissing: missingReasonOf(row) };
+    if (row.event_type === 'evidence_rejected') {
+      const stage = stages.find((candidate) => candidate.id === row.stage_id);
+      const output = stage === undefined ? undefined : validatorOutputOf(stage);
+      return output === undefined ? undefined : { evidenceRejected: output };
     }
   }
   return undefined;

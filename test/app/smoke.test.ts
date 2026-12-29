@@ -244,6 +244,15 @@ describe('end-to-end smoke: the openscad example Recipe bootstraps over the fake
     expect(fakeCalls(s.fake)).toHaveLength(3);
   });
 
+  it('a Degraded artifact of another kind does not stand in for a declared kind: the bootstrap is blocked (CAP-3, retro A14)', async () => {
+    const standIn = ARTIFACTS.map((item) => ({ ...item, kind: 'measurement', degraded: 'no renderer here' }));
+    const s = await smoke([done('made the cube taller'), pass, produce(standIn), HOLD]);
+    s.register(5);
+    await vi.waitFor(() => expect(stateOf(s)).toBe('cancelled'), { timeout: 30_000 });
+    const missing = s.daemon.store.stageEventsOfTask(s.bootstrap()!.id).find((row) => row.event_type === 'evidence_missing')!;
+    expect(missing.payload).toContain('a bootstrap accepts no Degraded stand-in');
+  });
+
   it('a Stage that keeps failing: the notice names the Stage with the last failure and sends no document', async () => {
     const s = await smoke([{ result: false, exit: 1, stderr: 'boom\n' }]);
     s.register(5);
