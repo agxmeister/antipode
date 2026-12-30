@@ -362,7 +362,8 @@ describe('the cost line and the Cost reply (spec 1-16, DESIGN cost-line)', () =>
       source: 'reading',
       taken_at: '2026-11-08T12:00:00.000Z',
     };
-    expect(projectCostText({ samples, tasks, latest }, e).split('\n')).toEqual([
+    const now = new Date('2026-11-08T19:04:59.000Z');
+    expect(projectCostText({ samples, tasks, latest, now }, e).split('\n')).toEqual([
       '<b>This window</b>',
       '42% used · resets ~19:05',
       '',
@@ -376,8 +377,11 @@ describe('the cost line and the Cost reply (spec 1-16, DESIGN cost-line)', () =>
       '<b>This Project</b>',
       '~21k tok · ~6 min · 6% window',
     ]);
-    expect(projectCostText({ samples, tasks, latest: undefined }, e).split('\n').slice(0, 2)).toEqual(['<b>This window</b>', '—']);
-    expect(projectCostText({ samples: [], tasks, latest }, e)).toBe('No usage recorded yet.');
+    expect(projectCostText({ samples, tasks, latest: undefined, now }, e).split('\n').slice(0, 2)).toEqual(['<b>This window</b>', '—']);
+    // The window has reset since the newest sample (retro R15).
+    const reset = new Date('2026-11-08T19:05:00.000Z');
+    expect(projectCostText({ samples, tasks, latest, now: reset }, e).split('\n').slice(0, 2)).toEqual(['<b>This window</b>', '—']);
+    expect(projectCostText({ samples: [], tasks, latest, now }, e)).toBe('No usage recorded yet.');
   });
 
   it('/cost <n>: the title line, then one role line per Stage sample, oldest first; clipped to 4096', () => {

@@ -329,6 +329,15 @@ describe('daemon', () => {
       expect(effects.filter((r) => r.effect.kind === 'notify')).toHaveLength(1);
       await restarted.stop('test');
     }
+
+    // The window reopened while the daemon was down: the relaunch answers the wait (retro R5).
+    const open = { read: async () => ({ five_hour: { utilization: 5, resets_at }, weekly: { utilization: 5, resets_at } }) };
+    const last = await bootDaemon({ env: home.env, clock: fakeClock(), windowReader: open });
+    await last.coordinator.idle();
+    await last.executor.drain();
+    const kinds = last.store.effectsOfTask(task.id).flatMap((r) => (r.effect.kind === 'notify' ? [r.effect.notice_kind] : []));
+    expect(kinds.filter((kind) => kind.startsWith('usage_window'))).toEqual(['usage_window_wait', 'usage_window_resumed']);
+    await last.stop('test');
   });
 
   it('an effect committed while boot recovery drains still runs: a relaunch that fails during recovery is retried (retro A1)', async () => {

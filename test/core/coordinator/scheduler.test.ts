@@ -416,7 +416,7 @@ describe('Scheduler (AD-11)', () => {
     expect(s.get(boot.id)).toMatchObject({ state: 'implementing' });
   });
 
-  it('Usage hold at start: usage_window, one wait notice per resets_at across ticks, no stage_events from held ticks', async () => {
+  it('Usage hold at start: usage_window, one wait notice across ticks, no stage_events from held ticks', async () => {
     const s = setup();
     const p = s.bootstrapped('alpha');
     const t = s.task(p.id);
@@ -432,13 +432,17 @@ describe('Scheduler (AD-11)', () => {
     expect(s.window.reads).toBe(11);
     expect(s.store.stageEventsOfTask(t.id)).toEqual([]);
     expect(s.get(t.id).updated_at).toBe(updatedAt);
-    expect(s.notices).toEqual([{ notice_kind: USAGE_WINDOW_WAIT, task_id: t.id, payload: { resets_at: RESETS_AT, key: RESETS_AT } }]);
+    expect(s.notices).toEqual([{ notice_kind: USAGE_WINDOW_WAIT, task_id: t.id, payload: { resets_at: RESETS_AT, key: 'after:none' } }]);
 
-    // A new window period is a new hold: one more notice.
+    // A later reset is told only once the announced time has passed (Owner decision 2026-12-30).
     s.window.value = reading(90, 10, '2026-11-08T20:00:00.000Z');
     s.clock.advance(POLL_MS);
     await s.tick();
-    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(2);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(1);
+    s.clock.advance(Date.parse(RESETS_AT) - s.clock.now().getTime());
+    await s.tick();
+    await s.tick();
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT).map((r) => r.effect.kind === 'notify' && r.effect.payload?.['resets_at'])).toEqual([RESETS_AT, '2026-11-08T20:00:00.000Z']);
 
     // Window reopens: the Task starts and one resumed notice follows.
     s.window.value = reading(20);
@@ -447,6 +451,130 @@ describe('Scheduler (AD-11)', () => {
     await s.tick();
     expect(s.get(t.id).state).toBe('implementing');
     expect(s.notifyRows(t.id, USAGE_WINDOW_RESUMED)).toHaveLength(1);
+  });
+
+  /** `n` more polls, each followed by a tick. */
+  const poll = async (s: ReturnType<typeof setup>, value: UsageReading | null, n = 1): Promise<void> => {
+    s.window.value = value;
+    for (let i = 0; i < n; i++) {
+      s.clock.advance(POLL_MS);
+      await s.tick();
+    }
+  };
+
+  it('R13: a reset that drifts by up to an hour past the announced time sends no second wait notice', async () => {
+    const s = setup();
+    const t = s.task(s.bootstrapped('alpha').id);
+    await poll(s, reading(90));
+    s.clock.advance(Date.parse(RESETS_AT) - s.clock.now().getTime());
+    const drift = (ms: number): UsageReading => reading(90, 10, new Date(Date.parse(RESETS_AT) + ms).toISOString());
+    await poll(s, drift(30 * 60_000), 3);
+    await poll(s, drift(60 * 60_000), 3);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(1);
+    await poll(s, drift(60 * 60_000 + 1), 3);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(2);
+  });
+
+  it('R6: a hold that ends and starts again with the same resets_at is a new pause with its own notices', async () => {
+    const s = setup();
+    const p = s.bootstrapped('alpha');
+    const t = s.task(p.id);
+    // Another gate keeps the Task queued while the window opens and fills again.
+    s.task(p.id, { state: 'validating' });
+    s.task(p.id, { state: 'validating' });
+    await poll(s, reading(90), 2);
+    await poll(s, null, 2);
+    expect(s.get(t.id)).toMatchObject({ state: 'queued', waiting_reason: 'concurrency' });
+    expect(s.notifyRows(t.id, USAGE_WINDOW_RESUMED)).toHaveLength(1);
+    await poll(s, reading(90), 2);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(2);
+    await poll(s, reading(20), 2);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_RESUMED)).toHaveLength(2);
+  });
+
+  it('R5: a held launch relaunched by a restart after the hold ended still gets its resumed notice, once', async () => {
+    const s = setup();
+    const boot = await s.coordinator.createTask({ project_id: s.project('alpha').id, kind: 'bootstrap' });
+    s.window.value = reading(95);
+    await s.tick();
+    await s.executor.drain();
+    expect(s.notifyRows(boot.id, USAGE_WINDOW_WAIT)).toHaveLength(1);
+    // The window reopened while the daemon was down: recovery relaunches the Stage and clears `waiting_reason`.
+    const again = new Scheduler({ store: s.store, coordinator: s.coordinator, executor: s.executor, windowReader: { read: async () => reading(20) }, clock: s.clock, policy: () => ({ limits: { concurrency: 2, open_reviews: 3 }, usage: { pause_at_percent: 85, poll_interval_ms: POLL_MS } }) });
+    s.executor.setGuard(['start_stage', 'integrate'], again.launchGuard);
+    const held = s.get(boot.id);
+    expect(s.launched).toEqual([]);
+    await s.coordinator.applyEvent(boot.id, { type: 'stage_failed', stage_id: held.current_stage_id!, reason: 'restart' });
+    await s.coordinator.idle();
+    await s.executor.drain();
+    await again.tick();
+    await s.coordinator.idle();
+    expect(s.launched).toEqual([boot.id]);
+    expect(s.notifyRows(boot.id, USAGE_WINDOW_RESUMED)).toHaveLength(1);
+  });
+
+  it('an Owner pause ends the usage pause: resumed while still held, the Task is told again; resumed after the hold, nothing is added', async () => {
+    const s = setup();
+    const p = s.bootstrapped('alpha');
+    const t = s.task(p.id);
+    await poll(s, reading(90));
+    await s.coordinator.pauseTask(t.id);
+    await s.coordinator.resumeTask(t.id);
+    await poll(s, reading(90), 2);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(2);
+    await s.coordinator.pauseTask(t.id);
+    await poll(s, reading(20));
+    await s.coordinator.resumeTask(t.id);
+    await s.tick();
+    expect(s.get(t.id).state).toBe('implementing');
+    expect(s.notifyRows(t.id, USAGE_WINDOW_RESUMED)).toEqual([]);
+  });
+
+  it('an amendment that leaves a queued Task held is the same pause: no second wait notice', async () => {
+    const s = setup();
+    const t = s.task(s.bootstrapped('alpha').id);
+    await poll(s, reading(90));
+    expect((await s.coordinator.applyEvent(t.id, { type: 'amended' })).applied).toBe(true);
+    await poll(s, reading(90), 2);
+    expect(s.notifyRows(t.id, USAGE_WINDOW_WAIT)).toHaveLength(1);
+  });
+
+  it('a launch that passes the gate before the tick releases the hold no longer reads as waiting', async () => {
+    const s = setup();
+    const boot = await s.coordinator.createTask({ project_id: s.project('alpha').id, kind: 'bootstrap' });
+    s.window.value = reading(95);
+    await s.tick();
+    await s.coordinator.applyEvent(boot.id, { type: 'scheduler_start' });
+    await s.coordinator.idle();
+    await s.executor.drain();
+    expect(s.get(boot.id)).toMatchObject({ state: 'implementing', waiting_reason: 'usage_window' });
+    // The reset time passes; a drain runs before the next tick.
+    s.clock.advance(Date.parse(RESETS_AT) - s.clock.now().getTime());
+    await s.executor.drain();
+    expect(s.launched).toEqual([boot.id]);
+    expect(s.get(boot.id).waiting_reason).toBeNull();
+    await s.tick();
+    expect(s.notifyRows(boot.id, USAGE_WINDOW_RESUMED)).toHaveLength(1);
+  });
+
+  it('R8: launchCurrentStage queues a gated start_stage for the live integrating Stage only', async () => {
+    const s = setup();
+    const t = s.task(s.bootstrapped('alpha').id, { state: 'integrating', current_stage_id: 'integ-1', review_round: 1 });
+    const now = s.clock.now().toISOString();
+    s.store.insertStage({ id: 'integ-1', task_id: t.id, role: 'validator', attempt: 2, status: 'starting', reason: null, created_at: now, started_at: null, ended_at: null });
+    s.window.value = reading(95);
+    expect(await s.coordinator.launchCurrentStage(t.id, 'integ-1')).toBe(true);
+    await s.executor.drain();
+    expect(s.launched).toEqual([]);
+    expect(s.get(t.id).waiting_reason).toBe('usage_window');
+    expect(s.store.pendingEffects().map((r) => r.effect)).toEqual([{ kind: 'start_stage', stage_id: 'integ-1', task_id: t.id, role: 'validator', attempt: 2 }]);
+    await poll(s, reading(20));
+    await s.executor.drain();
+    expect(s.launched).toEqual([t.id]);
+
+    expect(await s.coordinator.launchCurrentStage(t.id, 'other')).toBe(false);
+    s.store.updateStage('integ-1', { status: 'cancelled' });
+    expect(await s.coordinator.launchCurrentStage(t.id, 'integ-1')).toBe(false);
   });
 
   it('polls the reader only every usage.poll_interval_ms and keeps the last reading', async () => {

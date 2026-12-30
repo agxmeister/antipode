@@ -321,7 +321,8 @@ export class ReadCommands {
     const samples = this.#store.costSamplesOfProject(project.id);
     const tasks = new Map(this.#store.tasksInStates(TASK_STATES).filter((task) => task.project_id === project.id).map((task) => [task.id, task]));
     const latest = this.#store.latestUsageSample();
-    this.#reply(answer.chatId, (env) => costReply(projectCostText({ samples, tasks, latest }, env), answer.replyTo));
+    const now = this.#clock.now();
+    this.#reply(answer.chatId, (env) => costReply(projectCostText({ samples, tasks, latest, now }, env), answer.replyTo));
   }
 
   #taskCost(answer: Answer, task: Task): void {

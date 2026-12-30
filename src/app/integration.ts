@@ -13,7 +13,7 @@ import { ORIGIN_MAIN, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
 import { reportStalled } from './failures.ts';
 import { validateRecipeText } from './recipe-file.ts';
-import { LAUNCH, type OutputHook, type Stages } from './stages.ts';
+import { LAUNCH, type OutputHook } from './stages.ts';
 import { ABORTED, RESTART, type StepRequest, type StepRunResult } from './steps.ts';
 import { logTail, TEST_STEP } from './test-step.ts';
 
@@ -30,10 +30,9 @@ export const VALIDATOR_ROLE = 'validator';
 
 export interface IntegrationOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent' | 'notifyOnce' | 'notifyProjectOnce'>;
+  coordinator: Pick<Coordinator, 'applyEvent' | 'launchCurrentStage' | 'notifyOnce' | 'notifyProjectOnce'>;
   repo: Pick<Repo, 'fetch' | 'readFile' | 'isAncestor' | 'rebaseWorktree' | 'pushBranch' | 'fastForwardMain' | 'removeTaskWorktree' | 'deleteTaskBranch'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
-  stages: Pick<Stages, 'startStage'>;
   /** `$ANTIPOD_HOME/data`: a step run's `out/` is `data/steps/<id>/out/`. */
   dataDir: string;
   log?: Log;
@@ -368,10 +367,12 @@ export class Integration {
         return { type: 'rebase_or_revalidation_failed', stage_id: stageId, reason: 'test', detail: (await logTail(result.log)) || 'no log' };
       }
     }
-    if (signal.aborted || store.getStage(stageId)?.status !== 'starting') return undefined;
+    if (signal.aborted) return undefined;
     // Revalidation: the Validator in Code mode on this Stage row; its result maps through `eventForOutput`
-    // and `validatorHook` (AD-4, AD-13).
-    await this.#options.stages.startStage({ kind: 'start_stage', stage_id: stageId, task_id: task.id, role: VALIDATOR_ROLE, attempt: effect.attempt });
+    // and `validatorHook` (AD-4, AD-13). A `start_stage` effect, so a window that filled during the test holds it (AD-3).
+    if (!(await this.#options.coordinator.launchCurrentStage(task.id, stageId))) {
+      this.#log.info({ event: 'integration_skipped', ...fields, status: store.getStage(stageId)?.status ?? null }, 'integration_skipped');
+    }
     return undefined;
   }
 }

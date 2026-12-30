@@ -46,6 +46,9 @@ const UNDO_STATES: readonly TaskState[] = ['accept_pending', 'discard_pending'];
 export const USAGE_WINDOW_WAIT = 'usage_window_wait';
 export const USAGE_WINDOW_RESUMED = 'usage_window_resumed';
 
+/** A Task still held at the announced time is told again only when the new reset is later by more than this (Owner decision 2026-12-30). */
+export const WAIT_UPDATE_MS = 60 * 60 * 1000;
+
 /** Title of the desktop alert for a failing scheduler step (Owner decision 2026-12-27). */
 export const SCHEDULER_ALERT = 'Antipode scheduler failing';
 
@@ -168,7 +171,7 @@ export class Scheduler {
   /**
    * The launch gate (AD-3, AD-11), registered on the executor for `start_stage`: while the window is
    * full a launch whose Stage is still `starting` stays pending, its Task shows `usage_window` and the
-   * wait notice is queued once per `resets_at`. Running Stages are never touched.
+   * wait notice is queued once per pause; a launch that passes answers an open one. Running Stages are never touched.
    */
   readonly launchGuard: EffectGuard = async (row) => {
     const effect = row.effect;
@@ -180,13 +183,17 @@ export class Scheduler {
       // Never polled yet (boot recovery, the first second) or a poll is in flight: gate on a real reading.
       await this.#refreshReading();
     }
-    const hold = this.#hold();
-    if (hold === null) {
-      return 'run';
-    }
     const task = this.#store.getTask(effect.task_id);
     if (task === undefined || task.current_stage_id !== effect.stage_id || this.#store.getStage(effect.stage_id)?.status !== 'starting') {
       // Not a live launch any more; the handler settles it.
+      return 'run';
+    }
+    const hold = this.#hold();
+    if (hold === null) {
+      // The launch itself answers the wait: a restart relaunches the Stage and clears `waiting_reason` (retro R5), and
+      // a drain may get here before the tick releases the hold.
+      if (task.waiting_reason === 'usage_window') await this.#coordinator.setWaitingReason(task.id, null);
+      await this.#notifyResumed(task.id);
       return 'run';
     }
     await this.#coordinator.setWaitingReason(task.id, 'usage_window');
@@ -354,16 +361,39 @@ export class Scheduler {
     }
   }
 
-  #notifyWait(taskId: string, resetsAt: string): Promise<boolean> {
-    return this.#coordinator.notifyOnce(taskId, USAGE_WINDOW_WAIT, resetsAt, { resets_at: resetsAt });
+  /**
+   * One wait notice per pause (AD-3, Owner decision 2026-12-30): none while the last one is open, unless its
+   * announced time has passed and the new one is later by more than `WAIT_UPDATE_MS`. Keyed by the wait before
+   * it, so two callers that saw the same state queue one.
+   */
+  async #notifyWait(taskId: string, resetsAt: string): Promise<void> {
+    const open = this.#openWait(taskId);
+    if (open !== undefined) {
+      const announced = Date.parse(open.resets_at);
+      if (this.#clock.now().getTime() < announced || Date.parse(resetsAt) - announced <= WAIT_UPDATE_MS) return;
+    }
+    const previous = this.#store.latestNotify(taskId, USAGE_WINDOW_WAIT);
+    await this.#coordinator.notifyOnce(taskId, USAGE_WINDOW_WAIT, `after:${previous?.effect_id ?? 'none'}`, { resets_at: resetsAt });
   }
 
-  /** One resumed notice per announced hold, keyed like the wait notice it answers; none if no wait was sent. */
+  /** One resumed notice per pause, keyed like the wait notice it answers; none when no wait is open. */
   async #notifyResumed(taskId: string): Promise<void> {
+    const open = this.#openWait(taskId);
+    if (open !== undefined) await this.#coordinator.notifyOnce(taskId, USAGE_WINDOW_RESUMED, open.key, { resets_at: open.resets_at });
+  }
+
+  /** The Task's newest wait notice while its pause lasts: not answered by `resumed`, and no Owner pause since. */
+  #openWait(taskId: string): { key: string; resets_at: string } | undefined {
     const wait = this.#store.latestNotify(taskId, USAGE_WINDOW_WAIT);
-    const key = wait?.effect.kind === 'notify' ? wait.effect.payload?.['key'] : undefined;
-    if (typeof key === 'string' && this.#store.latestNotify(taskId, USAGE_WINDOW_RESUMED, key) === undefined) {
-      await this.#coordinator.notifyOnce(taskId, USAGE_WINDOW_RESUMED, key, { resets_at: key });
-    }
+    const payload = wait?.effect.kind === 'notify' ? wait.effect.payload : undefined;
+    const key = payload?.['key'];
+    const resetsAt = payload?.['resets_at'];
+    if (wait === undefined || typeof key !== 'string' || typeof resetsAt !== 'string') return undefined;
+    if (this.#store.latestNotify(taskId, USAGE_WINDOW_RESUMED, key) !== undefined) return undefined;
+    // ULIDs sort in minting order, across tables.
+    const ended = this.#store
+      .stageEventsOfTask(taskId)
+      .some((row) => row.status === 'applied' && row.event_type === 'pause' && row.id > wait.effect_id);
+    return ended ? undefined : { key, resets_at: resetsAt };
   }
 }

@@ -103,7 +103,8 @@ action_items:
     epic: 1
     action: "A5: usage-window bundle (R5, R6, R8, R13, R15)"
     owner: "Dev"
-    status: open
+    status: done
+    note: "spec-retro-a5-usage-window.md; Owner decision 2026-12-30 on the wait notice, sprint-change-proposal-2026-12-30.md (wording to approve)"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-6-a6-tap-race-and-worktree-overlap-bundle"
     epic: 1

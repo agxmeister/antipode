@@ -606,6 +606,24 @@ export class Coordinator {
     });
   }
 
+  /**
+   * Launches an agent on the Task's current Stage while its row is still `starting`: the Validator of an
+   * `integrating` Stage after its rebase and test (AD-13). A `start_stage` effect, so the usage-window gate
+   * holds it like any launch (AD-3). Resolves whether it queued; a Stage that ended meanwhile queues nothing.
+   */
+  launchCurrentStage(taskId: string, stageId: string): Promise<boolean> {
+    return this.#enqueue(() => {
+      const queued = this.#store.transaction(() => {
+        const stage = this.#store.getStage(stageId);
+        if (this.#requireTask(taskId).current_stage_id !== stageId || stage?.status !== 'starting') return false;
+        this.#insertEffect(taskId, { kind: 'start_stage', stage_id: stageId, task_id: taskId, role: stage.role, attempt: stage.attempt });
+        return true;
+      });
+      if (queued) this.#onEffectsCommitted();
+      return queued;
+    });
+  }
+
   /** Queues one `scan_inbox` for the Project unless one is already pending (AD-5). Resolves whether it queued. */
   requestInboxScan(projectId: string): Promise<boolean> {
     return this.#enqueue(() => {

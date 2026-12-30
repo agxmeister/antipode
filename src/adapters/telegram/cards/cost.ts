@@ -91,17 +91,19 @@ export interface ProjectCostInput {
   tasks: ReadonlyMap<string, Task>;
   /** The newest `usage_samples` row, of any source. */
   latest: UsageSample | undefined;
+  /** When the command is answered: a window that has reset since the sample is not shown. */
+  now: Date;
 }
 
 /**
  * The Cost reply (DESIGN Cost reply): **This window** `${share}% used · resets ~HH:MM` (five-hour, the newest
- * sample; `—` without one), **By Task** the five numbered Tasks of the Project with the most tokens, each
+ * sample; `—` without one or once it has reset), **By Task** the five numbered Tasks of the Project with the most tokens, each
  * `#n title · cost line`, and **This Project** the Project total. `No usage recorded yet.` without samples.
  */
 export function projectCostText(input: ProjectCostInput, env: Pick<CardEnv, 'timeZone'>): string {
   if (input.samples.length === 0) return escapeHtml(COST_COPY.none);
   const window =
-    input.latest === undefined
+    input.latest === undefined || Date.parse(input.latest.five_hour_resets_at) <= input.now.getTime()
       ? COST_COPY.noWindow
       : `${formatPercent(input.latest.five_hour_utilization)}% used · resets ~${localTime(input.latest.five_hour_resets_at, env.timeZone)}`;
   const byTask = new Map<string, CostSample[]>();

@@ -232,3 +232,9 @@
 - source_spec: `docs/implementation-artifacts/spec-retro-a14-evidence-correction-round.md`
   summary: Ingest trusts an artifact's declared `kind`; check that the file fits it (a `screencast` is a video, a `screenshot`, `render` or `composite` is an image).
   evidence: medium. `{name: 'test.log', kind: 'screencast', degraded: null}` passes `satisfiesKind` in `evidence-ingest.ts`; today only the Validator, which opens every file, catches it. AD-8 lists the ingest checks and has none for this, so the rule needs `bmad-correct-course`.
+- source_spec: `docs/implementation-artifacts/spec-retro-a5-usage-window.md`
+  summary: When a usage hold between the post-rebase test and the integration Validator ends, check `origin/main` again before launching.
+  evidence: `launchCurrentStage` can stay pending for hours; if another Task merges meanwhile, the Validator runs in full on a stale base, then `fastForwardMain` returns `moved` and `stage_failed(main_moved)` uses a Stage retry. Correct in the end, but it wastes a run. Medium.
+- source_spec: `docs/implementation-artifacts/spec-retro-a5-usage-window.md`
+  summary: `#12 resumed` is sent when the usage window reopens even if another gate (free slot, open Reviews, dependencies, bootstrap) still holds the Task.
+  evidence: `Scheduler.#startQueued` calls `#notifyResumed` whenever there is no hold, whatever the gate; `scheduler.test.ts` pins it. Older than retro A5. Low.

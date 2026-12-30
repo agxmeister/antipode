@@ -360,7 +360,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     testStep = new TestStep({ store, coordinator, repo: gitRepo, steps, log: logger });
     const tests = testStep;
     executor.register('run_test_step', (effect) => tests.run(effect));
-    integration = new Integration({ store, coordinator, repo: gitRepo, steps, stages, dataDir: paths.data, log: logger });
+    integration = new Integration({ store, coordinator, repo: gitRepo, steps, dataDir: paths.data, log: logger });
     const integrations = integration;
     stages.setOutputHook(VALIDATOR_ROLE, integrations.validatorHook);
     executor.register('integrate', (effect) => integrations.integrate(effect));

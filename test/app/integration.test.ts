@@ -32,7 +32,7 @@ describe('validatorHook (retro A2)', () => {
       criteriaOf: () => [],
     };
     const repo = { fastForwardMain: async (_name: string, branch: string) => (pushes.push(branch), 'ok' as const) };
-    const integration = new Integration({ store, repo, coordinator: {}, steps: {}, stages: {}, dataDir: '/nowhere' } as unknown as IntegrationOptions);
+    const integration = new Integration({ store, repo, coordinator: {}, steps: {}, dataDir: '/nowhere' } as unknown as IntegrationOptions);
     return { hook: integration.validatorHook, pushes };
   }
   const input = (task: Record<string, unknown>) => ({ task, stage: { id: 's1', task_id: 't1' }, output: {}, usage: null }) as unknown as Parameters<Integration['validatorHook']>[0];
@@ -76,7 +76,7 @@ describe('an outcome that cannot be written (retro A7)', () => {
     };
     const repo = { fetch: async () => Promise.reject(new Error('offline')) };
     const steps = { run: async () => Promise.reject(new Error('EACCES')) };
-    const integration = new Integration({ store, repo, coordinator, steps, stages: {}, dataDir: '/nowhere' } as unknown as IntegrationOptions);
+    const integration = new Integration({ store, repo, coordinator, steps, dataDir: '/nowhere' } as unknown as IntegrationOptions);
     return { integration, notices, events, rows };
   }
   const stalled = (id: string) => ['t1', 'failure', `stalled:${id}`, { what: RESULT_NOT_RECORDED, reason: 'database is locked' }];
@@ -102,5 +102,20 @@ describe('an outcome that cannot be written (retro A7)', () => {
     h.rows.push({ id: 'e2' });
     await release();
     expect(h.notices).toEqual([stalled('e1'), stalled('e2')]);
+  });
+});
+
+describe('the Validator launch (retro R8)', () => {
+  it('goes through the Coordinator, so the usage-window gate sees it, only after the test step', async () => {
+    const order: string[] = [];
+    const task = { id: 't1', project_id: 'p1', task_no: 4, state: 'integrating', current_stage_id: 's1', slug: 'timer', config_sha: null };
+    const store = { getTask: () => task, getStage: () => ({ id: 's1', task_id: 't1', status: 'starting' }), getProject: () => ({ id: 'p1', name: 'p' }) };
+    const coordinator = { applyEvent: async (_id: string, event: { type: string }) => order.push(event.type), launchCurrentStage: async (taskId: string, stageId: string) => order.push(`launch ${taskId} ${stageId}`) > 0 };
+    const repo = { fetch: async () => {}, isAncestor: async (_name: string, ancestor: string) => !ancestor.startsWith('refs/heads/') };
+    const steps = { run: async () => (order.push('test'), { ok: true, outcome: 'exited', exit_code: 0 }) };
+    const integration = new Integration({ store, repo, coordinator, steps, dataDir: '/nowhere' } as unknown as IntegrationOptions);
+    await integration.integrate({ kind: 'integrate', stage_id: 's1', task_id: 't1', attempt: 1 });
+    await vi.waitFor(() => expect(integration.running()).toEqual([]));
+    expect(order).toEqual(['test', 'launch t1 s1']);
   });
 });

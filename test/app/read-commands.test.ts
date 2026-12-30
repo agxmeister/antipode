@@ -582,6 +582,10 @@ describe('/cost (spec 1-16)', () => {
       kind: COST_REPLY,
       replyTo: cmd,
     });
+    // Once that window has reset, the sample says nothing about the current one (retro R15).
+    h.clock.advance(Date.parse('2026-11-08T14:20:00.000Z') - Date.parse(NOW));
+    await h.say('/cost');
+    expect(h.lastText().text.split('\n').slice(0, 2)).toEqual(['<b>This window</b>', '—']);
   });
 
   it('/cost 12 and a reply to its card: the title line and one role line per Stage sample, oldest first', async () => {
