@@ -238,3 +238,6 @@
 - source_spec: `docs/implementation-artifacts/spec-retro-a5-usage-window.md`
   summary: `#12 resumed` is sent when the usage window reopens even if another gate (free slot, open Reviews, dependencies, bootstrap) still holds the Task.
   evidence: `Scheduler.#startQueued` calls `#notifyResumed` whenever there is no hold, whatever the gate; `scheduler.test.ts` pins it. Older than retro A5. Low.
+- source_spec: `docs/implementation-artifacts/spec-retro-a6-taps-and-worktrees.md`
+  summary: Kill or wait for a `git rebase`/`git push` of Integration that outlived a crashed daemon before recovery works in the same worktree.
+  evidence: boot kills recorded Stage and step groups only; `GitRepo` records no pid, and a killed rebase can leave `rebase-merge` or `index.lock` behind. Belongs with the open `index.lock` entry of spec-1-7-stage-process-group-and-orphans. Medium, unverified: settle by SIGKILLing the daemon mid-rebase and booting.

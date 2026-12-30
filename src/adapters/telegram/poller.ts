@@ -1,6 +1,6 @@
 import { GrammyError, type Api } from 'grammy';
 import type { CallbackQuery, Message, Update } from 'grammy/types';
-import { CALLBACK_PREFIX, LAST_UPDATE_ID_SETTING, type CallbackRow, type TelegramMessageRow } from '../../core/domain/telegram.ts';
+import { CALLBACK_PREFIX, LAST_UPDATE_ID_SETTING, type CallbackRow, type OutboxRow, type TelegramMessageRow } from '../../core/domain/telegram.ts';
 import type { Project, Task, TaskState } from '../../core/domain/task.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
@@ -93,11 +93,13 @@ export interface CallbackCommand {
   newestCardOnly?: boolean;
   /**
    * How a tap that cannot act is answered (AD-10). Omitted: the Review answer, `STALE_TAP_TOAST` and a reply
-   * to the Task's latest card. Given: `stateToast`, and the tapped card is redrawn: `redraw` when it is the
+   * to the Task's latest card, or on that card itself `stateToast` and its last render again.
+   * Given: `stateToast`, and the tapped card is redrawn: `redraw` when it is the
    * Task's newest card, otherwise its buttons are removed. `redraw` resolves `false` when the card cannot
-   * show the Task's state; its buttons are then removed too.
+   * show the Task's state; its buttons are then removed too. `redrawMessage` is asked first for a message that is
+   * no Task's card (`Which Task?`), and returns `true` when the message now shows what it should.
    */
-  stale?: { redraw(task: Task): Promise<boolean> | boolean };
+  stale?: { redraw(task: Task): Promise<boolean> | boolean; redrawMessage?(task: Task, chatId: number, messageId: number): boolean };
   handle(input: CallbackInput): Promise<CallbackResult | void> | CallbackResult | void;
 }
 
@@ -440,8 +442,25 @@ export class Poller {
    */
   async #refused(command: CallbackCommand, task: Task | undefined, chatId: number | undefined, messageId: number | undefined): Promise<string> {
     const current = task === undefined ? undefined : this.#store.getTask(task.id);
-    if (command.stale === undefined || current === undefined) return STALE_TAP_TOAST;
+    if (current === undefined) return STALE_TAP_TOAST;
+    if (command.stale === undefined) return this.#currentReview(current, chatId, messageId) ?? STALE_TAP_TOAST;
     return this.#staleAnswer(command.stale, current, chatId, messageId);
+  }
+
+  /**
+   * The answer to a dead button on the Task's current card (EXPERIENCE.md → Stale button, retro R11): `stateToast`,
+   * with the card's newest render sent again, buttons included, in case the edit that removed the tapped one never
+   * arrived. Undefined when the tapped message is not that card.
+   */
+  #currentReview(task: Task, chatId: number | undefined, messageId: number | undefined): string | undefined {
+    if (chatId === undefined || messageId === undefined || !this.#isNewestCard(task, chatId, messageId)) return undefined;
+    const last = this.#lastRender(chatId, messageId);
+    if (last !== undefined) {
+      const { text, reply_markup } = last.payload.params;
+      const payload = { method: 'editMessageText' as const, params: { text, reply_markup: reply_markup ?? NO_KEYBOARD } };
+      this.#enqueue(chatId, [{ kind: 'stale_tap_redraw', task_id: task.id, target_message_id: messageId, payload }]);
+    }
+    return stateToast(task);
   }
 
   /**
@@ -450,14 +469,12 @@ export class Poller {
    */
   async #staleAnswer(stale: NonNullable<CallbackCommand['stale']>, task: Task, chatId: number | undefined, messageId: number | undefined): Promise<string> {
     if (chatId !== undefined && messageId !== undefined) {
-      let redrawn = false;
       const newest = this.#isNewestCard(task, chatId, messageId);
-      if (newest) {
-        try {
-          redrawn = await stale.redraw(task);
-        } catch (error) {
-          this.#log.warn({ event: 'telegram_stale_redraw_failed', task_id: task.id, error: errorText(error) }, 'telegram_stale_redraw_failed');
-        }
+      let redrawn = false;
+      try {
+        redrawn = newest ? await stale.redraw(task) : (stale.redrawMessage?.(task, chatId, messageId) ?? false);
+      } catch (error) {
+        this.#log.warn({ event: 'telegram_stale_redraw_failed', task_id: task.id, error: errorText(error) }, 'telegram_stale_redraw_failed');
       }
       if (!redrawn) {
         // An older card shows the last text meant for it (its close edit may have failed), never buttons again.
@@ -478,18 +495,22 @@ export class Poller {
    * out of retries still counts. Media captions are not read: such a card only loses its buttons.
    */
   #lastText(chatId: number, messageId: number): string | undefined {
+    return this.#lastRender(chatId, messageId)?.payload.params['text'] as string | undefined;
+  }
+
+  #lastRender(chatId: number, messageId: number): OutboxRow | undefined {
     const renders = this.#store.rendersOfMessage(chatId, messageId);
     for (let i = renders.length - 1; i >= 0; i--) {
       if (renders[i]!.status === 'failed' && renders[i]!.error?.startsWith('400') === true) continue;
       const text = renders[i]!.payload.params['text'];
-      if (typeof text === 'string' && text !== '') return text;
+      if (typeof text === 'string' && text !== '') return renders[i];
     }
     return undefined;
   }
 
   /**
-   * A tap that cannot act. A command with a `stale` answer gets it; otherwise the "replaced" toast, plus a
-   * reply to the Task's latest card when there is one.
+   * A tap that cannot act. A command with a `stale` answer gets it; otherwise, unless the tapped card is the
+   * current one, the "replaced" toast, plus a reply to the Task's latest card when there is one.
    */
   async #staleTap(
     query: CallbackQuery,
@@ -502,6 +523,11 @@ export class Poller {
     this.#log.info({ event: 'telegram_stale_tap', callback_id: callback?.id, command: callback?.command, task_id: task?.id }, 'telegram_stale_tap');
     if (command?.stale !== undefined && task !== undefined) {
       await this.#answer(query, await this.#staleAnswer(command.stale, task, chatId, messageId));
+      return;
+    }
+    const current = task === undefined ? undefined : this.#currentReview(task, chatId, messageId);
+    if (current !== undefined) {
+      await this.#answer(query, current);
       return;
     }
     const card = task === undefined ? undefined : this.#store.latestCardOfTask(task.id);

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
-import { STALE_TAP_TOAST } from '../../src/adapters/telegram/poller.ts';
 import { Parked } from '../../src/app/parked.ts';
 import { ReadCommands } from '../../src/app/read-commands.ts';
 import { Coordinator, type CoordinatorPolicy } from '../../src/core/coordinator/coordinator.ts';
@@ -333,7 +332,7 @@ describe('the Review card Parking Lot buttons (spec 1-17)', () => {
     const buttons = h.buttonsOf(card);
     h.store.updateTask(t12.id, { state: 'accept_pending', updated_at: NOW });
     await h.tap(card, '🅿️ P1 → Task', { buttons });
-    expect(h.toast()).toBe(STALE_TAP_TOAST);
+    expect(h.toast()).toBe('#12 is accepted · undo open now.');
     expect(h.store.tasksInStates(['draft'])).toEqual([]);
     await h.say('/parked');
     expect(h.listed().map((m) => m.text)).toEqual(['🅿️ P1 timer text overlaps (from #12)']);

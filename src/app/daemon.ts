@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Api } from 'grammy';
 import { migrate } from '../adapters/sqlite/migrate.ts';
@@ -43,6 +43,7 @@ import { reviewCallbacks } from './review.ts';
 import { stuckCallbacks } from './stuck.ts';
 import { TestStep } from './test-step.ts';
 import { Integration, VALIDATOR_ROLE } from './integration.ts';
+import { WORKTREE_EFFECTS, WorktreeGate } from './worktree-gate.ts';
 import { releaseCallbacks } from './release.ts';
 import { Controls } from './controls.ts';
 import { Parked } from './parked.ts';
@@ -159,6 +160,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
   let stages: Stages;
   let testStep: TestStep;
   let integration: Integration;
+  let worktrees: WorktreeGate;
   let intake: Intake;
   let evidenceStore: SqliteEvidenceStore;
   let stepSocket: StepSocket | undefined;
@@ -190,7 +192,6 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     executor.register('prepare_branch', async (effect) => {
       await draftIntake.prepareBranch(effect);
     });
-    executor.register('commit_contract', (effect) => draftIntake.commitContract(effect));
     // One agent runner (AD-4): Stages run on it and a Peek observes its live streams (AD-8).
     // Each Stage's process group is recorded as `data/stages/<stage_id>/pid` for boot recovery (AD-18).
     const stagesDir = join(paths.data, 'stages');
@@ -320,8 +321,6 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       log: logger,
       policy: () => ({ limits: config.limits, usage: config.usage }),
     });
-    // The usage-window launch gate (AD-11), in front of every Stage launch.
-    executor.setGuard(['start_stage', 'integrate'], scheduler.launchGuard);
     // Step runners (AD-7, AD-19): the capability map and instance secrets are read per step, so SIGHUP applies.
     const stepsDir = join(paths.data, 'steps');
     const podman = new PodmanRunner({ instance: paths.root, log: logger, ...(options.podman === undefined ? {} : { podman: options.podman }) });
@@ -356,13 +355,22 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     stages.setOutputHook(INTAKE_ROLE, draftIntake.outputHook);
     const evidence = new Evidence({ store, evidence: evidenceStore, dataDir: paths.data, clock, log: logger });
     stages.setOutputHook(EVIDENCE_PRODUCER_ROLE, evidence.outputHook);
-    executor.register('start_stage', (effect) => stages.startStage(effect));
     testStep = new TestStep({ store, coordinator, repo: gitRepo, steps, log: logger });
     const tests = testStep;
-    executor.register('run_test_step', (effect) => tests.run(effect));
     integration = new Integration({ store, coordinator, repo: gitRepo, steps, dataDir: paths.data, log: logger });
     const integrations = integration;
     stages.setOutputHook(VALIDATOR_ROLE, integrations.validatorHook);
+    // One Stage at a time per worktree (retro R9, R10), asked before the usage-window launch gate (AD-11).
+    worktrees = new WorktreeGate({
+      runsOf: (taskId) => [...stages.stopping(), ...tests.stopping(), ...integrations.stopping()].filter((run) => store.getStage(run.stage_id)?.task_id === taskId),
+      executor,
+      log: logger,
+    });
+    executor.setGuard(WORKTREE_EFFECTS, worktrees.guard());
+    executor.setGuard(['start_stage', 'integrate'], worktrees.guard(scheduler.launchGuard));
+    executor.register('commit_contract', (effect) => draftIntake.commitContract(effect));
+    executor.register('start_stage', (effect) => stages.startStage(effect));
+    executor.register('run_test_step', (effect) => tests.run(effect));
     executor.register('integrate', (effect) => integrations.integrate(effect));
     executor.register('run_release', (effect) => integrations.release(effect));
     executor.register('remove_worktree', (effect) => integrations.removeWorktree(effect));
@@ -380,9 +388,10 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       removeOrphans: () => podman.removeOrphans(),
       log: logger,
     });
-    // A `claude` that outlived a crashed daemon dies before recovery relaunches its Stage in the same worktree.
+    // A `claude` that outlived a crashed daemon dies before recovery relaunches its Stage in the same worktree. Every
+    // recorded group, not only the live rows': a Stage paused or cancelled just before the crash was still exiting (R10).
     const stagesKilled = killStages(
-      store.stagesInStatus(['starting', 'running']).map((stage) => stage.id),
+      recordedStages(stagesDir),
       stagesDir,
       logger,
     );
@@ -498,6 +507,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
         await registration.idle();
         await messenger?.stop();
         await scheduler.idle();
+        worktrees.stop();
         // Running Stages are stopped and apply nothing; boot recovery fails them `restart` (AD-18).
         await stages.stop();
         await testStep.stop();
@@ -517,6 +527,12 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
       return stopped;
     },
   };
+}
+
+/** The Stages with a pid file: `run()` removes it when the process has exited. */
+function recordedStages(stagesDir: string): string[] {
+  if (!existsSync(stagesDir)) return [];
+  return readdirSync(stagesDir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() && existsSync(join(stagesDir, entry.name, PID_FILE)) ? [entry.name] : []));
 }
 
 /** A grammY `Api` for `TELEGRAM_BOT_TOKEN` from `secrets/antipod.env`, or undefined without one. */

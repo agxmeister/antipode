@@ -397,7 +397,40 @@ describe('Owner controls: edges (spec 1-14 Tasks)', () => {
     await h.settle();
     await h.tap(which, '#12 Task 12');
     expect(h.lastToast()).toBe('#12 is cancelled now.');
-    expect(h.buttonsOf(which)).toEqual([]);
+    // The other candidate keeps a working button (retro R12).
+    expect(h.lastEdit()).toMatchObject({ message_id: which, text: 'Which Task?' });
+    expect(h.buttonsOf(which).map((b) => b.text)).toEqual(['#14 Task 14']);
+    await h.tap(which, '#14 Task 14');
+    expect(h.lastEdit()).toMatchObject({ message_id: which, text: 'Cancel #14? The Branch is kept.' });
+  });
+
+  it('a stale candidate tap on a message that already asks about another Task leaves that question alone', async () => {
+    const h = harness();
+    const t12 = h.task(12, 'queued');
+    h.task(14, 'queued');
+    await h.say('/cancel');
+    const which = h.lastSent().messageId;
+    const old12 = h.buttonsOf(which).find((b) => b.text === '#12 Task 12')!;
+    await h.tap(which, '#14 Task 14');
+    await h.coordinator.cancelTask(t12.id);
+    await h.settle();
+    await messengers[0]!.poller.handleUpdate(tapUpdate(998, old12.callback_data, { messageId: which }));
+    await h.settle();
+    expect(h.lastToast()).toBe('#12 is cancelled now.');
+    expect(h.buttonsOf(which).map((b) => b.text)).toEqual(['Cancel Task', 'Keep']);
+  });
+
+  it('a stale candidate tap with nothing left to cancel says so', async () => {
+    const h = harness();
+    const again = h.task(15, 'queued');
+    const more = h.task(16, 'queued');
+    await h.say('/cancel');
+    const second = h.lastSent().messageId;
+    await h.coordinator.cancelTask(again.id);
+    await h.coordinator.cancelTask(more.id);
+    await h.settle();
+    await h.tap(second, '#15 Task 15');
+    expect(h.lastEdit()).toMatchObject({ message_id: second, text: 'Nothing to cancel.', reply_markup: { inline_keyboard: [] } });
   });
 
   it('refused events: /pause and /resume reply with the re-read state; a refused Cancel Task gets the state toast and no Cancelled edit', async () => {

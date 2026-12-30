@@ -100,28 +100,29 @@ describe('daemon', () => {
     expect(logOf(home).find((line) => line['event'] === 'daemon_started')).toMatchObject({ step_runs_failed: 1, host_steps_killed: 1, leases_cleared: 1 });
   });
 
-  it('kills an orphaned Stage group at boot before recovery relaunches it; a recorded group whose start no longer matches is spared (AD-18)', async () => {
+  it('kills an orphaned Stage group at boot before recovery relaunches it; a recorded group whose start no longer matches is spared (AD-18); a Stage cancelled before the crash is killed too (retro R10)', async () => {
     const home = createTempHome();
     const paths = ensureHome(home.root);
     const ts = reopenTestStore(paths.database);
     const now = '2026-11-08T12:00:00.000Z';
     const project = { id: ulid(), name: 'training', paused_at: null, telegram_chat_id: null, repo_url: null, exclusive_capabilities: [], created_at: now };
     ts.store.insertProject(project);
-    const live = { orphan: '', reused: '' };
+    const live = { orphan: '', reused: '', cancelled: '' };
     const children: Record<keyof typeof live, ReturnType<typeof spawn>> = {
       orphan: spawn('sh', ['-c', 'sleep 60 & wait'], { detached: true, stdio: 'ignore' }),
       reused: spawn('sh', ['-c', 'sleep 60 & wait'], { detached: true, stdio: 'ignore' }),
+      cancelled: spawn('sh', ['-c', 'sleep 60 & wait'], { detached: true, stdio: 'ignore' }),
     };
     try {
-      for (const [n, key] of (['orphan', 'reused'] as const).entries()) {
+      for (const [n, key] of (['orphan', 'reused', 'cancelled'] as const).entries()) {
         const stageId = ulid();
         live[key] = stageId;
         const task = taskSchema.parse({
-          id: ulid(), project_id: project.id, kind: 'feature', task_no: n + 1, state: 'implementing', current_stage_id: stageId, budget_used: 1, budget_limit: 5,
-          review_round: 0, resume_state: null, stuck_reason: null, waiting_reason: null, undo_expires_at: null, config_sha: null, created_at: now, updated_at: now,
+          id: ulid(), project_id: project.id, kind: 'feature', task_no: n + 1, ...(key === 'cancelled' ? { state: 'paused', current_stage_id: null, resume_state: 'implementing' } : { state: 'implementing', current_stage_id: stageId, resume_state: null }), budget_used: 1, budget_limit: 5,
+          review_round: 0, stuck_reason: null, waiting_reason: null, undo_expires_at: null, config_sha: null, created_at: now, updated_at: now,
         });
         ts.store.insertTask(task);
-        ts.store.insertStage({ id: stageId, task_id: task.id, role: 'implementer', attempt: 1, status: 'running', reason: null, created_at: now, started_at: now, ended_at: null });
+        ts.store.insertStage({ id: stageId, task_id: task.id, role: 'implementer', attempt: 1, status: key === 'cancelled' ? 'cancelled' : 'running', reason: null, created_at: now, started_at: now, ended_at: null });
         children[key].unref();
         mkdirSync(join(paths.data, 'stages', stageId), { recursive: true });
         writePidFile(join(paths.data, 'stages', stageId, PID_FILE), children[key].pid!);
@@ -135,6 +136,8 @@ describe('daemon', () => {
       const daemon = await bootDaemon({ env: home.env, podman: '/nonexistent/podman' });
       try {
         await vi.waitFor(() => expect(() => process.kill(-children.orphan.pid!, 0)).toThrow());
+        await vi.waitFor(() => expect(() => process.kill(-children.cancelled.pid!, 0)).toThrow());
+        expect(daemon.store.getStage(live.cancelled)).toMatchObject({ status: 'cancelled' });
         expect(() => process.kill(-children.reused.pid!, 0)).not.toThrow();
         // Recovery ran after the kill: the Stage was failed `restart` (and relaunched by the retry policy).
         expect(daemon.store.getStage(live.orphan)).toMatchObject({ status: 'failed', reason: 'restart' });
@@ -142,7 +145,7 @@ describe('daemon', () => {
         await daemon.stop('test');
       }
       const log = logOf(home);
-      expect(log.find((line) => line['event'] === 'daemon_started')).toMatchObject({ stages_killed: 1, stages_restarted: 2 });
+      expect(log.find((line) => line['event'] === 'daemon_started')).toMatchObject({ stages_killed: 2, stages_restarted: 2 });
       expect(log).toContainEqual(expect.objectContaining({ event: 'stage_killed', stage_id: live.orphan, pid: children.orphan.pid }));
       expect(log).toContainEqual(expect.objectContaining({ event: 'stage_kill_skipped', stage_id: live.reused, why: 'pid reused' }));
       const killedAt = log.findIndex((line) => line['event'] === 'stage_killed');

@@ -364,14 +364,21 @@ function killRecorded(labels: Labels, ids: readonly string[], dir: string, log: 
   let killed = 0;
   for (const { id, pid, start } of recorded) {
     const mismatch = stepGroupMismatch(pid, start, processes);
-    if (mismatch === 'gone') continue;
+    // The recorded group is gone or not ours: nothing left for a later boot to kill.
+    const forget = (): void => rmSync(join(dir, id, PID_FILE), { force: true });
+    if (mismatch === 'gone') {
+      forget();
+      continue;
+    }
     if (mismatch !== undefined) {
       const observed = processes.filter((entry) => entry.pid === pid || entry.pgid === pid).map((entry) => entry.start);
       log.warn({ event: labels.skipped, [labels.id]: id, pid, why: mismatch, recorded_start: start, observed_starts: observed }, labels.skipped);
+      forget();
       continue;
     }
     if (killGroup(pid, 'SIGKILL', log)) {
       killed++;
+      forget();
       log.info({ event: labels.killed, [labels.id]: id, pid }, labels.killed);
     }
   }

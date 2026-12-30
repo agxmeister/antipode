@@ -13,6 +13,7 @@ import { reportStalled } from './failures.ts';
 import { validateRecipeText } from './recipe-file.ts';
 import { LAUNCH } from './stages.ts';
 import type { StepRequest, StepRunResult } from './steps.ts';
+import type { StoppingRun } from './worktree-gate.ts';
 
 /** The reserved Recipe step the `testing` Stage runs (AD-7, AD-13). */
 export const TEST_STEP = 'test';
@@ -82,6 +83,11 @@ export class TestStep {
   /** Ids of the `testing` Stages running in this process. */
   running(): string[] {
     return [...this.#live.keys()];
+  }
+
+  /** Runs told to stop whose work has not finished; the worktree is theirs until `done` (retro R9, R10). */
+  stopping(): StoppingRun[] {
+    return [...this.#live].flatMap(([stage_id, live]) => (live.controller.signal.aborted ? [{ stage_id, done: live.done }] : []));
   }
 
   async run(effect: EffectOf<'run_test_step'>): Promise<void> {

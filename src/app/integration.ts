@@ -16,6 +16,7 @@ import { validateRecipeText } from './recipe-file.ts';
 import { LAUNCH, type OutputHook } from './stages.ts';
 import { ABORTED, RESTART, type StepRequest, type StepRunResult } from './steps.ts';
 import { logTail, TEST_STEP } from './test-step.ts';
+import type { StoppingRun } from './worktree-gate.ts';
 
 /** `stage_failed` reason when `main` moved between the rebase and the fast-forward (AD-13): retried, no budget unit. */
 export const MAIN_MOVED = 'main_moved';
@@ -91,6 +92,11 @@ export class Integration {
   /** Ids of the `integrating` Stages whose rebase or test runs in this process. */
   running(): string[] {
     return [...this.#live.keys()];
+  }
+
+  /** Runs told to stop whose work has not finished; the worktree is theirs until `done` (retro R9, R10). */
+  stopping(): StoppingRun[] {
+    return [...this.#live].flatMap(([stage_id, live]) => (live.controller.signal.aborted ? [{ stage_id, done: live.done }] : []));
   }
 
   /** The `integrate` handler: resolves at once; the rebase, the test and the Validator launch go on in the background. */

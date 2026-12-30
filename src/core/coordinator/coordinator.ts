@@ -607,6 +607,31 @@ export class Coordinator {
   }
 
   /**
+   * `Request changes` on the Review card (AD-10): no event, the card loses its buttons and the Correction prompt
+   * goes out. `asked` when the round's newest card edit already did that, as for a second tap that arrived before
+   * the edit (retro R7); `refused` when the Task is not in this round's Review any more.
+   */
+  requestChanges(taskId: string, round: number): Promise<'queued' | 'asked' | 'refused'> {
+    return this.#enqueue(() => {
+      const outcome = this.#store.transaction(() => {
+        const task = this.#requireTask(taskId);
+        if (task.state !== 'in_review' || task.review_round !== round) return 'refused' as const;
+        const edits = this.#store.effectsOfTask(taskId).flatMap((row) => {
+          const { effect } = row;
+          if (row.status === 'failed' || effect.kind !== 'notify' || effect.notice_kind !== REVIEW_CARD || effect.payload?.['round'] !== round) return [];
+          // `parked` redraws the card and keeps whatever buttons it has.
+          return effect.payload['mode'] === 'parked' ? [] : [effect.payload['mode']];
+        });
+        if (edits.at(-1) === 'changes') return 'asked' as const;
+        this.#insertEffect(taskId, { kind: 'notify', notice_kind: REVIEW_CARD, task_id: taskId, payload: { mode: 'changes', round } });
+        return 'queued' as const;
+      });
+      if (outcome === 'queued') this.#onEffectsCommitted();
+      return outcome;
+    });
+  }
+
+  /**
    * Launches an agent on the Task's current Stage while its row is still `starting`: the Validator of an
    * `integrating` Stage after its rebase and test (AD-13). A `start_stage` effect, so the usage-window gate
    * holds it like any launch (AD-3). Resolves whether it queued; a Stage that ended meanwhile queues nothing.

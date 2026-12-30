@@ -355,6 +355,23 @@ describe('the loop through the Coordinator (AD-3, CAP-13)', () => {
     expect(c.store.stagesOfTask(c.task.id, 'implementer')).toHaveLength(3);
   });
 
+  it('requestChanges asks once per showing of the buttons, and not outside this round of the Review (retro R7)', async () => {
+    const c = await setup();
+    c.store.updateTask(c.task.id, { state: 'in_review', review_round: 2, updated_at: new Date().toISOString() });
+    const modes = () => c.store.effectsOfTask(c.task.id).flatMap((row) => (row.effect.kind === 'notify' && row.effect.notice_kind === 'review_card' ? [row.effect.payload?.['mode']] : []));
+    expect(await c.coordinator.requestChanges(c.task.id, 1)).toBe('refused');
+    expect(await Promise.all([c.coordinator.requestChanges(c.task.id, 2), c.coordinator.requestChanges(c.task.id, 2)])).toEqual(['queued', 'asked']);
+    // A redraw for a finding keeps the missing buttons missing.
+    await c.coordinator.refreshCard(c.task.id, 'review_card', 'in_review', { mode: 'parked', round: 2 });
+    expect(await c.coordinator.requestChanges(c.task.id, 2)).toBe('asked');
+    // Pause and resume show the buttons again.
+    await c.coordinator.pauseTask(c.task.id);
+    expect(await c.coordinator.requestChanges(c.task.id, 2)).toBe('refused');
+    await c.coordinator.resumeTask(c.task.id);
+    expect(await c.coordinator.requestChanges(c.task.id, 2)).toBe('queued');
+    expect(modes()).toEqual(['changes', 'parked', 'paused', 'restore', 'changes']);
+  });
+
   it('a non-blocking Triage after a resume still parks; cancelTask cancels from any open state', async () => {
     const c = await setup();
     await toImplementing(c);

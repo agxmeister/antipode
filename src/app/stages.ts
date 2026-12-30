@@ -25,6 +25,7 @@ import { messageSource } from './intake.ts';
 import { shownCandidates } from '../adapters/telegram/cards/controls.ts';
 import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
 import { reportRecipe, reportStalled } from './failures.ts';
+import type { StoppingRun } from './worktree-gate.ts';
 import { readRecipe } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
 
@@ -188,6 +189,11 @@ export class Stages {
   /** Ids of the Stages running in this process. */
   running(): string[] {
     return [...this.#live.keys()];
+  }
+
+  /** Runs told to stop whose work has not finished; the worktree is theirs until `done` (retro R9, R10). */
+  stopping(): StoppingRun[] {
+    return [...this.#live].flatMap(([stage_id, live]) => (live.controller.signal.aborted ? [{ stage_id, done: live.done }] : []));
   }
 
   /** `data/stages/<stage_id>.jsonl`. */

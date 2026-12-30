@@ -2,6 +2,7 @@ import {
   cancelClosedEdit,
   cancelConfirmEdit,
   cancelConfirmMessage,
+  candidatesEdit,
   candidatesMessage,
   CONTROL_CANCEL,
   CONTROL_COPY,
@@ -10,6 +11,7 @@ import {
   discardEdit,
   discardReply,
   PICK_CANCEL,
+  TASK_CANDIDATES,
 } from '../adapters/telegram/cards/controls.ts';
 import type { CardEnv } from '../adapters/telegram/cards/card.ts';
 import { stateToast, type CallbackCommand, type CommandHandler, type CommandInput } from '../adapters/telegram/poller.ts';
@@ -69,7 +71,7 @@ export function resolveTarget(store: Pick<Store, 'getTask' | 'taskByNo'>, projec
 }
 
 export interface ControlsOptions {
-  store: Pick<Store, 'getTask' | 'taskByNo' | 'tasksInStates'>;
+  store: Pick<Store, 'getTask' | 'taskByNo' | 'tasksInStates' | 'rendersOfMessage'>;
   coordinator: Pick<Coordinator, 'applyEvent' | 'pauseTask' | 'resumeTask' | 'cancelTask' | 'pauseProject' | 'resumeProject'>;
   /** Queues a reply with its `callbacks` rows in one transaction (`TelegramMessenger.replyControl`). */
   reply: (chatId: number, render: (env: CardEnv) => OutboxDraft[]) => void;
@@ -101,7 +103,7 @@ export class Controls {
 
   /**
    * Bound to the `/cancel` states, so a stale tap gets `#n is ${state} now.` and loses its buttons (`redraw`
-   * never applies: none of these messages is a Task's card).
+   * never applies: none of these messages is a Task's card); `Which Task?` keeps the candidates that can still act.
    */
   callbacks(): Array<[string, CallbackCommand]> {
     const base = { states: ACCEPTED_STATES.cancel, stale: { redraw: () => false } };
@@ -110,6 +112,7 @@ export class Controls {
         PICK_CANCEL,
         {
           ...base,
+          stale: { ...base.stale, redrawMessage: (task, chatId, messageId) => this.#redrawCandidates(task, chatId, messageId) },
           handle: async ({ task, chatId, messageId }) => {
             // A Task paused from Integration is in an accepted state but refuses `cancel`: no confirmation.
             if (!accepts(CANCEL_COMMAND, task!)) return { stale: true };
@@ -149,6 +152,19 @@ export class Controls {
         },
       ],
     ];
+  }
+
+  /** The Project's Tasks `/cancel` accepts now. */
+  #cancellable(projectId: string): Task[] {
+    return this.#store.tasksInStates(ACCEPTED_STATES.cancel).filter((task) => task.project_id === projectId && accepts(CANCEL_COMMAND, task));
+  }
+
+  /** `Which Task?` again with the Tasks that can still be cancelled; left alone once it shows something newer (another candidate's confirmation). */
+  #redrawCandidates(tapped: Task, chatId: number, messageId: number): boolean {
+    if (this.#store.rendersOfMessage(chatId, messageId).at(-1)?.kind === TASK_CANDIDATES) {
+      this.#reply(chatId, (env) => candidatesEdit(this.#cancellable(tapped.project_id), messageId, CONTROL_COPY.nothingToCancel, env));
+    }
+    return true;
   }
 
   #text(input: CommandInput, text: string, taskId: string | null = null): void {
@@ -237,7 +253,7 @@ export class Controls {
     if (project === undefined) return;
     const target = resolveTarget(this.#store, project, input.replyTo, input.args);
     if (target.kind === 'none') {
-      const candidates = this.#store.tasksInStates(ACCEPTED_STATES.cancel).filter((task) => task.project_id === project.id && accepts(CANCEL_COMMAND, task));
+      const candidates = this.#cancellable(project.id);
       if (candidates.length === 0) {
         this.#text(input, CONTROL_COPY.nothingToCancel);
       } else if (candidates.length === 1) {

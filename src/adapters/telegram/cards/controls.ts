@@ -60,6 +60,18 @@ export function candidatesMessage(tasks: readonly Task[], replyToMessage: number
   return [textMessage(TASK_CANDIDATES, escapeHtml(CONTROL_COPY.whichTask), { reply_to: replyToMessage, reply_markup: keyboard(env, rows) })];
 }
 
+/** The same question edited in place to the candidates left, or `none` with no buttons (retro R12). */
+export function candidatesEdit(tasks: readonly Task[], messageId: number, none: string, env: CardEnv): OutboxDraft[] {
+  return candidatesMessage(tasks, undefined, env).map((draft) => ({
+    ...draft,
+    target_message_id: messageId,
+    payload: {
+      method: 'editMessageText',
+      params: tasks.length === 0 ? { text: escapeHtml(none), reply_markup: NO_KEYBOARD } : { text: draft.payload.params['text'], reply_markup: draft.payload.params['reply_markup'] },
+    },
+  }));
+}
+
 function confirmKeyboard(task: Task, env: CardEnv): InlineKeyboard {
   return keyboard(env, [
     [

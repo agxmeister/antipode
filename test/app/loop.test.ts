@@ -78,7 +78,7 @@ const RELEASE_CMD = 'do-release';
 type ReleaseRun = (StepResult & { log?: string; label?: string }) | { hang: true };
 
 /** A run of a scripted step: its result and log, or `hang` to run until its signal aborts. */
-type ScriptedRun = (StepResult & { log?: string }) | { hang: true };
+type ScriptedRun = (StepResult & { log?: string }) | { hang: true; /** How long the step takes to stop once aborted. */ stopMs?: number };
 
 function scriptedRunner(
   results: ScriptedRun[],
@@ -121,7 +121,7 @@ function scriptedRunner(
         const result = results[Math.min(specs.length, results.length - 1)]!;
         specs.push(spec);
         if ('hang' in result) {
-          return new Promise((resolve) => signal?.addEventListener('abort', () => resolve({ outcome: 'timeout', exit_code: null })));
+          return new Promise((resolve) => signal?.addEventListener('abort', () => setTimeout(() => resolve({ outcome: 'timeout', exit_code: null }), result.stopMs ?? 0)));
         }
         mkdirSync(dirname(spec.logPath), { recursive: true });
         appendFileSync(spec.logPath, result.log ?? 'ok\n');
@@ -345,6 +345,23 @@ describe('the implement, validate and triage loop (CAP-13, CAP-19, CAP-20)', () 
     await vi.waitFor(() => expect(h.stuckSends()).toHaveLength(1), { timeout: 15_000 });
     expect(h.daemon.store.getTask(h.task.id)).toMatchObject({ state: 'stuck', stuck_reason: 'cosmetic left, AC1 open' });
     expect(h.daemon.store.parkedFindings(h.task.id)).toEqual([]);
+  });
+
+  it('resume right after a pause launches the new Implementer only once the old process has exited (retro R10)', async () => {
+    const h = await harness([{ ...HOLD, ignoreSigint: true }, HOLD]);
+    await h.start();
+    await vi.waitFor(() => expect(fakeCalls(h.fake)).toHaveLength(1), { timeout: 10_000 });
+    const first = fakeCalls(h.fake)[0]!.pid;
+    await h.daemon.coordinator.pauseTask(h.task.id);
+    await h.daemon.coordinator.resumeTask(h.task.id);
+    await h.daemon.coordinator.idle();
+    // The queue did not wait for the old process: other effects still run.
+    await h.daemon.executor.drain();
+    expect(() => process.kill(first, 0)).not.toThrow();
+    expect(fakeCalls(h.fake)).toHaveLength(1);
+    await vi.waitFor(() => expect(fakeCalls(h.fake)).toHaveLength(2), { timeout: 10_000 });
+    expect(() => process.kill(first, 0)).toThrow();
+    expect(h.stateOf()).toBe('implementing');
   });
 
   it('pausing during testing aborts the test step through cancel_stage and applies no test result', async () => {
@@ -762,8 +779,14 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
 
     // Request changes: keyboard gone, force-reply sent, still in review.
     setFakeRuns(h.fake, [...ROUND, correction(n, 'make the timer bigger and centered'), done('timer enlarged and centered\nalso moved it'), verdict('pass'), produce(), verify(), HOLD]);
-    tapCard(h, 1, callbackOf(h, 1, 'Request changes'));
+    const change = callbackOf(h, 1, 'Request changes');
+    tapCard(h, 1, change);
+    // A double tap: the second is answered without text and asks nothing again (retro R7).
+    tapCard(h, 1, change);
     await vi.waitFor(() => expect(prompts(h)).toHaveLength(1));
+    await vi.waitFor(() => expect(h.toasts()).toEqual([undefined, undefined]));
+    await h.daemon.executor.drain();
+    expect(prompts(h)).toHaveLength(1);
     expect(h.tg.callsOf('sendMessage').at(-1)).toMatchObject({ text: `What should change on #${n}?`, reply_markup: { force_reply: true } });
     await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual([]));
     expect(h.stateOf()).toBe('in_review');
@@ -810,8 +833,9 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual([]));
     expect(card(h, 1)['text']).toBe(text);
     expect(prompts(h)).toEqual([]);
+    // Still the Task's newest card, so not "replaced" (retro R11).
     tapCard(h, 1, oldAccept);
-    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(STALE_TAP_TOAST));
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(`#${n} is being implemented now.`));
     expect(h.stateOf()).toBe('implementing');
   });
 
@@ -853,9 +877,11 @@ describe('the Review sequence, Accept and Correction (CAP-24, CAP-26, CAP-27, CA
     await vi.waitFor(() => expect(h.stateOf()).toBe('integrating'));
     await vi.waitFor(() => expect(cardButtons(h, 1)).toEqual([]));
     expect(card(h, 1)['text']).toBe(`${text}\n\n${ACCEPTED_LINE}`);
-    // An expired Undo is a stale tap.
+    // An expired Undo names the state; the card keeps its text and no reply points at it (retro R11).
     tapCard(h, 1, undo);
-    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(STALE_TAP_TOAST));
+    await vi.waitFor(() => expect(h.toasts().at(-1)).toBe(`#${n} is being merged now.`));
+    expect(card(h, 1)['text']).toBe(`${text}\n\n${ACCEPTED_LINE}`);
+    expect(h.daemon.store.outboxOfChat(CHAT_ID).filter((row) => row.kind === 'stale_tap')).toEqual([]);
     expect(h.stateOf()).toBe('integrating');
   });
 
@@ -1269,6 +1295,29 @@ describe('Integration and Release (CAP-29, CAP-30; AD-5, AD-13)', () => {
     expect(h.specs).toHaveLength(2);
     expect(fakeCalls(h.fake)).toHaveLength(calls);
     expect(git(h.remote.dir, 'rev-parse', 'main')).toBe(head);
+  });
+
+  it('resume right after a pause runs the integration again only once the old one has stopped (retro R9)', async () => {
+    const h = await harness([...ROUND, REVALIDATE, HOLD], {
+      recipe: RELEASE_RECIPE,
+      evidence: EVIDENCE_FILES,
+      tests: [{ outcome: 'exited', exit_code: 0 }, { hang: true, stopMs: 500 }, { outcome: 'exited', exit_code: 0 }],
+    });
+    await h.start();
+    await acceptAndExpire(h);
+    await vi.waitFor(() => expect(h.specs).toHaveLength(2), { timeout: 20_000 });
+    const old = h.daemon.store.getTask(h.task.id)!.current_stage_id!;
+    await h.daemon.coordinator.pauseTask(h.task.id);
+    await h.daemon.coordinator.resumeTask(h.task.id);
+    await h.daemon.coordinator.idle();
+    await h.daemon.executor.drain();
+    expect(h.stateOf()).toBe('integrating');
+    expect(h.daemon.integration.running()).toEqual([old]);
+    // Held, not run: a crash now would replay it.
+    expect(h.daemon.store.pendingEffects().map((row) => row.kind)).toEqual(['integrate']);
+    await vi.waitFor(() => expect(h.stateOf()).toBe('released'), { timeout: 20_000 });
+    expect(h.specs).toHaveLength(3);
+    expect(appliedTypes(h)).not.toContain('rebase_or_revalidation_failed');
   });
 
   it('pause while the post-rebase test runs aborts it: no rebase_or_revalidation_failed, no Validator; resume re-runs the integration', async () => {
