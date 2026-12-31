@@ -1,15 +1,17 @@
 import { GrammyError, type Api } from 'grammy';
 import type { CallbackQuery, Message, Update } from 'grammy/types';
-import { CALLBACK_PREFIX, LAST_UPDATE_ID_SETTING, type CallbackRow, type OutboxRow, type TelegramMessageRow } from '../../core/domain/telegram.ts';
-import type { Project, Task, TaskState } from '../../core/domain/task.ts';
+import { stateToast } from '../../core/domain/state-words.ts';
+import { CALLBACK_PREFIX, LAST_UPDATE_ID_SETTING, type CallbackRow, type OutboxRow } from '../../core/domain/telegram.ts';
+import type { Task } from '../../core/domain/task.ts';
 import { clip } from '../../core/domain/text.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
+import type { CallbackCommand, CallbackInput, CommandHandler, InboundMessage, TextHandler } from '../../core/ports/messenger.ts';
 import type { Store } from '../../core/ports/store.ts';
 import type { ChannelHealth } from './channel.ts';
 import { telegramErrorFields, telegramErrorText } from './errors.ts';
 import { backoffMs } from './sender.ts';
-import { escapeHtml, NO_KEYBOARD, STATE_WORDS, textMessage } from './cards/card.ts';
+import { escapeHtml, NO_KEYBOARD, textMessage } from './cards/card.ts';
 
 /** `getUpdates` long-poll timeout in seconds. */
 export const POLL_TIMEOUT_S = 30;
@@ -17,12 +19,6 @@ export const POLL_TIMEOUT_S = 30;
 export const CALLBACK_ANSWER_MS = 4_000;
 export const STALE_TAP_TOAST = 'This Review was replaced by a newer one.';
 
-/** The stale answer of a non-Review card (EXPERIENCE.md → Stale button): where the Task is now, in State words. */
-export function stateToast(task: Task): string {
-  const state = STATE_WORDS[task.state];
-  // A Task without a number has no card or control to tap; the fallback only keeps the copy whole.
-  return task.task_no === null ? `This Task is ${state} now.` : `#${task.task_no} is ${state} now.`;
-}
 export const ACK_REACTION = '👀';
 /** The only command an unbound chat dispatches (AD-10). */
 export const REGISTER_COMMAND = 'register';
@@ -30,86 +26,6 @@ export const REGISTER_COMMAND = 'register';
 export const HANDLER_FAILED = "❌ Couldn't handle that: ";
 /** A failure reason is clipped to this many characters so the reply stays inside Telegram's limit. */
 const REASON_LIMIT = 1_000;
-
-/** An Owner message as handlers see it. */
-export interface InboundMessage {
-  message: Message;
-  chatId: number;
-  messageId: number;
-  /** Text or caption; empty for media without one. */
-  text: string;
-  /** The Project bound to the chat; undefined only for `/register` in an unbound chat. */
-  project: Project | undefined;
-  /** The bot message this one replies to, when Antipode sent it. */
-  replyTo: TelegramMessageRow | undefined;
-  /** `message.date` is older than `telegram.stale_after_ms` (sent while Antipode was offline). */
-  stale: boolean;
-}
-
-export interface CommandInput extends InboundMessage {
-  command: string;
-  /** Text after the command, trimmed. */
-  args: string;
-}
-
-/**
- * Handles one Owner command.
- *
- * Updates are handled one at a time, and `telegram.last_update_id` is saved only after the handler
- * returns. A handler must therefore return quickly (commit a Coordinator event and let effects do the
- * work), so the acks of later updates stay within 5 s (NFR-6), and must be idempotent: an update is
- * handled again if the daemon dies mid-handler.
- */
-export type CommandHandler = (input: CommandInput) => Promise<void> | void;
-/**
- * Handles Owner text that is not a command.
- *
- * Updates are handled one at a time, and `telegram.last_update_id` is saved only after the handler
- * returns. A handler must therefore return quickly (commit a Coordinator event and let effects do the
- * work), so the acks of later updates stay within 5 s (NFR-6), and must be idempotent: an update is
- * handled again if the daemon dies mid-handler.
- */
-export type TextHandler = (input: InboundMessage) => Promise<void> | void;
-
-export interface CallbackInput {
-  query: CallbackQuery;
-  callback: CallbackRow;
-  task: Task | undefined;
-  chatId: number | undefined;
-  messageId: number | undefined;
-}
-
-/**
- * A button command: the Task states its rows are valid in, and the handler that returns the toast.
- *
- * Updates are handled one at a time, and `telegram.last_update_id` is saved only after the handler
- * returns. A handler must therefore return quickly (commit a Coordinator event and let effects do the
- * work), so the acks of later updates stay within 5 s (NFR-6), and must be idempotent: an update is
- * handled again if the daemon dies mid-handler.
- * A handler slower than 4 s gets its tap answered without text and its toast sent as a reply.
- */
-export interface CallbackCommand {
-  /** States the Task must be in; omit for a command without a Task. */
-  states?: readonly TaskState[];
-  /** Only a tap on the Task's newest card acts (the Stuck card, AD-10): an older card's buttons never do. */
-  newestCardOnly?: boolean;
-  /**
-   * How a tap that cannot act is answered (AD-10). Omitted: the Review answer, `STALE_TAP_TOAST` and a reply
-   * to the Task's latest card, or on that card itself `stateToast` and its last render again.
-   * Given: `stateToast`, and the tapped card is redrawn: `redraw` when it is the
-   * Task's newest card, otherwise its buttons are removed. `redraw` resolves `false` when the card cannot
-   * show the Task's state; its buttons are then removed too. `redrawMessage` is asked first for a message that is
-   * no Task's card (`Which Task?`), and returns `true` when the message now shows what it should.
-   */
-  stale?: { redraw(task: Task): Promise<boolean> | boolean; redrawMessage?(task: Task, chatId: number, messageId: number): boolean };
-  handle(input: CallbackInput): Promise<CallbackResult | void> | CallbackResult | void;
-}
-
-/** A handler's answer: its toast, or `stale` when the Coordinator refused, answered like a stale tap. */
-export interface CallbackResult {
-  toast?: string;
-  stale?: boolean;
-}
 
 export interface PollerOptions {
   api: Api;
@@ -330,7 +246,6 @@ export class Poller {
     await this.#react(chatId, message.message_id);
     const reply = message.reply_to_message;
     const input: InboundMessage = {
-      message,
       chatId,
       messageId: message.message_id,
       text,
@@ -383,7 +298,7 @@ export class Poller {
       await this.#staleTap(query, callback, command, task, chatId, messageId);
       return;
     }
-    const input: CallbackInput = { query, callback, task, chatId, messageId };
+    const input: CallbackInput = { callback, task, chatId, messageId };
     const run = Promise.resolve()
       .then(() => command.handle(input))
       .then(async (result) => (result?.stale === true ? { toast: await this.#refused(command, task, chatId, messageId) } : result));

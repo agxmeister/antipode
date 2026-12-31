@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONTROL_REPLY } from '../../src/adapters/telegram/cards/controls.ts';
 import { DISCARD_PENDING_LINE, DISCARD_REPLY, UNDO } from '../../src/adapters/telegram/cards/draft-card.ts';
-import { stateToast } from '../../src/adapters/telegram/poller.ts';
 import type { OutboxRow } from '../../src/core/domain/telegram.ts';
 import { CANCELLED_LINE, PAUSED_LINE } from '../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
@@ -10,6 +9,7 @@ import { Coordinator, type CoordinatorPolicy } from '../../src/core/coordinator/
 import { EffectExecutor } from '../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../src/core/domain/effects.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
+import { stateToast } from '../../src/core/domain/state-words.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import { fakeClock } from '../helpers/clock.ts';
 import { OWNER_ID } from '../helpers/home.ts';

@@ -9,7 +9,7 @@ import type { Alerter } from '../../core/ports/alerter.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import type { EvidenceStore } from '../../core/ports/evidence-store.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
-import type { Messenger } from '../../core/ports/messenger.ts';
+import type { CallbackCommand, CommandHandler, Messenger, TextHandler } from '../../core/ports/messenger.ts';
 import type { Store } from '../../core/ports/store.ts';
 import { backOnlineCard } from './cards/back-online.ts';
 import { escapeHtml, NO_KEYBOARD, textMessage, type CardEnv } from './cards/card.ts';
@@ -23,7 +23,7 @@ import { renderStuckCard } from './cards/stuck-card.ts';
 import { renderReleased, renderReleaseFailed } from './cards/release.ts';
 import { renderOnboardingBlocked } from './cards/onboarding.ts';
 import { ChannelHealth } from './channel.ts';
-import { Poller, type CallbackCommand, type CommandHandler, type TextHandler } from './poller.ts';
+import { Poller } from './poller.ts';
 import { OutboxSender } from './sender.ts';
 
 /** The `/` menu, in order (Owner decision 2026-11-11), registered with `setMyCommands` at boot. */

@@ -1,6 +1,6 @@
 import { ACCEPT, REQUEST_CHANGES, UNDO_ACCEPT } from '../adapters/telegram/cards/review.ts';
-import type { CallbackCommand } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
+import type { CallbackCommand } from '../core/ports/messenger.ts';
 
 /** Toasts of the Review card buttons (EXPERIENCE Voice and Tone, Flow 2). */
 export const REVIEW_TOAST = {

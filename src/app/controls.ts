@@ -14,11 +14,12 @@ import {
   TASK_CANDIDATES,
 } from '../adapters/telegram/cards/controls.ts';
 import type { CardEnv } from '../adapters/telegram/cards/card.ts';
-import { stateToast, type CallbackCommand, type CommandHandler, type CommandInput } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { cancelRefused, UNCANCELLABLE_STATES } from '../core/coordinator/transitions.ts';
+import { stateToast } from '../core/domain/state-words.ts';
 import { ACTIVE_STATES, projectDisplayName, TASK_STATES, TERMINAL_STATES, type Project, type Task, type TaskState } from '../core/domain/task.ts';
 import type { OutboxDraft, TelegramMessageRow } from '../core/domain/telegram.ts';
+import type { CallbackCommand, CommandHandler, CommandInput } from '../core/ports/messenger.ts';
 import type { Store } from '../core/ports/store.ts';
 
 export const PAUSE_COMMAND = 'pause';

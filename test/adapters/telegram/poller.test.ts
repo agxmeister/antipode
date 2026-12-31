@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TelegramMessenger } from '../../../src/adapters/telegram/messenger.ts';
-import { parseCommand, Poller, STALE_TAP_TOAST, stateToast, type CallbackCommand, type CommandInput, type InboundMessage } from '../../../src/adapters/telegram/poller.ts';
-import { STATE_WORDS } from '../../../src/adapters/telegram/cards/card.ts';
+import { parseCommand, Poller, STALE_TAP_TOAST } from '../../../src/adapters/telegram/poller.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
+import { STATE_WORDS, stateToast } from '../../../src/core/domain/state-words.ts';
 import { TASK_STATES } from '../../../src/core/domain/task.ts';
 import { CHANNEL_SETTING, LAST_UPDATE_ID_SETTING, parseChannelHealth, type OutboxDraft } from '../../../src/core/domain/telegram.ts';
 import { ChannelHealth } from '../../../src/adapters/telegram/channel.ts';
@@ -11,6 +11,7 @@ import { OWNER_ID } from '../../helpers/home.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
 import { CHAT_ID, fakeTelegram, tapUpdate, textUpdate, type FakeTelegram } from '../../helpers/telegram.ts';
 import { insertProject, insertTask, NOW } from './fixtures.ts';
+import type { CallbackCommand, CommandInput, InboundMessage } from '../../../src/core/ports/messenger.ts';
 
 let open: TestStore[] = [];
 let pollers: Poller[] = [];

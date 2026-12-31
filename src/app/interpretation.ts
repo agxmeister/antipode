@@ -7,7 +7,6 @@ import {
   INTERPRETATION_COPY,
   INTERPRETATION_EDIT,
 } from '../adapters/telegram/cards/interpretation-card.ts';
-import type { CallbackCommand, CallbackInput, CallbackResult } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { ulid } from '../core/domain/ids.ts';
 import { questionPayloadSchema } from '../core/domain/interpretation.ts';
@@ -16,6 +15,7 @@ import type { OutboxDraft } from '../core/domain/telegram.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Store } from '../core/ports/store.ts';
 import type { Clock } from '../core/ports/clock.ts';
+import type { CallbackCommand, CallbackInput, CallbackResult } from '../core/ports/messenger.ts';
 import { ANSWER_KEY, isOpenTask, MESSAGE_TARGET, TARGET_ORIGIN, TOAST } from './intake.ts';
 
 export interface InterpretationsOptions {

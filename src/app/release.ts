@@ -1,6 +1,6 @@
 import { LEAVE_IT, RETRY_RELEASE } from '../adapters/telegram/cards/release.ts';
-import type { CallbackCommand } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
+import type { CallbackCommand } from '../core/ports/messenger.ts';
 
 /** Toasts of the Release-failed notice's buttons (EXPERIENCE Interaction Primitives: every tap gets one). */
 export const RELEASE_TOAST = {

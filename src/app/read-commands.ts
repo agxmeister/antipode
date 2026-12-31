@@ -1,7 +1,6 @@
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CardEnv } from '../adapters/telegram/cards/card.ts';
-import { STATE_WORDS } from '../adapters/telegram/cards/card.ts';
 import { PHOTO_KINDS } from '../adapters/telegram/cards/evidence-media.ts';
 import { candidatesMessage, CONTROL_COPY, controlReply } from '../adapters/telegram/cards/controls.ts';
 import { costReply, PICK_COST, projectCostText, taskCostText } from '../adapters/telegram/cards/cost.ts';
@@ -24,16 +23,17 @@ import {
   type LogEntry,
   type PeekVisual,
 } from '../adapters/telegram/cards/read-replies.ts';
-import type { CallbackCommand, CommandHandler, CommandInput } from '../adapters/telegram/poller.ts';
 import { isMergedToMain, OPEN_REVIEW_STATES } from '../core/coordinator/scheduler.ts';
 import { STAGE_ROLES } from '../core/coordinator/transitions.ts';
 import { currentRows, extensionOf, MAX_UPLOAD_BYTES, VIDEO_EXTENSIONS } from '../core/domain/evidence.ts';
 import { STAGE_RESTART } from '../core/domain/stage.ts';
+import { STATE_WORDS } from '../core/domain/state-words.ts';
 import { projectDisplayName, TASK_STATES, type Project, type Task } from '../core/domain/task.ts';
 import type { OutboxDraft } from '../core/domain/telegram.ts';
 import type { AgentRunner } from '../core/ports/agent-runner.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import type { EvidenceStore } from '../core/ports/evidence-store.ts';
+import type { CallbackCommand, CommandHandler, CommandInput } from '../core/ports/messenger.ts';
 import type { Store } from '../core/ports/store.ts';
 import { resolveTarget } from './controls.ts';
 

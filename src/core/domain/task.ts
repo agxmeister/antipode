@@ -115,3 +115,14 @@ export type Task = z.infer<typeof taskSchema>;
 
 /** Columns a transition may change; identity, kind and `state` are set by the Coordinator itself. */
 export type TaskPatch = Partial<Omit<Task, 'id' | 'project_id' | 'kind' | 'state' | 'created_at' | 'updated_at'>>;
+
+/** At most this many candidate buttons, newest first (EXPERIENCE Task targeting). */
+export const MAX_CANDIDATES = 8;
+
+/** The candidates shown: numbered Tasks, newest first, at most `MAX_CANDIDATES`. The one place that orders and limits them. */
+export function shownCandidates(tasks: readonly Task[]): Task[] {
+  return tasks
+    .filter((task) => task.task_no !== null)
+    .sort((a, b) => (b.task_no as number) - (a.task_no as number))
+    .slice(0, MAX_CANDIDATES);
+}

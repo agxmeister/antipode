@@ -1,4 +1,4 @@
-import type { Task } from '../../../core/domain/task.ts';
+import { shownCandidates, type Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
@@ -17,8 +17,6 @@ export const PICK_CANCEL = 'pick_cancel';
 export const CONTROL_CANCEL = 'control_cancel';
 export const CONTROL_KEEP = 'control_keep';
 
-/** At most this many candidate buttons, newest first (EXPERIENCE Task targeting). */
-export const MAX_CANDIDATES = 8;
 const LABEL_MAX = 40;
 
 /** Owner-facing copy of the controls (spec 1-14 I/O matrix). */
@@ -45,14 +43,6 @@ export function controlReply(text: string, replyToMessage: number | undefined, t
 export function candidateLabel(task: Task): string {
   const title = oneLine(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : ''));
   return clip(title === '' ? `#${task.task_no}` : `#${task.task_no} ${title}`, LABEL_MAX);
-}
-
-/** The candidates shown: numbered Tasks, newest first, at most `MAX_CANDIDATES`. The one place that orders and limits them. */
-export function shownCandidates(tasks: readonly Task[]): Task[] {
-  return tasks
-    .filter((task) => task.task_no !== null)
-    .sort((a, b) => (b.task_no as number) - (a.task_no as number))
-    .slice(0, MAX_CANDIDATES);
 }
 
 /** `Which Task?` with one `command` button (`pick_cancel` by default) per candidate, one per row. */

@@ -1,7 +1,8 @@
+import { STATE_WORDS } from '../../../core/domain/state-words.ts';
 import type { Task, TaskState, WaitingReason } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, ELLIPSIS, oneLine } from '../../../core/domain/text.ts';
-import { CAPTION_LIMIT, escapeHtml, fit, replyTo, STATE_WORDS, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, replyTo, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
 import { evidenceMedia } from './evidence-media.ts';
 import { reviewCardText } from './review.ts';
 

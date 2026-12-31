@@ -6,7 +6,6 @@ import {
   escapeHtml,
   fit,
   keyboard,
-  STATE_WORDS,
   TEXT_LIMIT,
   visibleLength,
   type CardEnv,
@@ -25,6 +24,7 @@ import { usageWindowResumedCard } from '../../../src/adapters/telegram/cards/usa
 import { usageWindowWaitCard } from '../../../src/adapters/telegram/cards/usage-window-wait.ts';
 import { ULID_PATTERN } from '../../../src/core/domain/ids.ts';
 import { FAILURE, STUCK_CARD } from '../../../src/core/domain/notices.ts';
+import { STATE_WORDS } from '../../../src/core/domain/state-words.ts';
 import { fakeClock } from '../../helpers/clock.ts';
 import { insertProject, insertTask } from './fixtures.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
