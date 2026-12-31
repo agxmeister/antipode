@@ -7,9 +7,10 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The log fields of anything thrown: `error`, and `error_code` when it is an `AntipodError`. */
+/** The log fields of anything thrown: `error`, and `error_code` when it, or the error it wraps, is an `AntipodError`. */
 export function errorFields(error: unknown): { error: string; error_code?: string } {
-  return { ...(error instanceof AntipodError ? { error_code: error.code } : {}), error: errorText(error) };
+  const typed = error instanceof Error && !(error instanceof AntipodError) ? error.cause : error;
+  return { ...(typed instanceof AntipodError ? { error_code: typed.code } : {}), error: errorText(error) };
 }
 
 /** `text` on one line: trimmed, with newlines and runs of whitespace collapsed to one space. */

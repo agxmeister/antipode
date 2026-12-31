@@ -13,6 +13,12 @@ describe('errorText and errorFields', () => {
     expect(errorFields(new Error('boom'))).toEqual({ error: 'boom' });
     expect(errorFields('boom')).toEqual({ error: 'boom' });
   });
+
+  it('an AntipodError wrapped as a cause still gives its error_code, with the wrapper\'s message', () => {
+    const wrapped = new Error('Branch setup failed: no route', { cause: new RepoUnreachableError('no route') });
+    expect(errorFields(wrapped)).toEqual({ error: 'Branch setup failed: no route', error_code: 'repo_unreachable' });
+    expect(errorFields(new Error('boom', { cause: new Error('inner') }))).toEqual({ error: 'boom' });
+  });
 });
 
 describe('oneLine, cut and clip', () => {
