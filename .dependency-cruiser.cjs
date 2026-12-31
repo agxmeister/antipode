@@ -51,6 +51,21 @@ module.exports = {
       from: { path: '^src/adapters/' },
       to: { path: '^src/app/' },
     },
+    {
+      name: 'no-adapter-to-coordinator',
+      comment: 'Adapters import core/domain/ and core/ports/, never the Coordinator that drives them (AD-1, retro A8).',
+      severity: 'error',
+      from: { path: '^src/adapters/' },
+      to: { path: '^src/core/coordinator/' },
+    },
+    {
+      name: 'no-circular',
+      comment:
+        'No import cycles, type-only ones included: move the shared symbol down (retro A8). A committed migration is never edited (AD-23), and each imports its type from the index that lists it.',
+      severity: 'error',
+      from: { pathNot: '^src/adapters/sqlite/migrations/' },
+      to: { circular: true },
+    },
   ],
   options: {
     parser: 'swc',

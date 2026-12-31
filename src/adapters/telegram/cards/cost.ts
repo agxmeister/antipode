@@ -2,8 +2,7 @@ import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { countedTokens, type CostSample, type UsageSample } from '../../../core/domain/usage.ts';
 import { clip, ELLIPSIS, oneLine } from '../../../core/domain/text.ts';
-import { escapeHtml, localTime, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
-import { roleName } from './read-replies.ts';
+import { escapeHtml, localTime, roleName, TEXT_LIMIT, textMessage, visibleLength, type CardEnv } from './card.ts';
 
 /** The outbox kind of the `/cost` reply: silent, a reply to the command message (spec 1-16). */
 export const COST_REPLY = 'cost_reply';

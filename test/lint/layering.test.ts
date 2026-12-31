@@ -28,6 +28,8 @@ describe('layering (AD-1)', () => {
     ['ports-import-coordinator', 'ports-import-nothing-up'],
     ['adapter-imports-adapter', 'no-adapter-to-adapter'],
     ['adapter-imports-app', 'no-adapter-to-app'],
+    ['adapter-imports-coordinator', 'no-adapter-to-coordinator'],
+    ['circular', 'no-circular'],
   ])('%s fails the lint naming %s', async (fixture, rule) => {
     const result = await cruise(join(fixtures, fixture));
     expect(result.code).not.toBe(0);

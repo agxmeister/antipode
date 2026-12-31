@@ -6,13 +6,12 @@ import { REVIEW, REVIEW_CARD } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft, OutboxRow } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
-import { CAPTION_LIMIT, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, keyboard, NO_KEYBOARD, TEXT_LIMIT, textMessage, visibleLength, type ButtonSpec, type CardEnv, type InlineKeyboard, type NoticeInput } from './card.ts';
 import { PARKED_CARD_PROMOTE, PARKED_COPY, PARKED_LIST, promotionSuffix } from './parked.ts';
 import { correctionPrompt } from './correction-prompt.ts';
 import { costLine } from './cost.ts';
 import { evidenceMedia } from './evidence-media.ts';
 import { labelOf, RELEASE_LINES } from './release.ts';
-import type { NoticeInput } from './index.ts';
 
 /** The outbox kind of the Demo message: silent, after the Evidence, before the card (EXPERIENCE). */
 export const DEMO = 'demo';

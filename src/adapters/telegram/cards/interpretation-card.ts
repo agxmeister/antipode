@@ -3,8 +3,7 @@ import { confirmPayloadSchema, questionPayloadSchema, type InterpretationRow } f
 import { INTAKE_QUESTION, INTERPRETATION_CARD } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
-import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv } from './card.ts';
-import type { NoticeInput } from './index.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, TEXT_LIMIT, textMessage, visibleLength, type ButtonSpec, type CardEnv, type NoticeInput } from './card.ts';
 
 
 /** Callback commands (AD-9: Coordinator commands, never Intake); each binds to its `interpretations` row. */

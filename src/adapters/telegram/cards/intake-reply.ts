@@ -1,7 +1,6 @@
 import { INTAKE_REPLY } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { fit, textMessage, type CardEnv } from './card.ts';
-import type { NoticeInput } from './index.ts';
+import { fit, textMessage, type CardEnv, type NoticeInput } from './card.ts';
 
 
 export function renderIntakeReply(input: NoticeInput, env: CardEnv): OutboxDraft[] {

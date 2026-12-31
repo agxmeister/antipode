@@ -1,15 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { backOnlineCard } from '../../../src/adapters/telegram/cards/back-online.ts';
-import {
-  CAPTION_LIMIT,
-  escapeHtml,
-  fit,
-  keyboard,
-  TEXT_LIMIT,
-  visibleLength,
-  type CardEnv,
-} from '../../../src/adapters/telegram/cards/card.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, keyboard, roleName, TEXT_LIMIT, visibleLength, type CardEnv } from '../../../src/adapters/telegram/cards/card.ts';
 import { clip } from '../../../src/core/domain/text.ts';
 import { candidatesMessage, PICK_CANCEL } from '../../../src/adapters/telegram/cards/controls.ts';
 import { deliveryFailedCard } from '../../../src/adapters/telegram/cards/delivery-failed.ts';
@@ -17,7 +9,7 @@ import { effectFailed, importFailed, recipeUnreadable, renderFailure } from '../
 import { formatMinutes, formatShare, formatTokens, projectCostText, taskCostText } from '../../../src/adapters/telegram/cards/cost.ts';
 import { reviewCardText } from '../../../src/adapters/telegram/cards/review.ts';
 import type { CostSample, UsageSample } from '../../../src/core/domain/usage.ts';
-import { logText, messageLink, peekCaption, PICK_LOG, roleName, statusText, STATUS_PLACES } from '../../../src/adapters/telegram/cards/read-replies.ts';
+import { logText, messageLink, peekCaption, PICK_LOG, statusText, STATUS_PLACES } from '../../../src/adapters/telegram/cards/read-replies.ts';
 import { renderStuckCard, STUCK_FOOTER } from '../../../src/adapters/telegram/cards/stuck-card.ts';
 import { TASK_STATES, taskSchema, type Task } from '../../../src/core/domain/task.ts';
 import { usageWindowResumedCard } from '../../../src/adapters/telegram/cards/usage-window-resumed.ts';

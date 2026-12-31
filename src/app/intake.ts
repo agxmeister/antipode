@@ -38,8 +38,8 @@ import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
 import { importFailed } from '../adapters/telegram/cards/failure.ts';
 import { reportFailure, reportRecipe } from './failures.ts';
+import type { HookResult, OutputHook } from './output-hook.ts';
 import { readRecipe } from './recipe-file.ts';
-import type { HookResult, OutputHook } from './stages.ts';
 
 /** Toasts of the Draft card buttons (EXPERIENCE: every tap is acknowledged; `Queued.` per Flow 1). */
 export const TOAST = {

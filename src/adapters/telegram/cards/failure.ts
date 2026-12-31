@@ -1,8 +1,7 @@
 import type { Effect } from '../../../core/domain/effects.ts';
 import { FAILURE } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { escapeHtml, fit, textMessage } from './card.ts';
-import type { NoticeInput } from './index.ts';
+import { escapeHtml, fit, textMessage, type NoticeInput } from './card.ts';
 
 
 /** `what` of a Stage or release whose outcome could not be written; it stays stalled until boot recovery (AD-18). */

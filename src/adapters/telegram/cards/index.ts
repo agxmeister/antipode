@@ -1,22 +1,10 @@
-import type { EffectOf } from '../../../core/domain/effects.ts';
 import { DRAFT_CARD, PARKED_FINDING, USAGE_WINDOW_RESUMED, USAGE_WINDOW_WAIT } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
-import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import type { CardEnv } from './card.ts';
+import type { NoticeInput, NoticeRenderer } from './card.ts';
 import { renderDraftCard } from './draft-card.ts';
 import { renderParkedFinding } from './parked.ts';
 import { usageWindowResumedCard } from './usage-window-resumed.ts';
 import { usageWindowWaitCard } from './usage-window-wait.ts';
-
-/** What a `notify` effect renders from: the effect, its Task, and the Task's latest card to reply to. */
-export interface NoticeInput {
-  effect: EffectOf<'notify'>;
-  task: Task | undefined;
-  /** `message_id` of the Task's latest card in this chat; lifecycle notices reply to it (EXPERIENCE.md). */
-  replyTo: number | undefined;
-}
-
-export type NoticeRenderer = (input: NoticeInput, env: CardEnv) => OutboxDraft[];
 
 function numbered(input: NoticeInput): { task: Task; task_no: number } {
   const { task } = input;

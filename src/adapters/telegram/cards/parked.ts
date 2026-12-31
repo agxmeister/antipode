@@ -3,8 +3,7 @@ import { PARKED_FINDING, REVIEW_CARD } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
 import type { Store } from '../../../core/ports/store.ts';
-import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
-import type { NoticeInput } from './index.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard, type NoticeInput } from './card.ts';
 
 /** `→ Task` and `Dismiss` on a `/parked` message: bound to the finding's Task with no states (spec 1-17). */
 export const PARKED_PROMOTE = 'parked_promote';

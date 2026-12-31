@@ -25,6 +25,7 @@ import { systemClock } from './clock.ts';
 import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evidence.ts';
 import { messageSource } from './intake.ts';
 import { reportRecipe } from './failures.ts';
+import type { OutputHook } from './output-hook.ts';
 import { readRecipe } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
 import { LAUNCH, stageFailed, type StageRuns } from './stage-runs.ts';
@@ -37,26 +38,6 @@ export { INTAKE_ROLE };
 export const DEFAULT_CONTEXT_MESSAGES = 10;
 /** The daemon variables a Stage inherits; nothing else of the daemon's env reaches it. */
 export const STAGE_ENV_PASSTHROUGH = ['HOME', 'LANG', 'TMPDIR'] as const;
-
-/** What an output hook gets: the valid output of a finished Stage attempt. */
-export interface StageOutputInput {
-  task: Task;
-  stage: Stage;
-  output: unknown;
-  usage: StageUsage | null;
-}
-
-/** An event with the rows that belong to it, written in its transaction only when it applies (AD-3). */
-export interface HookResult {
-  event: Event;
-  rows: EventRows;
-}
-
-/**
- * Maps a Role's valid output that has no fixed event to one (filled by 1-8, 1-9, 1-10). Returning
- * undefined fails the Stage `unhandled_output`.
- */
-export type OutputHook = (input: StageOutputInput) => Event | HookResult | undefined | Promise<Event | HookResult | undefined>;
 
 export interface StagesOptions {
   store: Store;

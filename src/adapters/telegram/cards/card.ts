@@ -1,4 +1,6 @@
+import type { EffectOf } from '../../../core/domain/effects.ts';
 import { ulid } from '../../../core/domain/ids.ts';
+import type { Task } from '../../../core/domain/task.ts';
 import { CALLBACK_PREFIX, type OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip } from '../../../core/domain/text.ts';
 import type { Clock } from '../../../core/ports/clock.ts';
@@ -20,6 +22,16 @@ export interface CardEnv {
   /** `$ANTIPOD_HOME/data`, which row paths are relative to; media are uploaded from it. */
   dataDir?: string | undefined;
 }
+
+/** What a `notify` effect renders from: the effect, its Task, and the Task's latest card to reply to. */
+export interface NoticeInput {
+  effect: EffectOf<'notify'>;
+  task: Task | undefined;
+  /** `message_id` of the Task's latest card in this chat; lifecycle notices reply to it (EXPERIENCE.md). */
+  replyTo: number | undefined;
+}
+
+export type NoticeRenderer = (input: NoticeInput, env: CardEnv) => OutboxDraft[];
 
 /**
  * One template module per card kind (spine Messages convention): `render` turns typed input into the
@@ -123,4 +135,10 @@ export function textMessage(kind: string, html: string, options: TextMessageOpti
   if (options.reply_to !== undefined) params['reply_parameters'] = replyTo(options.reply_to);
   if (options.reply_markup !== undefined) params['reply_markup'] = options.reply_markup;
   return { kind, task_id: options.task_id ?? null, round: options.round ?? null, payload: { method: 'sendMessage', params } };
+}
+
+/** A Stage role as the Owner reads it: capitalized, dashes as spaces (`evidence-producer` → `Evidence producer`). */
+export function roleName(role: string): string {
+  const words = role.replace(/-/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }

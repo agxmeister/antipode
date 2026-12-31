@@ -5,8 +5,7 @@ import type { StepRun } from '../../../core/domain/step.ts';
 import { projectDisplayName, type Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
-import { CAPTION_LIMIT, escapeHtml, fit, textMessage, TEXT_LIMIT, type CardEnv } from './card.ts';
-import type { NoticeInput } from './index.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, TEXT_LIMIT, textMessage, type CardEnv, type NoticeInput } from './card.ts';
 
 /** The step log that follows the notice as a document: silent. */
 export const ONBOARDING_LOG = 'onboarding_log';

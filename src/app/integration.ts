@@ -12,9 +12,9 @@ import { cut, errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { ORIGIN_MAIN, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
+import type { OutputHook } from './output-hook.ts';
 import { readRecipe } from './recipe-file.ts';
 import { LAUNCH, stageFailed, type StageRuns } from './stage-runs.ts';
-import type { OutputHook } from './stages.ts';
 import { ABORTED, RESTART, type StepRequest, type StepRunResult } from './steps.ts';
 import { logTail, TEST_STEP } from './test-step.ts';
 

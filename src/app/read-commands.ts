@@ -1,6 +1,6 @@
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { CardEnv } from '../adapters/telegram/cards/card.ts';
+import { roleName, type CardEnv } from '../adapters/telegram/cards/card.ts';
 import { PHOTO_KINDS } from '../adapters/telegram/cards/evidence-media.ts';
 import { candidatesMessage, CONTROL_COPY, controlReply } from '../adapters/telegram/cards/controls.ts';
 import { costReply, PICK_COST, projectCostText, taskCostText } from '../adapters/telegram/cards/cost.ts';
@@ -15,7 +15,6 @@ import {
   PICK_LOG,
   PICK_PEEK,
   READ_COPY,
-  roleName,
   RUNNING_STATES,
   STATUS_PLACES,
   statusReply,

@@ -2,7 +2,7 @@ import { STATE_WORDS } from '../../../core/domain/state-words.ts';
 import type { Task, TaskState, WaitingReason } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, ELLIPSIS, oneLine } from '../../../core/domain/text.ts';
-import { CAPTION_LIMIT, escapeHtml, fit, replyTo, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, replyTo, roleName, TEXT_LIMIT, textMessage, visibleLength, type CardEnv } from './card.ts';
 import { evidenceMedia } from './evidence-media.ts';
 import { reviewCardText } from './review.ts';
 
@@ -46,12 +46,6 @@ export const DONE_SHOWN = 5;
 
 function titleOf(task: Task): string {
   return oneLine(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : ''));
-}
-
-/** A Stage role as the Owner reads it: capitalized, dashes as spaces (`evidence-producer` → `Evidence producer`). */
-export function roleName(role: string): string {
-  const words = role.replace(/-/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 // ---------------------------------------------------------------------------------------------- /peek

@@ -12,7 +12,7 @@ import type { Clock } from '../core/ports/clock.ts';
 import type { EvidenceStore } from '../core/ports/evidence-store.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Store } from '../core/ports/store.ts';
-import type { HookResult, OutputHook } from './stages.ts';
+import type { HookResult, OutputHook } from './output-hook.ts';
 
 /** The Evidence Producer Role, whose output goes through the ingest hook (AD-8). */
 export const EVIDENCE_PRODUCER_ROLE = 'evidence-producer';
