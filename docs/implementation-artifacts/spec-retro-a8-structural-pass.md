@@ -2,7 +2,7 @@
 title: 'Retro A8: structural pass before the Android Recipe'
 type: 'refactor'
 created: '2026-12-30'
-status: 'draft'
+status: 'ready-for-dev'
 route: 'dispatch'
 review_loop_iteration: 0
 context: ['{project-root}/AGENTS.md', '{project-root}/docs/planning-artifacts/architecture/architecture-antipod-2026-11-05/ARCHITECTURE-SPINE.md']

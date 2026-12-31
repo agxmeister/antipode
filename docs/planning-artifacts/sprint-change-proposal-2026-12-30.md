@@ -3,7 +3,8 @@ title: 'Sprint Change Proposal: when the usage-window wait notice is sent (retro
 date: '2026-12-30'
 trigger_story: 'epic 1 retrospective, action item A5 (R6, R13)'
 scope: 'minor'
-status: 'proposed'
+status: 'approved'
+approved: '2026-12-31'
 mode: 'batch'
 ---
 

@@ -91,7 +91,7 @@ A pain and an opportunity. The Owner (agxmeister) has personal software projects
 
 - **CAP-17** Usage Window budgeting (FR-17)
   - **intent:** The Coordinator tracks the subscription's 5-hour and weekly windows and holds new Stages before a limit, resuming when the window allows.
-  - **success:** A held Task shows `⏸ waiting for usage window · resumes ~time` once per pause and a silent `Resumed` after, never a failure; running Stages are never killed for the window; an unreadable window falls back to a local estimate.
+  - **success:** A held Task shows `⏸ waiting for usage window · resumes ~time` once per pause (again only when the Task is still held at that time and the new one is more than an hour later) and a silent `Resumed` after, never a failure; running Stages are never killed for the window; an unreadable window falls back to a local estimate.
 
 - **CAP-18** Role Configs (FR-18)
   - **intent:** The Owner defines a Role's instructions, tools and MCPs globally, and overrides them per Project.

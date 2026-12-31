@@ -27,7 +27,7 @@ context: []
 - Only an Owner `pause` ends a pause early: `/resume` answers with its own `▶️ #12 resumed`. If the window is still full then, the Task is told again. An amendment leaves the Task held or relaunches it, so the same pause goes on.
 - `Coordinator.launchCurrentStage` inserts the Validator's `start_stage` effect on the existing `integrating` row. A restart during that hold runs `integrate` again: the rebase is skipped, the test runs once more.
 - The periodic safety drain that spec A1 tied to R13 is still not needed: no path was found that misses the commit hook.
-- The spine, SPEC, EXPERIENCE and DESIGN sentences are in Sprint Change Proposal 2026-12-30, waiting for the Owner's approval of the wording.
+- The spine, SPEC, EXPERIENCE and DESIGN sentences follow Sprint Change Proposal 2026-12-30, approved 2026-12-31.
 
 ## Review Triage Log
 

@@ -141,7 +141,7 @@ Behavioral rules only. Visual specs are in `DESIGN.md` → Components.
 | Infeasible criterion | Draft card | The criterion line reads `AC3 ⚠️ can't evidence haptics · proposed: vibration call log (degraded)`, with `Use proposal` / `Drop AC3` buttons. |
 | Draft discarded | Draft card, or a reply to `/cancel` | `Discarded · undo within 1 min` with `Undo`; after 1 min `Discarded`, no buttons. `/cancel` on a draft replies with the same line and its own `Undo`; the reply reads `Restored` after `Undo` (toast `Restored.`), or `Discarded` once the minute is up. |
 | Running | Status list | `⏳ #12 Rest timer · being implemented (lap 2/5)`. No proactive messages while running. |
-| Paused for usage window | Silent notice, once per pause | `⏸ #12 waiting for usage window · resumes ~14:20`. A silent `Resumed` notice follows. Never shown as a failure (FR-17). |
+| Paused for usage window | Silent notice, once per pause | `⏸ #12 waiting for usage window · resumes ~14:20`. Sent again only when the Task is still held at the announced time and the new one is more than an hour later. A silent `Resumed` notice follows. Never shown as a failure (FR-17). |
 | Paused by Owner | Card edit + status | `⏸ Paused by you`. `/resume`, also as a reply to the Task's card. |
 | Backpressure | Status list only | `⏳ #12 Rest timer · queued · waiting on 3 open Reviews`. No push: the Owner already has the Reviews in front of them (FR-16). |
 | Waiting on dependency | Status list | `⏳ #12 Rest timer · queued · after #11`, naming only the dependencies not merged yet (`after #11, #14`). |

@@ -104,7 +104,7 @@ action_items:
     action: "A5: usage-window bundle (R5, R6, R8, R13, R15)"
     owner: "Dev"
     status: done
-    note: "spec-retro-a5-usage-window.md; Owner decision 2026-12-30 on the wait notice, sprint-change-proposal-2026-12-30.md (wording to approve)"
+    note: "spec-retro-a5-usage-window.md; Owner decision 2026-12-30 on the wait notice, sprint-change-proposal-2026-12-30.md, approved 2026-12-31"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-6-a6-tap-race-and-worktree-overlap-bundle"
     epic: 1
@@ -129,6 +129,7 @@ action_items:
       deny git rm/mv on .antipod"
     owner: "Dev"
     status: open
+    note: "spec-retro-a8-structural-pass.md, approved 2026-12-31, ready-for-dev; not started"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-9-a9-decide-hard-coded-timeouts-config-or"
     epic: 1
