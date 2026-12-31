@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { INTAKE_QUESTION, INTERPRETATION_CARD, INTERPRETATION_COPY } from '../../src/adapters/telegram/cards/interpretation-card.ts';
+import { INTERPRETATION_COPY } from '../../src/adapters/telegram/cards/interpretation-card.ts';
 import { AMENDED_LINE } from '../../src/adapters/telegram/cards/review.ts';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
 import { stateToast } from '../../src/adapters/telegram/poller.ts';
@@ -11,6 +11,7 @@ import { EffectExecutor } from '../../src/core/coordinator/effects.ts';
 import type { EffectRow } from '../../src/core/domain/effects.ts';
 import type { Event } from '../../src/core/domain/events.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
+import { INTAKE_QUESTION, INTERPRETATION_CARD } from '../../src/core/domain/notices.ts';
 import type { Task } from '../../src/core/domain/task.ts';
 import type { Repo } from '../../src/core/ports/repo.ts';
 import { fakeClock } from '../helpers/clock.ts';

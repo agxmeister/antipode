@@ -1,6 +1,7 @@
-import { effectFailed, FAILURE, recipeUnreadable, RESULT_NOT_RECORDED } from '../adapters/telegram/cards/failure.ts';
+import { effectFailed, recipeUnreadable, RESULT_NOT_RECORDED } from '../adapters/telegram/cards/failure.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import type { EffectRow } from '../core/domain/effects.ts';
+import { FAILURE } from '../core/domain/notices.ts';
 import { oneLineDetail } from '../core/domain/stage.ts';
 import { errorFields, errorText } from '../core/domain/text.ts';
 import type { Log } from '../core/ports/log.ts';

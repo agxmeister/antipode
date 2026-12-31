@@ -1,6 +1,6 @@
 import type { Api } from 'grammy';
-import { INTAKE_FAILED } from '../../core/coordinator/transitions.ts';
 import type { EffectOf, EffectRow } from '../../core/domain/effects.ts';
+import { FAILURE, INTAKE_FAILED, INTAKE_QUESTION, INTAKE_REPLY, INTERPRETATION_CARD, ONBOARDING_BLOCKED_NOTICE, RELEASE_FAILED, RELEASED, REVIEW, REVIEW_CARD, STUCK_CARD } from '../../core/domain/notices.ts';
 import type { Task } from '../../core/domain/task.ts';
 import { ACTIVE_STATES } from '../../core/domain/task.ts';
 import type { OutboxDraft } from '../../core/domain/telegram.ts';
@@ -14,14 +14,14 @@ import type { Store } from '../../core/ports/store.ts';
 import { backOnlineCard } from './cards/back-online.ts';
 import { escapeHtml, NO_KEYBOARD, textMessage, type CardEnv } from './cards/card.ts';
 import { defaultNotices, type NoticeRenderer } from './cards/index.ts';
-import { FAILURE, renderFailure } from './cards/failure.ts';
+import { renderFailure } from './cards/failure.ts';
 import { registrationFailedCard, registrationReplyCard } from './cards/registration.ts';
-import { INTAKE_REPLY, renderIntakeReply } from './cards/intake-reply.ts';
-import { INTAKE_QUESTION, INTERPRETATION_CARD, renderIntakeQuestion, renderInterpretationCard } from './cards/interpretation-card.ts';
-import { renderReview, renderReviewCard, REVIEW, REVIEW_CARD } from './cards/review.ts';
-import { renderStuckCard, STUCK_CARD } from './cards/stuck-card.ts';
-import { RELEASED, RELEASE_FAILED, renderReleased, renderReleaseFailed } from './cards/release.ts';
-import { ONBOARDING_BLOCKED, renderOnboardingBlocked } from './cards/onboarding.ts';
+import { renderIntakeReply } from './cards/intake-reply.ts';
+import { renderIntakeQuestion, renderInterpretationCard } from './cards/interpretation-card.ts';
+import { renderReview, renderReviewCard } from './cards/review.ts';
+import { renderStuckCard } from './cards/stuck-card.ts';
+import { renderReleased, renderReleaseFailed } from './cards/release.ts';
+import { renderOnboardingBlocked } from './cards/onboarding.ts';
 import { ChannelHealth } from './channel.ts';
 import { Poller, type CallbackCommand, type CommandHandler, type TextHandler } from './poller.ts';
 import { OutboxSender } from './sender.ts';
@@ -168,7 +168,7 @@ export class TelegramMessenger implements Messenger {
     this.registerNotice(INTAKE_QUESTION, renderIntakeQuestion);
     this.registerNotice(RELEASED, renderReleased);
     this.registerNotice(RELEASE_FAILED, renderReleaseFailed);
-    this.registerNotice(ONBOARDING_BLOCKED, renderOnboardingBlocked);
+    this.registerNotice(ONBOARDING_BLOCKED_NOTICE, renderOnboardingBlocked);
     this.registerNotice(FAILURE, renderFailure);
   }
 

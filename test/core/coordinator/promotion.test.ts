@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Coordinator, PARKED_FINDING, type CoordinatorPolicy } from '../../../src/core/coordinator/coordinator.ts';
+import { Coordinator, type CoordinatorPolicy } from '../../../src/core/coordinator/coordinator.ts';
 import { writeDraft } from '../../../src/core/coordinator/drafts.ts';
-import { DRAFT_CARD, INTAKE_FAILED, REVIEW_CARD } from '../../../src/core/coordinator/transitions.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
+import { DRAFT_CARD, INTAKE_FAILED, PARKED_FINDING, REVIEW_CARD } from '../../../src/core/domain/notices.ts';
 import type { Task } from '../../../src/core/domain/task.ts';
 import { fakeClock } from '../../helpers/clock.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';

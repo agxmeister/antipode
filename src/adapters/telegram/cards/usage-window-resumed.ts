@@ -1,5 +1,5 @@
-import { USAGE_WINDOW_RESUMED } from '../../../core/coordinator/scheduler.ts';
 import { textMessage, type Card } from './card.ts';
+import { USAGE_WINDOW_RESUMED } from '../../../core/domain/notices.ts';
 
 export interface UsageWindowResumedInput {
   task_id: string;

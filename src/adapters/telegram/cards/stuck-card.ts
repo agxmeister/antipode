@@ -1,13 +1,11 @@
-import { STUCK_CARD } from '../../../core/coordinator/transitions.ts';
 import { lapsOf, stuckCause } from '../../../core/domain/loop.ts';
+import { STUCK_CARD } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type CardEnv, type InlineKeyboard } from './card.ts';
 import { evidenceMedia, newestEvidenceRound } from './evidence-media.ts';
 import type { NoticeInput } from './index.ts';
-
-export { STUCK_CARD };
 
 /** Callback commands of the Stuck card (AD-9: Coordinator commands, never Intake). */
 export const RAISE_BUDGET = 'raise_budget';

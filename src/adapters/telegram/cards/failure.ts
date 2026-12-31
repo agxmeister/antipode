@@ -1,13 +1,9 @@
 import type { Effect } from '../../../core/domain/effects.ts';
+import { FAILURE } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { escapeHtml, fit, textMessage } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
-/**
- * A failure that would otherwise reach only the log (AGENTS.md, spine Errors; retro A7). Silent: the loud
- * kinds of AD-10 are a closed list. Payload `{what, reason}`.
- */
-export const FAILURE = 'failure';
 
 /** `what` of a Stage or release whose outcome could not be written; it stays stalled until boot recovery (AD-18). */
 export const RESULT_NOT_RECORDED = 'Stage result not recorded · restart Antipode to recover';

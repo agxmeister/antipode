@@ -1,8 +1,8 @@
 import { join } from 'node:path';
-import { REVIEW, REVIEW_CARD } from '../../../core/coordinator/transitions.ts';
 import { activeCriteria } from '../../../core/domain/contract.ts';
 import { currentRows, MAX_UPLOAD_BYTES, type DemoRow } from '../../../core/domain/evidence.ts';
 import { lapsOf, reworkedAfterAccept } from '../../../core/domain/loop.ts';
+import { REVIEW, REVIEW_CARD } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft, OutboxRow } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
@@ -13,8 +13,6 @@ import { costLine } from './cost.ts';
 import { evidenceMedia } from './evidence-media.ts';
 import { labelOf, RELEASE_LINES } from './release.ts';
 import type { NoticeInput } from './index.ts';
-
-export { REVIEW, REVIEW_CARD };
 
 /** The outbox kind of the Demo message: silent, after the Evidence, before the card (EXPERIENCE). */
 export const DEMO = 'demo';

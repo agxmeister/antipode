@@ -1,8 +1,7 @@
 import { existsSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
-import { ANSWER, APPROVE, DISCARD, DRAFT_CARD, DROP, UNDO, USE_PROPOSAL } from '../adapters/telegram/cards/draft-card.ts';
-import { INTAKE_REPLY } from '../adapters/telegram/cards/intake-reply.ts';
-import { INTAKE_QUESTION, INTERPRETATION_CARD, MAX_QUICK_ANSWERS } from '../adapters/telegram/cards/interpretation-card.ts';
+import { ANSWER, APPROVE, DISCARD, DROP, UNDO, USE_PROPOSAL } from '../adapters/telegram/cards/draft-card.ts';
+import { MAX_QUICK_ANSWERS } from '../adapters/telegram/cards/interpretation-card.ts';
 import { stateToast, type CallbackCommand, type InboundMessage } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { MAX_OPEN_QUESTIONS, recordAnswers, writeDraft, type DraftInput } from '../core/coordinator/drafts.ts';
@@ -25,6 +24,7 @@ import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import { ulid } from '../core/domain/ids.ts';
 import { stuckCause } from '../core/domain/loop.ts';
+import { DRAFT_CARD, INTAKE_QUESTION, INTAKE_REPLY, INTERPRETATION_CARD } from '../core/domain/notices.ts';
 import { EVIDENCE_KINDS, type EvidenceKind } from '../core/domain/recipe.ts';
 import { ownerInstructionSchema, type DraftQuestion, type Instruction } from '../core/domain/stage-output/index.ts';
 import type { Stage, StageUsage } from '../core/domain/stage.ts';

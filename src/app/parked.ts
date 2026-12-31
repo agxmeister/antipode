@@ -1,9 +1,9 @@
 import type { CardEnv } from '../adapters/telegram/cards/card.ts';
 import { findingStateEdit, PARKED_CARD_PROMOTE, PARKED_COPY, PARKED_DISMISS, PARKED_LIST, PARKED_PROMOTE, parkedMessages } from '../adapters/telegram/cards/parked.ts';
-import { REVIEW_CARD } from '../adapters/telegram/cards/review.ts';
 import type { CallbackCommand, CallbackInput, CallbackResult } from '../adapters/telegram/poller.ts';
 import type { Coordinator, FindingResult } from '../core/coordinator/coordinator.ts';
 import type { ParkedFinding } from '../core/domain/loop.ts';
+import { REVIEW_CARD } from '../core/domain/notices.ts';
 import type { Task } from '../core/domain/task.ts';
 import type { OutboxDraft } from '../core/domain/telegram.ts';
 import { errorFields } from '../core/domain/text.ts';

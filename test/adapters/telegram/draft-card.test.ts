@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { CardEnv } from '../../../src/adapters/telegram/cards/card.ts';
-import { DISCARD_PENDING_LINE, DISCARD_REPLY, DRAFT_CARD, renderDraftCard, UNDO } from '../../../src/adapters/telegram/cards/draft-card.ts';
+import { DISCARD_PENDING_LINE, DISCARD_REPLY, renderDraftCard, UNDO } from '../../../src/adapters/telegram/cards/draft-card.ts';
 import { discardEdit, discardReply } from '../../../src/adapters/telegram/cards/controls.ts';
+import { DRAFT_CARD } from '../../../src/core/domain/notices.ts';
 import type { OutboxDraft } from '../../../src/core/domain/telegram.ts';
 import type { Task } from '../../../src/core/domain/task.ts';
 import { fakeClock } from '../../helpers/clock.ts';

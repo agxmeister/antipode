@@ -3,15 +3,7 @@ import {
   COUNTING_CAUSES,
   DEFAULT_STAGE_RETRIES,
   BUDGET_SPENT_REASON,
-  DRAFT_CARD,
-  INTAKE_FAILED,
-  ONBOARDING_BLOCKED_NOTICE,
-  RELEASE_FAILED,
-  RELEASED,
-  REVIEW,
-  REVIEW_CARD,
   STAGE_ROLES,
-  STUCK_CARD,
   transition,
   UNCANCELLABLE_STATES,
   amendRefused,
@@ -21,6 +13,7 @@ import {
   type TransitionContext,
 } from '../../../src/core/coordinator/transitions.ts';
 import { EVENT_TYPES, STAGE_EVENT_TYPES, type Event, type EventType } from '../../../src/core/domain/events.ts';
+import { DRAFT_CARD, INTAKE_FAILED, ONBOARDING_BLOCKED_NOTICE, RELEASE_FAILED, RELEASED, REVIEW, REVIEW_CARD, STUCK_CARD } from '../../../src/core/domain/notices.ts';
 import type { Stage } from '../../../src/core/domain/stage.ts';
 import { ACTIVE_STATES, TASK_STATES, type Task, type TaskState } from '../../../src/core/domain/task.ts';
 

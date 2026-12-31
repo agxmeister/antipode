@@ -1,13 +1,11 @@
-import { DRAFT_CARD } from '../../../core/coordinator/transitions.ts';
 import { activeCriteria, openItems, openQuestions, type CriterionRow, type DraftQuestionRow } from '../../../core/domain/contract.ts';
 import { ulid } from '../../../core/domain/ids.ts';
+import { DRAFT_CARD } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
 import type { NoticeInput } from './index.ts';
-
-export { DRAFT_CARD };
 
 /** Callback commands of the Draft card (AD-9: Coordinator commands, never Intake). */
 export const ANSWER = 'answer';

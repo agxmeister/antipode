@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Coordinator, ProjectNotFoundError, TaskNotFoundError, type CoordinatorPolicy } from '../../../src/core/coordinator/coordinator.ts';
 import { writeDraft } from '../../../src/core/coordinator/drafts.ts';
-import { STUCK_CARD } from '../../../src/core/coordinator/transitions.ts';
 import type { Event } from '../../../src/core/domain/events.ts';
 import { ULID_PATTERN } from '../../../src/core/domain/ids.ts';
+import { STUCK_CARD } from '../../../src/core/domain/notices.ts';
 import { fakeClock } from '../../helpers/clock.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
 

@@ -1,11 +1,9 @@
-import { RELEASE_FAILED, RELEASED } from '../../../core/coordinator/transitions.ts';
+import { RELEASE_FAILED, RELEASED } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, type CardEnv } from './card.ts';
 import type { NoticeInput } from './index.ts';
-
-export { RELEASED, RELEASE_FAILED };
 
 /** Callback commands of the Release-failed notice (AD-9: Coordinator commands, never Intake). */
 export const RETRY_RELEASE = 'retry_release';

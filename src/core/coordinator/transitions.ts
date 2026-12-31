@@ -1,5 +1,6 @@
 import type { Effect } from '../domain/effects.ts';
 import { isStageEvent, type Event, type EventOf, type EventType, type IgnoreReason } from '../domain/events.ts';
+import { DRAFT_CARD, INTAKE_FAILED, ONBOARDING_BLOCKED_NOTICE, RELEASE_FAILED, RELEASED, REVIEW, REVIEW_CARD, STUCK_CARD } from '../domain/notices.ts';
 import { isLiveStage, LIVE_STAGE_STATUSES, STAGE_RESTART, type Stage, type StageStatus } from '../domain/stage.ts';
 import { ACTIVE_STATES, ONBOARDING_BLOCKED, TERMINAL_STATES, type Task, type TaskPatch, type TaskState } from '../domain/task.ts';
 
@@ -38,46 +39,6 @@ export interface TransitionContext {
   stuckCause?(): string | undefined;
 }
 
-/** The Draft card, rendered from the rows; sent once, then edited in place. Payload `{refusal?, closed?}`. */
-export const DRAFT_CARD = 'draft_card';
-/** Intake gave up on a draft: `👀` becomes `👎` with `Couldn't process that — send it again.` (AD-10). */
-export const INTAKE_FAILED = 'intake_failed';
-/**
- * The loud Stuck card (DESIGN `stuck-card`), sent on every entry to `stuck` with payload `{reason}`.
- * Later renders edit that card: `{mode: 'confirm' | 'restore'}` swaps its buttons, `{closed: 'raised', amount}`,
- * `{closed: 'cancelled' | 'paused' | 'amended'}` replace them with a state line.
- */
-export const STUCK_CARD = 'stuck_card';
-/**
- * The Review group (AD-10, DESIGN `review-card`), sent once per round on entry to `in_review` from
- * `verifying`, payload `{round}`: one silent media message per current Evidence row, the Demo, then the
- * loud Review card.
- */
-export const REVIEW = 'review';
-/**
- * An in-place edit of a round's Review card, payload `{mode, round}`: `accepted` (state line and `[Undo]`),
- * `restore` (Row 1 back), `settled` (state line, no keyboard), `changes` (no keyboard, then the
- * Correction prompt), `paused` (`⏸ Paused by you`, no keyboard), `cancelled` (`Cancelled · branch kept`,
- * no keyboard), `amended` (`⏳ Amended · resuming`, no keyboard).
- */
-export const REVIEW_CARD = 'review_card';
-/**
- * The silent reply to the Review card when a Task is released (EXPERIENCE `Review card`), payload
- * `{label?}` after a `release` step, `{no_release_step: true}` when the Recipe declares none.
- */
-export const RELEASED = 'released';
-/**
- * The loud Release-failed notice (EXPERIENCE State Patterns), payload `{reason}` with `Retry release` ·
- * `Leave it`; later renders edit it: `{mode: 'retrying' | 'left'}`.
- */
-export const RELEASE_FAILED = 'release_failed';
-/**
- * The loud Onboarding-blocked notice (EXPERIENCE State Patterns, AD-13), sent when a bootstrap's first
- * `test_failed`, `evidence_missing` or `stage_retries_exhausted` cancels it. Payload `{step}` for the failed
- * Recipe step (`test`, or `evidence` with the `stage_id` whose latest run it was), whose log follows as a
- * document; or `{role, reason, detail}` of the Stage failure when no step run failed.
- */
-export const ONBOARDING_BLOCKED_NOTICE = ONBOARDING_BLOCKED;
 /** The Stuck card's state line by the event that ended its visit (DESIGN `stuck-card` item 6). */
 export const STUCK_CLOSES: Readonly<Record<string, string>> = { budget_raised: 'raised', cancel: 'cancelled', pause: 'paused', amended: 'amended' };
 /** States whose Review card may still carry buttons (`Accept`, `[Undo]`) when `cancel` strips them. */

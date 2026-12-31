@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Coordinator, type CoordinatorPolicy } from '../../../src/core/coordinator/coordinator.ts';
-import { DRAFT_CARD } from '../../../src/core/coordinator/transitions.ts';
 import { recordAnswers, writeDraft, type DraftInput } from '../../../src/core/coordinator/drafts.ts';
 import { fakeClock } from '../../helpers/clock.ts';
 import { openTestStore, type TestStore } from '../../helpers/store.ts';
+import { DRAFT_CARD } from '../../../src/core/domain/notices.ts';
 
 const POLICY: CoordinatorPolicy = { limits: { iteration_budget: 5, undo_accept_ms: 10_000, undo_discard_ms: 60_000 }, roles: {} };
 const KINDS = ['screenshot', 'screencast'] as const;

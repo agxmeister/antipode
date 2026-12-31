@@ -6,12 +6,11 @@ import {
   Scheduler,
   SCHEDULER_ALERT,
   usageHold,
-  USAGE_WINDOW_RESUMED,
-  USAGE_WINDOW_WAIT,
   type GateInput,
   type SchedulerPolicy,
 } from '../../../src/core/coordinator/scheduler.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
+import { USAGE_WINDOW_RESUMED, USAGE_WINDOW_WAIT } from '../../../src/core/domain/notices.ts';
 import { taskSchema, type Project, type Task } from '../../../src/core/domain/task.ts';
 import type { Log } from '../../../src/core/ports/log.ts';
 import type { UsageReading, WindowReader } from '../../../src/core/ports/window-reader.ts';

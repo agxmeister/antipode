@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { ONBOARDING_BLOCKED_NOTICE } from '../../../core/coordinator/transitions.ts';
+import { ONBOARDING_BLOCKED_NOTICE } from '../../../core/domain/notices.ts';
 import type { StepRun } from '../../../core/domain/step.ts';
 import { projectDisplayName, type Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
@@ -8,8 +8,6 @@ import { clip, oneLine } from '../../../core/domain/text.ts';
 import { CAPTION_LIMIT, escapeHtml, fit, textMessage, TEXT_LIMIT, type CardEnv } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
-/** The loud notice's outbox kind (AD-10 lists it among the kinds that make a sound). */
-export const ONBOARDING_BLOCKED = ONBOARDING_BLOCKED_NOTICE;
 /** The step log that follows the notice as a document: silent. */
 export const ONBOARDING_LOG = 'onboarding_log';
 
@@ -36,7 +34,7 @@ function text(value: unknown): string | undefined {
  */
 export function renderOnboardingBlocked(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   const { task } = input;
-  if (task === undefined) throw new Error(`notice ${ONBOARDING_BLOCKED} needs a Task`);
+  if (task === undefined) throw new Error(`notice ${ONBOARDING_BLOCKED_NOTICE} needs a Task`);
   const project = env.store.getProject(task.project_id);
   const name = escapeHtml(projectDisplayName(project?.name ?? 'Project'));
   const payload = input.effect.payload ?? {};
@@ -44,7 +42,7 @@ export function renderOnboardingBlocked(input: NoticeInput, env: CardEnv): Outbo
   const run = step === undefined ? undefined : failedRun(task, step, payload['stage_id'], env);
   const options = { task_id: task.id, reply_to: input.replyTo };
   if (step !== undefined && run !== undefined) {
-    const drafts = [textMessage(ONBOARDING_BLOCKED, `${name} can't start: Recipe produces no visual Evidence (${escapeHtml(step)} failed).`, options)];
+    const drafts = [textMessage(ONBOARDING_BLOCKED_NOTICE, `${name} can't start: Recipe produces no visual Evidence (${escapeHtml(step)} failed).`, options)];
     const log = env.dataDir === undefined ? undefined : join(env.dataDir, 'steps', run.id, 'log');
     if (log !== undefined && existsSync(log)) {
       drafts.push({
@@ -61,5 +59,5 @@ export function renderOnboardingBlocked(input: NoticeInput, env: CardEnv): Outbo
   const detail = text(payload['detail']);
   const failure = clip(detail === undefined ? reason : `${reason} (${detail})`, REASON_MAX);
   const headline = `${name} can't start: Recipe produces no visual Evidence (${escapeHtml(role)} Stage failed).`;
-  return [textMessage(ONBOARDING_BLOCKED, fit((field) => `${headline}\nlast failure: ${field}`, failure, TEXT_LIMIT), options)];
+  return [textMessage(ONBOARDING_BLOCKED_NOTICE, fit((field) => `${headline}\nlast failure: ${field}`, failure, TEXT_LIMIT), options)];
 }

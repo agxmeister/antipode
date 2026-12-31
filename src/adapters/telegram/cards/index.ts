@@ -1,10 +1,10 @@
-import { USAGE_WINDOW_RESUMED, USAGE_WINDOW_WAIT } from '../../../core/coordinator/scheduler.ts';
 import type { EffectOf } from '../../../core/domain/effects.ts';
+import { DRAFT_CARD, PARKED_FINDING, USAGE_WINDOW_RESUMED, USAGE_WINDOW_WAIT } from '../../../core/domain/notices.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import type { CardEnv } from './card.ts';
-import { DRAFT_CARD, renderDraftCard } from './draft-card.ts';
-import { PARKED_FINDING, renderParkedFinding } from './parked.ts';
+import { renderDraftCard } from './draft-card.ts';
+import { renderParkedFinding } from './parked.ts';
 import { usageWindowResumedCard } from './usage-window-resumed.ts';
 import { usageWindowWaitCard } from './usage-window-wait.ts';
 

@@ -2,9 +2,7 @@ import type { CardEnv } from '../adapters/telegram/cards/card.ts';
 import { correctionPrompt } from '../adapters/telegram/cards/correction-prompt.ts';
 import {
   INTAKE_ANSWER,
-  INTAKE_QUESTION,
   interpretationClosedEdit,
-  INTERPRETATION_CARD,
   INTERPRETATION_CONFIRM,
   INTERPRETATION_COPY,
   INTERPRETATION_EDIT,
@@ -13,6 +11,7 @@ import type { CallbackCommand, CallbackInput, CallbackResult } from '../adapters
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { ulid } from '../core/domain/ids.ts';
 import { questionPayloadSchema } from '../core/domain/interpretation.ts';
+import { INTAKE_QUESTION, INTERPRETATION_CARD } from '../core/domain/notices.ts';
 import type { OutboxDraft } from '../core/domain/telegram.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Store } from '../core/ports/store.ts';

@@ -1,5 +1,5 @@
-import { USAGE_WINDOW_WAIT } from '../../../core/coordinator/scheduler.ts';
 import { localTime, textMessage, type Card } from './card.ts';
+import { USAGE_WINDOW_WAIT } from '../../../core/domain/notices.ts';
 
 export interface UsageWindowWaitInput {
   task_id: string;

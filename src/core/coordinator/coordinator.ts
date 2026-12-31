@@ -5,24 +5,18 @@ import { pausedByProject, stuckCause, triageCause, type ParkedFinding, type Park
 import type { EvidenceKind } from '../domain/recipe.ts';
 import { ulid } from '../domain/ids.ts';
 import { confirmPayloadSchema, type InterpretationRow } from '../domain/interpretation.ts';
+import { DRAFT_CARD, PARKED_FINDING, REVIEW_CARD } from '../domain/notices.ts';
 import type { Instruction } from '../domain/stage-output/owner-instruction.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
 import { ACTIVE_STATES, projectSchema, taskSchema, waitingReasonSchema, type Project, type Task, type TaskKind, type TaskState, type WaitingReason } from '../domain/task.ts';
 import { approvalRefusal, bootstrapDraft, bumpContract, resolveDependencies, writeDraft } from './drafts.ts';
-import { DEFAULT_STAGE_RETRIES, DRAFT_CARD, REVIEW_CARD, transition, type TransitionContext } from './transitions.ts';
+import { DEFAULT_STAGE_RETRIES, transition, type TransitionContext } from './transitions.ts';
 
 /** The Intake Role, whose Stage a draft runs in state `draft` (AD-9). */
 export const INTAKE_ROLE = 'intake';
 
-/**
- * A Parking Lot finding's message after a tap (CAP-33, spec 1-17), payload `{finding_id, chat_id, message_id}`: the
- * tapped message, edited to the finding's state read from the rows (`→ Drafting`, `→ Drafted #n`, `→ Not drafted`,
- * `Dismissed`); with `→ Not drafted` the finding is open again and the message gets `→ Task` · `Dismiss` back. Its
- * `task_id` is the finding's Task. A tap on a Review card is shown by the card's own redraw instead.
- */
-export const PARKED_FINDING = 'parked_finding';
 
 /** The message a finding button was tapped on, recorded in its promotion's `new_draft` source. */
 export interface FindingTap {

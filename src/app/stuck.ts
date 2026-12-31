@@ -1,9 +1,10 @@
-import { CANCEL_TASK, CONFIRM_CANCEL, KEEP, RAISE_AMOUNT, RAISE_BUDGET, STUCK_CARD } from '../adapters/telegram/cards/stuck-card.ts';
+import { CANCEL_TASK, CONFIRM_CANCEL, KEEP, RAISE_AMOUNT, RAISE_BUDGET } from '../adapters/telegram/cards/stuck-card.ts';
 import type { CallbackCommand } from '../adapters/telegram/poller.ts';
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { STUCK_CLOSES } from '../core/coordinator/transitions.ts';
 import type { StageEventRow } from '../core/domain/events.ts';
 import { stuckExit } from '../core/domain/loop.ts';
+import { STUCK_CARD } from '../core/domain/notices.ts';
 import type { Task } from '../core/domain/task.ts';
 import type { Store } from '../core/ports/store.ts';
 

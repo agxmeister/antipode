@@ -1,22 +1,11 @@
 import { titleFromGoal } from '../../../core/domain/contract.ts';
 import { confirmPayloadSchema, questionPayloadSchema, type InterpretationRow } from '../../../core/domain/interpretation.ts';
+import { INTAKE_QUESTION, INTERPRETATION_CARD } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
-/**
- * The Interpretation card (EXPERIENCE `Interpretation card`, spec 1-14c), payload `{interpretation_id}`: what
- * Intake understood an Owner Message about an existing Task as, with `Confirm` · `Edit`. Recorded under the
- * scratch draft the Intake Stage ran in, never under the target, so it is never the target's card. Silent.
- */
-export const INTERPRETATION_CARD = 'interpretation_card';
-/**
- * Intake's clarifying question (EXPERIENCE State Patterns `Ambiguous Owner Message`), payload `{interpretation_id}`:
- * the question with one button per quick answer. Recorded under the target Task when there is one, so a reply to
- * it targets that Task; not a card (no `_card` suffix). Silent.
- */
-export const INTAKE_QUESTION = 'intake_question';
 
 /** Callback commands (AD-9: Coordinator commands, never Intake); each binds to its `interpretations` row. */
 export const INTERPRETATION_CONFIRM = 'interpretation_confirm';

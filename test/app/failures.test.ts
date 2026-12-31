@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FAILURE } from '../../src/adapters/telegram/cards/failure.ts';
 import { TelegramMessenger } from '../../src/adapters/telegram/messenger.ts';
 import { reportFailedEffect, reportFailure } from '../../src/app/failures.ts';
 import { Coordinator } from '../../src/core/coordinator/coordinator.ts';
 import { EffectExecutor } from '../../src/core/coordinator/effects.ts';
 import type { Effect } from '../../src/core/domain/effects.ts';
 import { ulid } from '../../src/core/domain/ids.ts';
+import { FAILURE } from '../../src/core/domain/notices.ts';
 import { silentLog } from '../../src/core/ports/log.ts';
 import { fakeClock } from '../helpers/clock.ts';
 import { bootFakeDaemon, stopDaemons } from '../helpers/daemon.ts';

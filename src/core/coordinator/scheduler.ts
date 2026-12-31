@@ -1,6 +1,7 @@
 import type { Task, TaskState, WaitingReason } from '../domain/task.ts';
 import { ACTIVE_STATES } from '../domain/task.ts';
 import { resumedIndividuallySince } from '../domain/loop.ts';
+import { USAGE_WINDOW_RESUMED, USAGE_WINDOW_WAIT } from '../domain/notices.ts';
 import { errorFields, errorText } from '../domain/text.ts';
 import type { Alerter } from '../ports/alerter.ts';
 import type { Clock } from '../ports/clock.ts';
@@ -43,9 +44,6 @@ export const MERGED_STATES: readonly TaskState[] = ['merged', 'release_failed', 
 /** States whose undo window the tick closes with `undo_expired` (AD-3). */
 const UNDO_STATES: readonly TaskState[] = ['accept_pending', 'discard_pending'];
 
-/** Owner notices this module queues; templates arrive with the Telegram stories. */
-export const USAGE_WINDOW_WAIT = 'usage_window_wait';
-export const USAGE_WINDOW_RESUMED = 'usage_window_resumed';
 
 /** A Task still held at the announced time is told again only when the new reset is later by more than this (Owner decision 2026-12-30). */
 export const WAIT_UPDATE_MS = 60 * 60 * 1000;
