@@ -354,9 +354,9 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     stages.setOutputHook(INTAKE_ROLE, draftIntake.outputHook);
     const evidence = new Evidence({ store, evidence: evidenceStore, dataDir: paths.data, clock, log: logger });
     stages.setOutputHook(EVIDENCE_PRODUCER_ROLE, evidence.outputHook);
-    testStep = new TestStep({ store, coordinator, runs, repo: gitRepo, steps, log: logger });
+    testStep = new TestStep({ store, coordinator, runs: stageRuns, repo: gitRepo, steps, log: logger });
     const tests = testStep;
-    integration = new Integration({ store, coordinator, runs, repo: gitRepo, steps, dataDir: paths.data, log: logger });
+    integration = new Integration({ store, coordinator, runs: stageRuns, repo: gitRepo, steps, dataDir: paths.data, log: logger });
     const integrations = integration;
     stages.setOutputHook(VALIDATOR_ROLE, integrations.validatorHook);
     // One Stage at a time per worktree (retro R9, R10), asked before the usage-window launch gate (AD-11).

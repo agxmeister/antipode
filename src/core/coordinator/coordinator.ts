@@ -17,7 +17,6 @@ import { DEFAULT_STAGE_RETRIES, transition, type TransitionContext } from './tra
 /** The Intake Role, whose Stage a draft runs in state `draft` (AD-9). */
 export const INTAKE_ROLE = 'intake';
 
-
 /** The message a finding button was tapped on, recorded in its promotion's `new_draft` source. */
 export interface FindingTap {
   chat_id: number;

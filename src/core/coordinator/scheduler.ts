@@ -44,7 +44,6 @@ export const MERGED_STATES: readonly TaskState[] = ['merged', 'release_failed', 
 /** States whose undo window the tick closes with `undo_expired` (AD-3). */
 const UNDO_STATES: readonly TaskState[] = ['accept_pending', 'discard_pending'];
 
-
 /** A Task still held at the announced time is told again only when the new reset is later by more than this (Owner decision 2026-12-30). */
 export const WAIT_UPDATE_MS = 60 * 60 * 1000;
 

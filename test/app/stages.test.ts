@@ -217,6 +217,22 @@ describe('Stages through the daemon (fake claude, AD-24)', () => {
     ]);
   });
 
+  it('a result that cannot be written is stalled, not failed: finished agent work is never paid for twice (retro A8)', async () => {
+    const { daemon, fake, queuedTask } = await harness([{ structured_output: DONE }]);
+    const task = await queuedTask();
+    const apply = daemon.coordinator.applyEvent.bind(daemon.coordinator);
+    vi.spyOn(daemon.coordinator, 'applyEvent').mockImplementation((id, event, rows) =>
+      event.type === 'implementer_done' ? Promise.reject(new Error('database is locked')) : apply(id, event, rows),
+    );
+    await daemon.tick();
+    await vi.waitFor(() => expect(daemon.store.latestNotify(task.id, 'failure')).toBeDefined());
+    await vi.waitFor(() => expect(daemon.stages.running()).toEqual([]));
+    expect(daemon.store.effectsOfTask(task.id).filter((row) => row.effect.kind === 'notify' && row.effect.notice_kind === 'failure')).toHaveLength(1);
+    expect(implementerStages(daemon, task).map((stage) => stage.status)).toEqual(['running']);
+    expect(appliedEvents(daemon, task).map((event) => event.type)).not.toContain('stage_failed');
+    expect(fakeCalls(fake)).toHaveLength(1);
+  });
+
   it('crash with a long stderr line: the stored detail and the Stuck reason are clipped to 200 characters (AD-4)', async () => {
     const { daemon, queuedTask } = await harness([{ result: false, exit: 1, stderr: `first\n${'e'.repeat(500)}\n` }]);
     const task = await queuedTask();

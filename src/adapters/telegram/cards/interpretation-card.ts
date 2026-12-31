@@ -5,7 +5,6 @@ import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { clip, oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, keyboard, NO_KEYBOARD, TEXT_LIMIT, textMessage, visibleLength, type ButtonSpec, type CardEnv, type NoticeInput } from './card.ts';
 
-
 /** Callback commands (AD-9: Coordinator commands, never Intake); each binds to its `interpretations` row. */
 export const INTERPRETATION_CONFIRM = 'interpretation_confirm';
 export const INTERPRETATION_EDIT = 'interpretation_edit';

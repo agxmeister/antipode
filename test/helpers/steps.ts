@@ -29,6 +29,8 @@ export function fakeContainerRunner(result: StepResult = { outcome: 'exited', ex
 
 export interface StepsHarnessOptions {
   recipe: string;
+  /** Reads the Recipe instead of answering `recipe`. */
+  readFile?: () => Promise<string | undefined>;
   /** `secrets/<project>.env` text. */
   projectEnv?: string;
   capabilities?: Record<string, string>;
@@ -74,6 +76,7 @@ export function stepsHarness(options: StepsHarnessOptions): StepsHarness {
     repo: {
       readFile: async (name, sha, path) => {
         reads.push([name, sha]);
+        if (options.readFile !== undefined) return options.readFile();
         return sha === CONFIG_SHA && path === 'antipod.yaml' ? options.recipe : undefined;
       },
     },

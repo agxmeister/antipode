@@ -32,7 +32,7 @@ interface Harness extends TestStore {
   testStep: TestStep;
 }
 
-function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (request: StepRequest) => Promise<StepRunResult>; onStarted?: () => void; apply?: (event: Event) => void } = {}): Harness {
+function harness(options: { recipe?: string; readFile?: () => Promise<string>; push?: () => Promise<void>; run?: (request: StepRequest) => Promise<StepRunResult>; onStarted?: () => void; apply?: (event: Event) => void } = {}): Harness {
   const ts = openTestStore();
   open.push(ts);
   ts.store.insertProject({ id: 'p1', name: 'training', paused_at: null, telegram_chat_id: null, repo_url: null, exclusive_capabilities: [], created_at: NOW });
@@ -68,7 +68,7 @@ function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (
         pushes.push([name, branch]);
         await options.push?.();
       },
-      readFile: async (_name, sha, path) => (sha === SHA && path === 'antipod.yaml' ? (options.recipe ?? TEST_RECIPE) : undefined),
+      readFile: async (_name, sha, path) => options.readFile?.() ?? (sha === SHA && path === 'antipod.yaml' ? (options.recipe ?? TEST_RECIPE) : undefined),
     },
     steps: {
       run: async (request) => {
@@ -110,6 +110,16 @@ describe('the testing Stage (AD-5, AD-13)', () => {
     expect((await result(h)).event).toEqual({ type: 'test_passed', stage_id: 's1' });
     expect(h.pushes).toHaveLength(1);
     expect(h.requests).toEqual([]);
+  });
+
+  it.each([
+    ['invalid', { recipe: 'steps: [' }],
+    ['unreadable', { readFile: async () => Promise.reject(new Error('bad object c0ffee')) }],
+  ])('an %s Recipe never passes: the step runner is asked and its refusal fails the launch', async (_name, recipe) => {
+    const h = harness({ ...recipe, run: async () => ({ ok: false, refused: 'no usable Recipe' }) });
+    expect((await result(h)).event).toEqual({ type: 'stage_failed', stage_id: 's1', reason: 'launch', detail: 'test step refused: no usable Recipe' });
+    expect(h.requests).toHaveLength(1);
+    expect(h.applied.map((call) => call.event.type)).not.toContain('test_passed');
   });
 
   it('a non-zero exit or a timeout is test_failed with the log tail stored', async () => {

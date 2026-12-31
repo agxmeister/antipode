@@ -137,6 +137,14 @@ describe('Steps (AD-7, CAP-2, CAP-5)', () => {
     expect(existsSync(join(h.paths.data, 'steps'))).toBe(false);
   });
 
+  it('a missing Recipe is refused; a Recipe that cannot be read rejects with the error of the read', async () => {
+    const missing = harness({ recipe: '', readFile: async () => undefined });
+    expect(await missing.steps.run({ stageId: missing.stage.id, step: 'build' })).toEqual({ ok: false, refused: 'no Recipe at the pinned commit' });
+    const error = new Error('bad object c0ffee');
+    const unreadable = harness({ recipe: '', readFile: async () => Promise.reject(error) });
+    await expect(unreadable.steps.run({ stageId: unreadable.stage.id, step: 'build' })).rejects.toBe(error);
+  });
+
   it('Stale Stage: a Stage not live, not current, or unknown is refused with stage is not running', async () => {
     const h = harness({ recipe: recipeWith(HOST_BUILD) });
     expect(await h.steps.run({ stageId: 'missing', step: 'build' })).toEqual({ ok: false, refused: STAGE_NOT_RUNNING });

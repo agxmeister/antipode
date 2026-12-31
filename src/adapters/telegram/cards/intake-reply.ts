@@ -2,7 +2,6 @@ import { INTAKE_REPLY } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { fit, textMessage, type CardEnv, type NoticeInput } from './card.ts';
 
-
 export function renderIntakeReply(input: NoticeInput, env: CardEnv): OutboxDraft[] {
   const { task } = input;
   if (task === undefined) throw new Error(`notice ${INTAKE_REPLY} needs a Task`);

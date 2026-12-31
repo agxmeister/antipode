@@ -3,7 +3,6 @@ import { FAILURE } from '../../../core/domain/notices.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { escapeHtml, fit, textMessage, type NoticeInput } from './card.ts';
 
-
 /** `what` of a Stage or release whose outcome could not be written; it stays stalled until boot recovery (AD-18). */
 export const RESULT_NOT_RECORDED = 'Stage result not recorded · restart Antipode to recover';
 

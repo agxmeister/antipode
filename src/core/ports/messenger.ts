@@ -79,8 +79,8 @@ export interface CallbackCommand {
   /** Only a tap on the Task's newest card acts (the Stuck card, AD-10): an older card's buttons never do. */
   newestCardOnly?: boolean;
   /**
-   * How a tap that cannot act is answered (AD-10). Omitted: the Review answer, `STALE_TAP_TOAST` and a reply
-   * to the Task's latest card, or on that card itself `stateToast` and its last render again.
+   * How a tap that cannot act is answered (AD-10). Omitted: the Review answer, a toast that a newer
+   * Review replaced this one and a reply to the Task's latest card, or on that card itself `stateToast` and its last render again.
    * Given: `stateToast`, and the tapped card is redrawn: `redraw` when it is the
    * Task's newest card, otherwise its buttons are removed. `redraw` resolves `false` when the card cannot
    * show the Task's state; its buttons are then removed too. `redrawMessage` is asked first for a message that is

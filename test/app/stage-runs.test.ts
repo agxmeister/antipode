@@ -72,4 +72,63 @@ describe('StageRuns (retro A8)', () => {
     expect(h.runs.releasing('t1')).toBe(false);
     expect(h.events).toEqual([{ type: 'release_failed', reason: 'x' }]);
   });
+
+  it('stop aborts a release and waits for it; it applies nothing', async () => {
+    const h = setup();
+    let ended = false;
+    void h.runs.start({
+      owner: 'release', task_id: 't1', stage_id: null, stall_id: 'e1', failure: () => ({ type: 'release_failed', reason: 'x' }), fields: {},
+      work: (signal) => new Promise<void>((resolve) => signal.addEventListener('abort', () => setImmediate(() => ((ended = true), resolve())))),
+      apply: async () => h.events.push({ type: 'no_release_step' }),
+    });
+    await h.runs.stop();
+    expect(ended).toBe(true);
+    expect(h.runs.releasing('t1')).toBe(false);
+    expect(h.events).toEqual([]);
+    expect(h.notices).toEqual([]);
+  });
+
+  it('a run told to stop reports no error, of its work or of its outcome', async () => {
+    const h = setup();
+    const cancel = (stageId: string) => h.runs.cancel({ kind: 'cancel_stage', stage_id: stageId, task_id: 't1', reason: 'pause' });
+    const work = h.runs.start({
+      owner: 'test_step', task_id: 't1', stage_id: 's1', fields: {},
+      work: (signal) => new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))),
+      apply: async () => {},
+    });
+    cancel('s1');
+    await work;
+
+    let fail!: (error: Error) => void;
+    let applying!: () => void;
+    const pending = new Promise<void>((resolve) => (applying = resolve));
+    const outcome = h.runs.start({
+      owner: 'stage', task_id: 't1', stage_id: 's2', fields: {}, unwritten: 'stall',
+      work: async () => 'done',
+      apply: () => new Promise((_resolve, reject) => ((fail = reject), applying())),
+    });
+    await pending;
+    cancel('s2');
+    fail(new Error('database is locked'));
+    await outcome;
+    expect(h.events).toEqual([]);
+    expect(h.notices).toEqual([]);
+  });
+
+  it('two runs of one Stage, an integration and its Validator, are both listed and both cancelled', async () => {
+    const h = setup();
+    const runs = [h.hang('s1', 't1'), h.hang('s1', 't1')];
+    h.runs.cancel({ kind: 'cancel_stage', stage_id: 's1', task_id: 't1', reason: 'pause' });
+    expect(h.runs.stopping('t1').map((run) => run.stage_id)).toEqual(['s1', 's1']);
+    await Promise.all(runs);
+    expect(h.runs.running()).toEqual([]);
+    expect(h.events).toEqual([]);
+  });
+
+  it('by default an outcome that cannot be written is stage_failed launch', async () => {
+    const h = setup();
+    await h.runs.start({ owner: 'test_step', task_id: 't1', stage_id: 's1', fields: {}, work: async () => 'done', apply: async () => Promise.reject(new Error('database is locked')) });
+    expect(h.events).toEqual([{ type: 'stage_failed', stage_id: 's1', reason: 'launch', detail: 'database is locked' }]);
+    expect(h.notices).toEqual([]);
+  });
 });
