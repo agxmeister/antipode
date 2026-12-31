@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseColor, scaled, TOKENS } from './tokens.ts';
+import { errorText } from '../../core/domain/text.ts';
 
 /** `src/adapters/evidence-render/` of the package, from `src/` or `dist/` alike: the fonts are not compiled. */
 const ASSETS = fileURLToPath(new URL('../../../src/adapters/evidence-render/', import.meta.url));
@@ -48,7 +49,7 @@ async function load(path: string): Promise<{ buffer: Buffer; width: number; heig
   try {
     metadata = await sharp(path).metadata();
   } catch (error) {
-    throw new Error(`${path} cannot be read as an image: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${path} cannot be read as an image: ${errorText(error)}`);
   }
   if (metadata.format !== 'png' && metadata.format !== 'jpeg') throw new Error(`${path} is ${metadata.format ?? 'not an image'}; give a PNG or JPEG`);
   const buffer = await sharp(path).rotate().png().toBuffer();
@@ -210,7 +211,7 @@ async function main(argv: readonly string[], stderr: (line: string) => void = (l
         throw new UsageError(command === undefined ? 'a command is required' : `unknown command ${command}`);
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorText(error);
     if (error instanceof UsageError || (error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS') === true) {
       stderr(`antipod-evidence: ${message}\n\n${USAGE}`);
       return 2;

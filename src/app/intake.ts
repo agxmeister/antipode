@@ -30,6 +30,7 @@ import { ownerInstructionSchema, type DraftQuestion, type Instruction } from '..
 import type { Stage, StageUsage } from '../core/domain/stage.ts';
 import { TERMINAL_STATES, type Project, type Task, type TaskState } from '../core/domain/task.ts';
 import type { TelegramMessageRow } from '../core/domain/telegram.ts';
+import { errorFields, errorText } from '../core/domain/text.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
@@ -72,10 +73,6 @@ export interface IntakeOptions {
   /** Read on every use so a SIGHUP reload applies. */
   config: () => { git: { fetch_interval_ms: number } };
   log?: Log;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The key of a scratch draft's source naming the Task its Owner message is about (spec 1-14c). */
@@ -207,7 +204,7 @@ export class Intake {
     try {
       return (await this.#repo.mainSha(project.name)) ?? null;
     } catch (error) {
-      this.#log.warn({ event: 'main_sha_unreadable', project_id: project.id, error: errorText(error) }, 'main_sha_unreadable');
+      this.#log.warn({ event: 'main_sha_unreadable', project_id: project.id, ...errorFields(error) }, 'main_sha_unreadable');
       return null;
     }
   }
@@ -488,7 +485,7 @@ export class Intake {
       try {
         await this.#coordinator.requestInboxScan(project.id);
       } catch (error) {
-        this.#log.error({ event: 'inbox_scan_request_failed', project_id: project.id, error: errorText(error) }, 'inbox_scan_request_failed');
+        this.#log.error({ event: 'inbox_scan_request_failed', project_id: project.id, ...errorFields(error) }, 'inbox_scan_request_failed');
       }
     }
   }
@@ -505,13 +502,13 @@ export class Intake {
     try {
       await this.#repo.fetch(project.name);
     } catch (error) {
-      this.#log.warn({ event: 'inbox_fetch_failed', ...fields, error: errorText(error) }, 'inbox_fetch_failed');
+      this.#log.warn({ event: 'inbox_fetch_failed', ...fields, ...errorFields(error) }, 'inbox_fetch_failed');
       return;
     }
     const sha = await this.#mainSha(project);
     if (sha === null) return;
     await this.#repo.syncMain(project.name).catch((error: unknown) => {
-      this.#log.warn({ event: 'main_sync_failed', ...fields, error: errorText(error) }, 'main_sync_failed');
+      this.#log.warn({ event: 'main_sync_failed', ...fields, ...errorFields(error) }, 'main_sync_failed');
     });
     const entries = await this.#repo.listTree(project.name, sha, INBOX_DIR);
     const evidenceKinds = await this.#evidenceKindsOr(project, sha, []);
@@ -529,7 +526,7 @@ export class Intake {
         this.#log.info({ event: 'inbox_imported', ...fields, path: entry.path, blob_sha: entry.blob_sha }, 'inbox_imported');
       } catch (error) {
         // One bad file never stops the others; it is offered again at the next scan, and the Owner is told once.
-        this.#log.error({ event: 'inbox_import_failed', ...fields, path: entry.path, blob_sha: entry.blob_sha, error: errorText(error) }, 'inbox_import_failed');
+        this.#log.error({ event: 'inbox_import_failed', ...fields, path: entry.path, blob_sha: entry.blob_sha, ...errorFields(error) }, 'inbox_import_failed');
         await reportFailure(this.#coordinator, this.#log, fields, `inbox:${entry.path}:${entry.blob_sha}`, importFailed(entry.path), error);
       }
     }
@@ -693,7 +690,7 @@ export class Intake {
             if (project === undefined) return stale;
             // `config_sha` and feasibility come from the current `main`, not the last periodic fetch.
             await this.#repo.fetch(project.name).catch((error: unknown) => {
-              this.#log.warn({ event: 'approve_fetch_failed', project_id: project.id, error: errorText(error) }, 'approve_fetch_failed');
+              this.#log.warn({ event: 'approve_fetch_failed', project_id: project.id, ...errorFields(error) }, 'approve_fetch_failed');
             });
             const sha = (await this.#mainSha(project)) ?? task!.config_sha;
             const recipe = sha === null ? undefined : await this.#evidenceKinds(project, sha);

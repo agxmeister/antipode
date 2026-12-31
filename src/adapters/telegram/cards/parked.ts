@@ -2,8 +2,9 @@ import { PARKED_FINDING } from '../../../core/coordinator/coordinator.ts';
 import { REVIEW_CARD } from '../../../core/coordinator/transitions.ts';
 import type { ParkedFinding } from '../../../core/domain/loop.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
 import type { Store } from '../../../core/ports/store.ts';
-import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
 export { PARKED_FINDING };
@@ -35,7 +36,7 @@ const NOTE_MAX = 300;
 /** `🅿️ P${n} ${finding} (from #${task-id})`, escaped. */
 export function findingText(finding: ParkedFinding, store: Pick<Store, 'getTask'>): string {
   const taskNo = store.getTask(finding.task_id)?.task_no;
-  const note = clip(finding.note.trim().replace(/\s+/g, ' '), NOTE_MAX);
+  const note = clip(oneLine(finding.note), NOTE_MAX);
   return escapeHtml(`🅿️ P${finding.p_no} ${note} (from #${taskNo ?? '?'})`);
 }
 

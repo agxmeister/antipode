@@ -4,6 +4,7 @@ import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { branchName } from '../../core/domain/contract.ts';
 import { RepoUnreachableError } from '../../core/domain/errors.ts';
+import { errorFields } from '../../core/domain/text.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import { STAGING_PREFIX, type RebaseResult, type Repo } from '../../core/ports/repo.ts';
 
@@ -417,7 +418,7 @@ export class GitRepo implements Repo {
       }
       // The remote took the push though git reported a failure (a timeout, a lost answer): `main` holds the Branch.
       if (await this.isAncestor(name, ref, MAIN_REF)) {
-        this.#log.warn({ event: 'push_failed_but_landed', branch, error: error instanceof Error ? error.message : String(error) }, 'push_failed_but_landed');
+        this.#log.warn({ event: 'push_failed_but_landed', branch, ...errorFields(error) }, 'push_failed_but_landed');
         return 'ok';
       }
       if (!(await this.isAncestor(name, MAIN_REF, ref))) return 'moved';

@@ -2,6 +2,7 @@ import { ulid } from '../domain/ids.ts';
 import type { StageEventRow } from '../domain/events.ts';
 import { stageUsageSchema, type StageUsage } from '../domain/stage.ts';
 import { countedTokens, type CostSample, type UsageSample, type UsageSource } from '../domain/usage.ts';
+import { errorFields } from '../domain/text.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
@@ -21,10 +22,6 @@ export interface UsageMeterOptions {
 
 type WindowKey = 'five_hour' | 'weekly';
 const SHARE_OF: Readonly<Record<WindowKey, 'share' | 'weekly_share'>> = { five_hour: 'share', weekly: 'weekly_share' };
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function utilizationOf(sample: UsageSample, window: WindowKey): { utilization: number; resets_at: string } {
   return window === 'five_hour'
@@ -126,7 +123,7 @@ export class UsageMeter implements WindowReader {
       return (await this.#sample())?.reading ?? null;
     } catch (error) {
       // A store write that failed (e.g. after shutdown closed the database) never escapes a timed-out poll.
-      this.#log.error({ event: 'usage_sample_failed', error: message(error) }, 'usage_sample_failed');
+      this.#log.error({ event: 'usage_sample_failed', ...errorFields(error) }, 'usage_sample_failed');
       return null;
     }
   }
@@ -201,7 +198,7 @@ export class UsageMeter implements WindowReader {
     try {
       estimate = this.estimate();
     } catch (error) {
-      this.#log.error({ event: 'usage_estimate_failed', error: message(error) }, 'usage_estimate_failed');
+      this.#log.error({ event: 'usage_estimate_failed', ...errorFields(error) }, 'usage_estimate_failed');
       return null;
     }
     return estimate === null ? null : { reading: estimate, row: this.#insert(estimate, 'estimate') };

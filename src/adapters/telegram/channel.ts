@@ -1,4 +1,5 @@
 import { CHANNEL_SETTING, parseChannelHealth, type ChannelCause, type ChannelHealthRow, type OutboxDraft } from '../../core/domain/telegram.ts';
+import { errorFields } from '../../core/domain/text.ts';
 import type { Alerter } from '../../core/ports/alerter.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
@@ -99,7 +100,7 @@ export class ChannelHealth {
     this.#log.error({ event: 'telegram_down', cause, since, error }, 'telegram_down');
     const { title, body } = channelDownAlert(cause, since, this.#options.timeZone);
     void this.#options.alerter?.alert(title, body).catch((alertError: unknown) => {
-      this.#log.error({ event: 'desktop_alert_failed', error: String(alertError) }, 'desktop_alert_failed');
+      this.#log.error({ event: 'desktop_alert_failed', ...errorFields(alertError) }, 'desktop_alert_failed');
     });
     if (cause === 'other_poller') {
       this.#toChats(() => telegramDownNotice(since, this.#options.timeZone));

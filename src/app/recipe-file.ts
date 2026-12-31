@@ -1,5 +1,6 @@
 import { isMap, isPair, isScalar, isSeq, LineCounter, parseDocument, type Document } from 'yaml';
 import { findProdMisuse, findSecretValue, firstRecipeIssue, RECIPE_FILE, recipeSchema, type Recipe, type RecipePath } from '../core/domain/recipe.ts';
+import { errorText } from '../core/domain/text.ts';
 import type { Repo } from '../core/ports/repo.ts';
 
 export type RecipeValidation = { ok: true; recipe: Recipe } | { ok: false; reason: string };
@@ -83,6 +84,6 @@ export async function readRecipe(repo: Pick<Repo, 'readFile'>, projectName: stri
     const text = await repo.readFile(projectName, sha, RECIPE_FILE);
     return text === undefined ? { ok: false, reason: `${RECIPE_FILE} is missing` } : validateRecipeText(text);
   } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    return { ok: false, reason: errorText(error) };
   }
 }

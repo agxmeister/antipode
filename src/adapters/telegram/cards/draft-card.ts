@@ -3,7 +3,8 @@ import { activeCriteria, openItems, openQuestions, type CriterionRow, type Draft
 import { ulid } from '../../../core/domain/ids.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
 export { DRAFT_CARD };
@@ -50,7 +51,7 @@ function plainText(html: string): string {
 }
 
 function field(text: string, max: number): string {
-  return escapeHtml(clip(text.trim().replace(/\s+/g, ' '), max));
+  return escapeHtml(clip(oneLine(text), max));
 }
 
 function criterionLine(criterion: CriterionRow): string {

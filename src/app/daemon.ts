@@ -20,7 +20,7 @@ import { EffectExecutor } from '../core/coordinator/effects.ts';
 import { recover } from '../core/coordinator/recovery.ts';
 import { Scheduler } from '../core/coordinator/scheduler.ts';
 import { UsageMeter } from '../core/coordinator/usage.ts';
-import { AntipodError } from '../core/domain/errors.ts';
+import { errorFields, errorText } from '../core/domain/text.ts';
 import type { Alerter } from '../core/ports/alerter.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import type { StepRunner } from '../core/ports/step-runner.ts';
@@ -119,13 +119,6 @@ export interface BootOptions {
   stageKillGraceMs?: number;
   /** The container step Runner instead of Podman; tests pass a fake (Podman has its own adapter test, AD-24). */
   containerRunner?: StepRunner;
-}
-
-function errorFields(error: unknown): Record<string, unknown> {
-  if (error instanceof AntipodError) {
-    return { error_code: error.code, error: error.message };
-  }
-  return { error: error instanceof Error ? error.message : String(error) };
 }
 
 /**
@@ -559,7 +552,7 @@ export async function runDaemon(options: RunOptions = {}): Promise<number> {
   try {
     daemon = await bootDaemon(options);
   } catch (error) {
-    report(`antipod: ${error instanceof Error ? error.message : String(error)}`);
+    report(`antipod: ${errorText(error)}`);
     return 1;
   }
 

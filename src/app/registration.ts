@@ -3,6 +3,7 @@ import { RepoUnreachableError } from '../core/domain/errors.ts';
 import { ulid } from '../core/domain/ids.ts';
 import { exclusiveCapabilities, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
 import { projectDisplayName, TASK_STATES, type Project } from '../core/domain/task.ts';
+import { errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { STAGING_PREFIX, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
@@ -34,10 +35,6 @@ export interface RegistrationOptions {
   /** The chat refusal reason (not a supergroup, bot can't read all messages), or undefined when it qualifies. */
   checkChat: (chatId: number) => Promise<string | undefined>;
   log?: Log;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -84,7 +81,7 @@ export class Registration {
       }
       return result;
     } catch (error) {
-      this.#log.error({ ...fields, event: 'registration_failed', error: errorText(error) }, 'registration_failed');
+      this.#log.error({ ...fields, event: 'registration_failed', ...errorFields(error) }, 'registration_failed');
       return { ok: false, reason: errorText(error) };
     }
   }

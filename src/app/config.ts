@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { ConfigInvalidError, type ConfigIssue } from '../core/domain/errors.ts';
+import { errorText } from '../core/domain/text.ts';
 
 const positiveInt = z.int().positive();
 const nonNegativeInt = z.int().nonnegative();
@@ -144,7 +145,7 @@ export function loadConfig(file: string): Config {
   try {
     document = parseYaml(text);
   } catch (error) {
-    const message = error instanceof Error ? error.message.split('\n')[0] ?? error.message : String(error);
+    const message = errorText(error).split('\n')[0] ?? '';
     throw new ConfigInvalidError(file, [{ path: '(yaml)', message }], { cause: error });
   }
   return parseConfig(document, file);

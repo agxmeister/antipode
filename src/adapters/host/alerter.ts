@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import type { Alerter } from '../../core/ports/alerter.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
+import { errorFields } from '../../core/domain/text.ts';
 
 /** How long one alert command may take before it is killed. */
 const ALERT_TIMEOUT_MS = 10_000;
@@ -22,10 +23,6 @@ export interface DesktopAlerterOptions {
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   log?: Log;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -63,7 +60,7 @@ export class DesktopAlerter implements Alerter {
         this.#log.warn({ event: 'desktop_alert_unavailable', ...fields, command: command.name }, 'desktop_alert_unavailable');
         return;
       }
-      this.#log.error({ event: 'desktop_alert_failed', ...fields, command: command.name, error: errorText(error) }, 'desktop_alert_failed');
+      this.#log.error({ event: 'desktop_alert_failed', ...fields, command: command.name, ...errorFields(error) }, 'desktop_alert_failed');
     }
   }
 }

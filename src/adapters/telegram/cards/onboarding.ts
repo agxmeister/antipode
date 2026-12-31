@@ -4,7 +4,8 @@ import { ONBOARDING_BLOCKED_NOTICE } from '../../../core/coordinator/transitions
 import type { StepRun } from '../../../core/domain/step.ts';
 import { projectDisplayName, type Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { CAPTION_LIMIT, clip, escapeHtml, fit, textMessage, TEXT_LIMIT, type CardEnv } from './card.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, textMessage, TEXT_LIMIT, type CardEnv } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
 /** The loud notice's outbox kind (AD-10 lists it among the kinds that make a sound). */
@@ -23,7 +24,7 @@ function failedRun(task: Task, step: string, stageId: unknown, env: CardEnv): St
 }
 
 function text(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value.trim().replace(/\s+/g, ' ') : undefined;
+  return typeof value === 'string' && value.trim() !== '' ? oneLine(value) : undefined;
 }
 
 /**

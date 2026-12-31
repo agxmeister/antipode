@@ -19,6 +19,7 @@ import type { Store } from '../core/ports/store.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import type { EvidenceStore } from '../core/ports/evidence-store.ts';
 import { currentRows, evidenceFileName, evidenceTaskDir, type EvidenceRow } from '../core/domain/evidence.ts';
+import { errorFields, errorText, oneLine } from '../core/domain/text.ts';
 import { systemClock } from './clock.ts';
 import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evidence.ts';
 import { messageSource } from './intake.ts';
@@ -103,10 +104,6 @@ interface Launch {
 interface Live {
   controller: AbortController;
   done: Promise<void>;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -245,7 +242,7 @@ export class Stages {
         onStarted: () => {
           // Enqueued synchronously, so it is applied before any result of this attempt.
           started = this.#options.coordinator.applyEvent(task.id, { type: 'stage_started', stage_id: stage.id }).catch((error: unknown) => {
-            this.#log.error({ event: 'stage_started_failed', ...fields, error: errorText(error) }, 'stage_started_failed');
+            this.#log.error({ event: 'stage_started_failed', ...fields, ...errorFields(error) }, 'stage_started_failed');
           });
           markLaunched();
         },
@@ -278,7 +275,7 @@ export class Stages {
         (error: unknown) => this.#fail(task.id, stage.id, LAUNCH, error),
       )
       .catch(async (error: unknown) => {
-        this.#log.error({ event: 'stage_result_failed', ...fields, error: errorText(error) }, 'stage_result_failed');
+        this.#log.error({ event: 'stage_result_failed', ...fields, ...errorFields(error) }, 'stage_result_failed');
         // A Stage the Coordinator ended meanwhile is not stalled.
         if (controller.signal.aborted) return;
         await reportStalled(this.#options.coordinator, this.#log, task.id, stage.id, error);
@@ -325,7 +322,7 @@ export class Stages {
           event = result;
         }
       } catch (error) {
-        this.#log.error({ event: 'stage_output_hook_failed', ...fields, error: errorText(error) }, 'stage_output_hook_failed');
+        this.#log.error({ event: 'stage_output_hook_failed', ...fields, ...errorFields(error) }, 'stage_output_hook_failed');
         event = undefined;
       }
     }
@@ -369,7 +366,7 @@ export class Stages {
   }
 
   async #fail(taskId: string, stageId: string, reason: string, error: unknown): Promise<void> {
-    this.#log.error({ event: 'stage_launch_failed', task_id: taskId, stage_id: stageId, reason, error: errorText(error) }, 'stage_launch_failed');
+    this.#log.error({ event: 'stage_launch_failed', task_id: taskId, stage_id: stageId, reason, ...errorFields(error) }, 'stage_launch_failed');
     const detail = oneLineDetail(errorText(error));
     await this.#options.coordinator.applyEvent(taskId, { type: 'stage_failed', stage_id: stageId, reason, ...(detail === undefined ? {} : { detail }) });
   }
@@ -921,10 +918,9 @@ function evidenceLines(lap: EvidenceRefusal, rejected: readonly RejectedEvidence
 
 /** One Evidence row of a brief; a caption or reason never breaks out of its line. */
 function evidenceLine(id: string, row: Pick<EvidenceLine, 'criterion_id' | 'kind' | 'caption' | 'degraded' | 'file'>, beforeOf: string | null = null): string {
-  const flat = (text: string): string => text.trim().replace(/\s+/g, ' ');
-  const degraded = row.degraded === null ? '' : ` · degraded: ${flat(row.degraded)}`;
+  const degraded = row.degraded === null ? '' : ` · degraded: ${oneLine(row.degraded)}`;
   const before = beforeOf === null ? '' : ` · before_of: ${beforeOf}`;
-  return `- ${id} · ${row.criterion_id} · ${row.kind} · ${flat(row.caption)}${degraded}${before} · ${row.file}`;
+  return `- ${id} · ${row.criterion_id} · ${row.kind} · ${oneLine(row.caption)}${degraded}${before} · ${row.file}`;
 }
 
 function priorEntryLines(prior: readonly PriorEntry[]): string[] {

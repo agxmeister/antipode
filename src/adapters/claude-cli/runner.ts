@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
 import type { StageUsage } from '../../core/domain/stage.ts';
+import { errorFields } from '../../core/domain/text.ts';
 import type { AgentRunner, AgentRunSpec, StageObservation, StageRun } from '../../core/ports/agent-runner.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
@@ -213,7 +214,7 @@ export class ClaudeCliRunner implements AgentRunner {
       const fields = { stage_id: spec.stageId };
       // A full or unwritable disk loses the transcript, never the daemon or the Stage.
       transcript.on('error', (error) => {
-        this.#log.error({ event: 'stage_transcript_error', ...fields, error: error.message }, 'stage_transcript_error');
+        this.#log.error({ event: 'stage_transcript_error', ...fields, ...errorFields(error) }, 'stage_transcript_error');
       });
       const decoder = new StringDecoder('utf8');
       let spawned = false;
@@ -292,7 +293,7 @@ export class ClaudeCliRunner implements AgentRunner {
           try {
             this.#pids?.clear(spec.stageId);
           } catch (error) {
-            this.#log.warn({ event: 'stage_pid_clear_failed', ...fields, error: String(error) }, 'stage_pid_clear_failed');
+            this.#log.warn({ event: 'stage_pid_clear_failed', ...fields, ...errorFields(error) }, 'stage_pid_clear_failed');
           }
         }
       };
@@ -307,7 +308,7 @@ export class ClaudeCliRunner implements AgentRunner {
             this.#pids.record(spec.stageId, child.pid);
             recorded = true;
           } catch (error) {
-            this.#log.warn({ event: 'stage_pid_record_failed', ...fields, error: String(error) }, 'stage_pid_record_failed');
+            this.#log.warn({ event: 'stage_pid_record_failed', ...fields, ...errorFields(error) }, 'stage_pid_record_failed');
           }
         }
         child.stdin.end(spec.prompt);
@@ -317,7 +318,7 @@ export class ClaudeCliRunner implements AgentRunner {
       });
       child.once('error', (error) => {
         if (spawned) {
-          this.#log.warn({ event: 'stage_process_error', ...fields, error: error.message }, 'stage_process_error');
+          this.#log.warn({ event: 'stage_process_error', ...fields, ...errorFields(error) }, 'stage_process_error');
           return;
         }
         cleanup();

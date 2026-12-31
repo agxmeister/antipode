@@ -1,7 +1,8 @@
 import { titleFromGoal } from '../../../core/domain/contract.ts';
 import { confirmPayloadSchema, questionPayloadSchema, type InterpretationRow } from '../../../core/domain/interpretation.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv } from './card.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type ButtonSpec, type CardEnv } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
 /**
@@ -43,7 +44,7 @@ const BUTTON_MAX = 32;
 const QUESTION_MAX = 1_000;
 
 function field(text: string, max: number): string {
-  return escapeHtml(clip(text.trim().replace(/\s+/g, ' '), max));
+  return escapeHtml(clip(oneLine(text), max));
 }
 
 function interpretationOf(input: NoticeInput, env: CardEnv, kind: string): InterpretationRow {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { EffectExecutor, NO_HANDLER } from '../../../src/core/coordinator/effects.ts';
 import type { Effect, EffectRow } from '../../../src/core/domain/effects.ts';
+import { RepoUnreachableError } from '../../../src/core/domain/errors.ts';
 import { ulid } from '../../../src/core/domain/ids.ts';
 import type { Log } from '../../../src/core/ports/log.ts';
 import { fakeClock } from '../../helpers/clock.ts';
@@ -68,6 +69,17 @@ describe('EffectExecutor (AD-3)', () => {
     expect(e.store.getEffect(good.effect_id)).toMatchObject({ status: 'done' });
     expect(seen).toEqual(['fine']);
     expect(e.lines.filter((l) => l.level === 'error')).toMatchObject([{ fields: { event: 'effect_failed', effect_id: bad.effect_id, error: 'handler exploded' } }]);
+  });
+
+  it('an AntipodError is logged with its error_code; the row keeps only the message', async () => {
+    const e = setup();
+    e.executor.register('back_online', () => {
+      throw new RepoUnreachableError('no route');
+    });
+    const row = e.insert(online('a'));
+    await e.executor.drain();
+    expect(e.store.getEffect(row.effect_id)).toMatchObject({ status: 'failed', error: 'repo not reachable: no route' });
+    expect(e.lines.find((line) => line.fields['event'] === 'effect_failed')?.fields).toMatchObject({ error: 'repo not reachable: no route', error_code: 'repo_unreachable' });
   });
 
   it('a kind without a handler is marked failed(no_handler) and logged', async () => {

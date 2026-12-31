@@ -12,6 +12,7 @@ import {
   type RoleConfig,
   type RoleFile,
 } from '../../core/domain/role.ts';
+import { errorText } from '../../core/domain/text.ts';
 
 /** Where a Role file came from, later layers winning (AD-15). */
 export type RoleLayer = 'package' | 'home' | 'repo';
@@ -68,10 +69,6 @@ async function readIfExists(file: string): Promise<string | undefined> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
     throw error;
   }
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? (error.message.split('\n')[0] ?? error.message) : String(error);
 }
 
 /**
@@ -158,7 +155,7 @@ export class RoleConfigResolver {
     try {
       return parse();
     } catch (error) {
-      throw new RoleConfigInvalidError(role, `${file} is invalid: ${errorText(error)}`);
+      throw new RoleConfigInvalidError(role, `${file} is invalid: ${errorText(error).split('\n')[0]}`);
     }
   }
 

@@ -1,6 +1,7 @@
 import { RELEASE_FAILED, RELEASED } from '../../../core/coordinator/transitions.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
+import { oneLine } from '../../../core/domain/text.ts';
 import { escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, type CardEnv } from './card.ts';
 import type { NoticeInput } from './index.ts';
 
@@ -72,7 +73,7 @@ export function renderReleaseFailed(input: NoticeInput, env: CardEnv): OutboxDra
     return [{ kind: RELEASE_FAILED, task_id: task.id, target_outbox_id: sent.id, payload: { method: 'editMessageText', params: { text, reply_markup: NO_KEYBOARD } } }];
   }
   const reason = typeof payload['reason'] === 'string' && payload['reason'] !== '' ? payload['reason'] : 'unknown';
-  const html = fit((field) => `❌ #${taskNo} merged · release failed: ${field}. Main not rolled back.`, reason.replace(/\s+/g, ' ').trim(), TEXT_LIMIT);
+  const html = fit((field) => `❌ #${taskNo} merged · release failed: ${field}. Main not rolled back.`, oneLine(reason), TEXT_LIMIT);
   const markup = keyboard(env, [
     [
       { text: 'Retry release', command: RETRY_RELEASE, task_id: task.id },

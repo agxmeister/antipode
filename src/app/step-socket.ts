@@ -2,6 +2,7 @@ import { chmodSync, rmSync } from 'node:fs';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { StepOutcome } from '../core/domain/step.ts';
+import { errorFields } from '../core/domain/text.ts';
 import type { StepRequest, StepRunResult } from './steps.ts';
 
 /** The socket file under `$ANTIPOD_HOME/run/` (AD-6). */
@@ -87,7 +88,7 @@ export async function startStepSocket(options: StepSocketOptions): Promise<StepS
         .then(
           (result) => reply(result.ok ? { outcome: result.outcome, exit_code: result.exit_code, log: result.log, out: result.out } : { refused: result.refused }),
           (error: unknown) => {
-            log.error({ event: 'step_request_failed', stage_id: request.stage_id, step: request.step, error: String(error) }, 'step_request_failed');
+            log.error({ event: 'step_request_failed', stage_id: request.stage_id, step: request.step, ...errorFields(error) }, 'step_request_failed');
             reply({ refused: 'internal error' });
           },
         )

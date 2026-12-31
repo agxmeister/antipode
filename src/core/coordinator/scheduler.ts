@@ -1,6 +1,7 @@
 import type { Task, TaskState, WaitingReason } from '../domain/task.ts';
 import { ACTIVE_STATES } from '../domain/task.ts';
 import { resumedIndividuallySince } from '../domain/loop.ts';
+import { errorFields, errorText } from '../domain/text.ts';
 import type { Alerter } from '../ports/alerter.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
@@ -113,10 +114,6 @@ export function usageHold(reading: UsageReading | null, pauseAtPercent: number, 
   return { resets_at: new Date(latest).toISOString() };
 }
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * The AD-11 scheduler. Each tick refreshes the usage reading when due, closes expired undo windows,
  * resolves `waiting_on_dependencies` Tasks, runs the gates over `queued` Tasks oldest first and
@@ -216,14 +213,14 @@ export class Scheduler {
           await run();
           this.#alerted.delete(step);
         } catch (error) {
-          this.#log.error({ event: 'scheduler_step_failed', step, error: message(error) }, 'scheduler_step_failed');
-          this.#alert(step, message(error));
+          this.#log.error({ event: 'scheduler_step_failed', step, ...errorFields(error) }, 'scheduler_step_failed');
+          this.#alert(step, errorText(error));
         }
       }
       this.#alerted.delete('tick');
     } catch (error) {
-      this.#log.error({ event: 'scheduler_tick_failed', error: message(error) }, 'scheduler_tick_failed');
-      this.#alert('tick', message(error));
+      this.#log.error({ event: 'scheduler_tick_failed', ...errorFields(error) }, 'scheduler_tick_failed');
+      this.#alert('tick', errorText(error));
     }
   }
 
@@ -233,7 +230,7 @@ export class Scheduler {
     if (seen.has(error)) return;
     this.#alerted.set(step, seen.add(error));
     void this.#alerter?.alert(SCHEDULER_ALERT, `${step} failed: ${error}. antipod.log has details.`).catch((alertError: unknown) => {
-      this.#log.error({ event: 'desktop_alert_failed', error: message(alertError) }, 'desktop_alert_failed');
+      this.#log.error({ event: 'desktop_alert_failed', ...errorFields(alertError) }, 'desktop_alert_failed');
     });
   }
 
@@ -271,7 +268,7 @@ export class Scheduler {
       this.#reading = reading === null ? null : usageReadingSchema.parse(reading);
     } catch (error) {
       this.#reading = null;
-      this.#log.warn({ event: 'usage_window_unreadable', error: message(error) }, 'usage_window_unreadable');
+      this.#log.warn({ event: 'usage_window_unreadable', ...errorFields(error) }, 'usage_window_unreadable');
     } finally {
       clearTimeout(timer);
     }

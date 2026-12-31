@@ -1,6 +1,7 @@
 import { ulid } from '../../../core/domain/ids.ts';
 import type { TaskState } from '../../../core/domain/task.ts';
 import { CALLBACK_PREFIX, type OutboxDraft } from '../../../core/domain/telegram.ts';
+import { clip } from '../../../core/domain/text.ts';
 import type { Clock } from '../../../core/ports/clock.ts';
 import type { EvidenceStore } from '../../../core/ports/evidence-store.ts';
 import type { Store } from '../../../core/ports/store.ts';
@@ -8,7 +9,6 @@ import type { Store } from '../../../core/ports/store.ts';
 /** Telegram's limits on visible text: a message, and a media caption (spine Messages convention). */
 export const TEXT_LIMIT = 4096;
 export const CAPTION_LIMIT = 1024;
-export const ELLIPSIS = '…';
 
 /** What a template may read and write while rendering: callbacks rows, the clock, the local time zone. */
 export interface CardEnv {
@@ -46,22 +46,6 @@ export function visibleLength(html: string): number {
   return html
     .replace(/<[^>]*>/g, '')
     .replace(/&(amp|lt|gt|quot|#\d+|#x[0-9a-f]+);/gi, (_match, name: string) => DECODED[name.toLowerCase()] ?? 'x').length;
-}
-
-/**
- * Clips `text` to at most `max` UTF-16 units, ending with `…` when it was cut; never splits a
- * surrogate pair. A budget below one unit leaves just `…`.
- */
-export function clip(text: string, max: number): string {
-  if (text.length <= max) {
-    return text;
-  }
-  let cut = Math.max(0, max - ELLIPSIS.length);
-  const last = text.charCodeAt(cut - 1);
-  if (cut > 0 && last >= 0xd800 && last <= 0xdbff) {
-    cut -= 1;
-  }
-  return text.slice(0, cut) + ELLIPSIS;
 }
 
 /**

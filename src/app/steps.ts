@@ -5,6 +5,7 @@ import { ulid } from '../core/domain/ids.ts';
 import { parseDuration, RECIPE_FILE, RELEASE_STEP } from '../core/domain/recipe.ts';
 import { isLiveStage } from '../core/domain/stage.ts';
 import type { StepOutcome, StepRunEnd } from '../core/domain/step.ts';
+import { errorFields, errorText } from '../core/domain/text.ts';
 import type { Clock } from '../core/ports/clock.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
@@ -48,10 +49,6 @@ export interface StepRequest {
 export type StepRunResult =
   | { ok: true; step_run_id: string; outcome: StepOutcome; exit_code: number | null; log: string; out: string }
   | { ok: false; refused: string };
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * Runs Recipe steps for Tasks (AD-6, AD-7, CAP-2, CAP-5): resolves the step from the Recipe pinned at
@@ -195,7 +192,7 @@ export class Steps {
       result = await runner.run(spec, request.signal);
     } catch (error) {
       this.#finish(id, { status: 'failed', outcome: null, exit_code: null, reason: errorText(error) });
-      this.#log.error({ event: 'step_failed', ...fields, error: errorText(error) }, 'step_failed');
+      this.#log.error({ event: 'step_failed', ...fields, ...errorFields(error) }, 'step_failed');
       return { ok: false, refused: `step ${request.step} could not start: ${errorText(error)}` };
     }
     // Stopped by the abort only when it did not exit on its own (a stopped run has no exit code).
@@ -209,7 +206,7 @@ export class Steps {
         await this.#copyOutputs(worktree, definition.outputs, out, fields);
       } catch (error) {
         this.#finish(id, { status: 'failed', outcome: result.outcome, exit_code: result.exit_code, reason: errorText(error) });
-        this.#log.error({ event: 'step_failed', ...fields, error: errorText(error) }, 'step_failed');
+        this.#log.error({ event: 'step_failed', ...fields, ...errorFields(error) }, 'step_failed');
         return { ok: false, refused: `step ${request.step} outputs could not be copied: ${errorText(error)}` };
       }
     }
@@ -304,7 +301,7 @@ export async function recoverSteps(deps: StepRecoveryDeps): Promise<StepRecovery
     try {
       removed = await deps.removeOrphans();
     } catch (error) {
-      log.warn({ event: 'step_containers_remove_failed', error: errorText(error) }, 'step_containers_remove_failed');
+      log.warn({ event: 'step_containers_remove_failed', ...errorFields(error) }, 'step_containers_remove_failed');
     }
   }
   deps.store.clearLeases();

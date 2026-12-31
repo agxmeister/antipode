@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { clip, oneLine } from './text.ts';
 
 export const STAGE_STATUSES = ['starting', 'running', 'succeeded', 'failed', 'cancelled'] as const;
 export const stageStatusSchema = z.enum(STAGE_STATUSES);
@@ -58,12 +59,8 @@ export const STAGE_DETAIL_MAX = 200;
  * one space), clipped to 199 characters plus `…` past {@link STAGE_DETAIL_MAX}; empty → undefined.
  */
 export function oneLineDetail(text: string | null | undefined): string | undefined {
-  const line = (text ?? '').replace(/\s+/g, ' ').trim();
-  if (line === '') return undefined;
-  if (line.length <= STAGE_DETAIL_MAX) return line;
-  // Counted in UTF-16 units, as the event schema's `max(200)` counts; a split surrogate pair is dropped.
-  const cut = line.slice(0, STAGE_DETAIL_MAX - 1);
-  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+  const line = oneLine(text ?? '');
+  return line === '' ? undefined : clip(line, STAGE_DETAIL_MAX);
 }
 
 const count = z.int().nonnegative().nullable();

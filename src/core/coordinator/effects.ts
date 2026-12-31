@@ -1,4 +1,5 @@
 import type { Effect, EffectKind, EffectOf, EffectRow } from '../domain/effects.ts';
+import { errorFields, errorText } from '../domain/text.ts';
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
 import type { Store } from '../ports/store.ts';
@@ -57,7 +58,7 @@ export class EffectExecutor {
   /** Schedules a drain without waiting for it. */
   notify(): void {
     this.drain().catch((error: unknown) => {
-      this.#log.error({ event: 'effects_drain_failed', error: String(error) }, 'effects_drain_failed');
+      this.#log.error({ event: 'effects_drain_failed', ...errorFields(error) }, 'effects_drain_failed');
     });
   }
 
@@ -117,8 +118,7 @@ export class EffectExecutor {
     try {
       return await guard(row);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.#log.error({ event: 'effect_guard_failed', effect_id: row.effect_id, kind: row.kind, task_id: row.task_id, error: message }, 'effect_guard_failed');
+      this.#log.error({ event: 'effect_guard_failed', effect_id: row.effect_id, kind: row.kind, task_id: row.task_id, ...errorFields(error) }, 'effect_guard_failed');
       return 'run';
     }
   }
@@ -137,9 +137,9 @@ export class EffectExecutor {
       this.#store.markEffect(row.effect_id, 'done', this.#now());
       this.#log.debug({ event: 'effect_done', ...fields }, 'effect_done');
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       this.#store.markEffect(row.effect_id, 'failed', this.#now(), message);
-      this.#log.error({ event: 'effect_failed', ...fields, error: message }, 'effect_failed');
+      this.#log.error({ event: 'effect_failed', ...fields, ...errorFields(error) }, 'effect_failed');
       await this.#failed(row, message);
     }
   }
@@ -149,8 +149,7 @@ export class EffectExecutor {
     try {
       await this.#onFailed?.(row, error);
     } catch (hookError) {
-      const message = hookError instanceof Error ? hookError.message : String(hookError);
-      this.#log.error({ event: 'effect_failed_hook_failed', effect_id: row.effect_id, kind: row.kind, task_id: row.task_id, error: message }, 'effect_failed_hook_failed');
+      this.#log.error({ event: 'effect_failed_hook_failed', effect_id: row.effect_id, kind: row.kind, task_id: row.task_id, ...errorFields(hookError) }, 'effect_failed_hook_failed');
     }
   }
 

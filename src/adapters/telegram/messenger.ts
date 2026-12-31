@@ -4,6 +4,7 @@ import type { EffectOf, EffectRow } from '../../core/domain/effects.ts';
 import type { Task } from '../../core/domain/task.ts';
 import { ACTIVE_STATES } from '../../core/domain/task.ts';
 import type { OutboxDraft } from '../../core/domain/telegram.ts';
+import { errorFields, errorText } from '../../core/domain/text.ts';
 import type { Alerter } from '../../core/ports/alerter.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import type { EvidenceStore } from '../../core/ports/evidence-store.ts';
@@ -75,10 +76,6 @@ export interface TelegramMessengerOptions {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Raises the desktop alert when the channel goes down (AD-10, AD-19). */
   alerter?: Alerter;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export const NOT_SUPERGROUP = 'this chat is not a supergroup';
@@ -206,7 +203,7 @@ export class TelegramMessenger implements Messenger {
     try {
       await this.#api.setMyCommands(COMMAND_MENU);
     } catch (error) {
-      this.#log.warn({ event: 'telegram_commands_failed', error: errorText(error) }, 'telegram_commands_failed');
+      this.#log.warn({ event: 'telegram_commands_failed', ...errorFields(error) }, 'telegram_commands_failed');
     }
     this.sender.start();
     this.poller.start();
@@ -333,7 +330,7 @@ export class TelegramMessenger implements Messenger {
     try {
       await this.#api.setMessageReaction(chatId, messageId, [{ type: 'emoji', emoji: FAIL_REACTION as '👎' }]);
     } catch (error) {
-      this.#log.warn({ event: 'telegram_ack_failed', chat_id: chatId, message_id: messageId, error: errorText(error) }, 'telegram_ack_failed');
+      this.#log.warn({ event: 'telegram_ack_failed', chat_id: chatId, message_id: messageId, ...errorFields(error) }, 'telegram_ack_failed');
     }
     const replied = this.#store.getTelegramMessage(chatId, messageId);
     this.enqueue(chatId, [textMessage('fail_ack', escapeHtml(text), { task_id: replied?.task_id ?? null, reply_to: messageId })], effectId);

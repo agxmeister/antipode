@@ -23,6 +23,7 @@ import { Registration } from './registration.ts';
 import { readInstanceSecrets } from './secrets.ts';
 import { statusReport } from './status.ts';
 import { EXIT_REFUSED, requestStep, SOCKET_FILE } from './step-socket.ts';
+import { errorText } from '../core/domain/text.ts';
 
 /** The package root: two levels above this file (`dist/app/cli.js` or `src/app/cli.ts`). */
 export const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -59,10 +60,6 @@ const defaultDeps = (): CliDeps => ({
   run: spawnCommand,
 });
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** `--chat-id -100123` → `--chat-id=-100123`: supergroup ids are negative, and parseArgs reads a leading dash as an option. */
 function joinNegativeChatId(argv: readonly string[]): string[] {
   const out: string[] = [];
@@ -88,7 +85,7 @@ export async function main(argv: readonly string[], deps: CliDeps = defaultDeps(
       options: { help: { type: 'boolean', short: 'h' }, 'chat-id': { type: 'string' } },
     });
   } catch (error) {
-    deps.err(`antipod: ${message(error)}`);
+    deps.err(`antipod: ${errorText(error)}`);
     deps.err(USAGE);
     return 2;
   }
@@ -175,7 +172,7 @@ export async function main(argv: readonly string[], deps: CliDeps = defaultDeps(
         return 2;
     }
   } catch (error) {
-    deps.err(`antipod ${command}: ${message(error)}`);
+    deps.err(`antipod ${command}: ${errorText(error)}`);
     return 1;
   }
 }
@@ -216,7 +213,7 @@ async function registerCommand(repo: string, chatId: number, deps: CliDeps): Pro
       db.close();
     }
   } catch (error) {
-    deps.err(`antipod register: ${message(error)}`);
+    deps.err(`antipod register: ${errorText(error)}`);
     return 1;
   }
 }

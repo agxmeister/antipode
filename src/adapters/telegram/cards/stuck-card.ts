@@ -2,7 +2,8 @@ import { STUCK_CARD } from '../../../core/coordinator/transitions.ts';
 import { lapsOf, stuckCause } from '../../../core/domain/loop.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type CardEnv, type InlineKeyboard } from './card.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, visibleLength, TEXT_LIMIT, type CardEnv, type InlineKeyboard } from './card.ts';
 import { evidenceMedia, newestEvidenceRound } from './evidence-media.ts';
 import type { NoticeInput } from './index.ts';
 
@@ -24,7 +25,7 @@ const REASON_MAX = 300;
 const LAP_MAX = 140;
 
 function line(text: string, max: number): string {
-  return escapeHtml(clip(text.trim().replace(/\s+/g, ' '), max));
+  return escapeHtml(clip(oneLine(text), max));
 }
 
 function title(task: Task): string {

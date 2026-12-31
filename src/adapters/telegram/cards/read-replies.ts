@@ -1,6 +1,7 @@
 import type { Task, TaskState, WaitingReason } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { CAPTION_LIMIT, clip, ELLIPSIS, escapeHtml, fit, replyTo, STATE_WORDS, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
+import { clip, ELLIPSIS, oneLine } from '../../../core/domain/text.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, replyTo, STATE_WORDS, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
 import { evidenceMedia } from './evidence-media.ts';
 import { reviewCardText } from './review.ts';
 
@@ -41,10 +42,6 @@ const ELSEWHERE_MAX = 1_000;
 const MINUTE_MS = 60_000;
 /** Done shows only the newest few (EXPERIENCE Status list). */
 export const DONE_SHOWN = 5;
-
-function oneLine(text: string): string {
-  return text.trim().replace(/\s+/g, ' ');
-}
 
 function titleOf(task: Task): string {
   return oneLine(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : ''));

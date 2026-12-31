@@ -5,7 +5,8 @@ import { currentRows, MAX_UPLOAD_BYTES, type DemoRow } from '../../../core/domai
 import { lapsOf, reworkedAfterAccept } from '../../../core/domain/loop.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft, OutboxRow } from '../../../core/domain/telegram.ts';
-import { CAPTION_LIMIT, clip, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
+import { CAPTION_LIMIT, escapeHtml, fit, keyboard, NO_KEYBOARD, textMessage, TEXT_LIMIT, visibleLength, type ButtonSpec, type CardEnv, type InlineKeyboard } from './card.ts';
 import { PARKED_CARD_PROMOTE, PARKED_COPY, PARKED_LIST, promotionSuffix } from './parked.ts';
 import { correctionPrompt } from './correction-prompt.ts';
 import { costLine } from './cost.ts';
@@ -43,7 +44,7 @@ const TITLE_MAX = 80;
 const LINE_MAX = 200;
 
 function line(text: string, max: number = LINE_MAX): string {
-  return escapeHtml(clip(text.trim().replace(/\s+/g, ' '), max));
+  return escapeHtml(clip(oneLine(text), max));
 }
 
 function numbered(input: NoticeInput, kind: string): { task: Task; taskNo: number } {
@@ -176,7 +177,7 @@ function hasButtons(row: OutboxRow | undefined): boolean {
 
 /** The round's Demo: a file captioned `Demo · what_to_try`, or over 50 MB the same line as text (DESIGN `Demo message`). */
 function demoDraft(task: Task, demo: DemoRow, round: number, dataDir: string): OutboxDraft {
-  const what = demo.what_to_try.trim().replace(/\s+/g, ' ');
+  const what = oneLine(demo.what_to_try);
   if (demo.bytes > MAX_UPLOAD_BYTES) {
     return textMessage(DEMO, fit((field) => `Demo · ${field} · file too large, not sent`, what, TEXT_LIMIT), { task_id: task.id, round });
   }

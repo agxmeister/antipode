@@ -1,6 +1,7 @@
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
-import { clip, escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
+import { clip, oneLine } from '../../../core/domain/text.ts';
+import { escapeHtml, keyboard, NO_KEYBOARD, textMessage, type CardEnv, type InlineKeyboard } from './card.ts';
 import { DISCARD_PENDING_LINE, DISCARD_REPLY, undoKeyboard } from './draft-card.ts';
 
 /**
@@ -42,7 +43,7 @@ export function controlReply(text: string, replyToMessage: number | undefined, t
 
 /** `#12 Rest timer`, clipped. */
 export function candidateLabel(task: Task): string {
-  const title = (task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : '')).trim().replace(/\s+/g, ' ');
+  const title = oneLine(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : ''));
   return clip(title === '' ? `#${task.task_no}` : `#${task.task_no} ${title}`, LABEL_MAX);
 }
 

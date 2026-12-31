@@ -1,7 +1,8 @@
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
 import { countedTokens, type CostSample, type UsageSample } from '../../../core/domain/usage.ts';
-import { clip, ELLIPSIS, escapeHtml, localTime, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
+import { clip, ELLIPSIS, oneLine } from '../../../core/domain/text.ts';
+import { escapeHtml, localTime, textMessage, TEXT_LIMIT, visibleLength, type CardEnv } from './card.ts';
 import { roleName } from './read-replies.ts';
 
 /** The outbox kind of the `/cost` reply: silent, a reply to the command message (spec 1-16). */
@@ -63,7 +64,7 @@ export function costLine(samples: readonly CostSample[]): string | undefined {
 }
 
 function titleOf(task: Task): string {
-  return (task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : '')).trim().replace(/\s+/g, ' ');
+  return oneLine(task.title ?? (task.kind === 'bootstrap' ? 'Bootstrap' : ''));
 }
 
 /** `#12 title`, escaped and clipped. */

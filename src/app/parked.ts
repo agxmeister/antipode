@@ -6,6 +6,7 @@ import type { Coordinator, FindingResult } from '../core/coordinator/coordinator
 import type { ParkedFinding } from '../core/domain/loop.ts';
 import type { Task } from '../core/domain/task.ts';
 import type { OutboxDraft } from '../core/domain/telegram.ts';
+import { errorFields } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
@@ -18,10 +19,6 @@ export interface ParkedOptions {
   log?: Log;
   /** Queues messages with their `callbacks` rows in one transaction (`TelegramMessenger.replyControl`). */
   reply: (chatId: number, render: (env: CardEnv) => OutboxDraft[]) => void;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -103,7 +100,7 @@ export class Parked {
     try {
       return (await this.#repo.mainSha(project.name)) ?? null;
     } catch (error) {
-      this.#log.warn({ event: 'main_sha_unreadable', project_id: project.id, error: errorText(error) }, 'main_sha_unreadable');
+      this.#log.warn({ event: 'main_sha_unreadable', project_id: project.id, ...errorFields(error) }, 'main_sha_unreadable');
       return null;
     }
   }

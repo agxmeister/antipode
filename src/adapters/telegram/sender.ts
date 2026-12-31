@@ -4,6 +4,7 @@ import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { Store } from '../../core/ports/store.ts';
 import type { ChannelHealth } from './channel.ts';
+import { telegramErrorFields, telegramErrorText } from './errors.ts';
 import { deliveryFailedCard, DELIVERY_FAILED } from './cards/delivery-failed.ts';
 
 /** Backoff of a retried row: 1 s · 2ⁿ, capped at 60 s (story 1-4). */
@@ -41,11 +42,6 @@ type Outcome =
 const NOT_MODIFIED = 'message is not modified';
 const TARGET_FAILED = 'target_failed';
 
-function errorText(error: unknown): string {
-  if (error instanceof GrammyError) return `${error.error_code}: ${error.description}`;
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** Edit refusals for a message the Owner deleted (or one too old to edit): nothing to tell the Owner. */
 const EDIT_GONE = ['message to edit not found', "message can't be edited"];
 
@@ -56,21 +52,21 @@ function classify(error: unknown, edit: boolean): Outcome {
       return { kind: 'sent', messageId: null };
     }
     if (edit && error.error_code === 400 && EDIT_GONE.some((text) => error.description.includes(text))) {
-      return { kind: 'failed', error: errorText(error), notice: false };
+      return { kind: 'failed', error: telegramErrorText(error), notice: false };
     }
     if (error.error_code === 401) {
-      return { kind: 'rejected', error: errorText(error) };
+      return { kind: 'rejected', error: telegramErrorText(error) };
     }
     if (error.error_code === 429) {
       const after = error.parameters.retry_after;
-      return { kind: 'retry', error: errorText(error), ...(after === undefined ? {} : { retryAfterMs: after * 1_000 }) };
+      return { kind: 'retry', error: telegramErrorText(error), ...(after === undefined ? {} : { retryAfterMs: after * 1_000 }) };
     }
     if (error.error_code >= 500) {
-      return { kind: 'retry', error: errorText(error) };
+      return { kind: 'retry', error: telegramErrorText(error) };
     }
-    return { kind: 'failed', error: errorText(error), notice: true };
+    return { kind: 'failed', error: telegramErrorText(error), notice: true };
   }
-  return { kind: 'retry', error: errorText(error) };
+  return { kind: 'retry', error: telegramErrorText(error) };
 }
 
 /** `{file_path}` parameters become uploads; everything else passes through. */
@@ -163,7 +159,7 @@ export class OutboxSender {
     this.#timers.delete(chatId);
     const worker = this.#drainChat(chatId)
       .catch((error: unknown) => {
-        this.#log.error({ event: 'outbox_drain_failed', chat_id: chatId, error: errorText(error) }, 'outbox_drain_failed');
+        this.#log.error({ event: 'outbox_drain_failed', chat_id: chatId, ...telegramErrorFields(error) }, 'outbox_drain_failed');
       })
       .finally(() => {
         this.#workers.delete(chatId);

@@ -1,5 +1,6 @@
 import type { Clock } from '../ports/clock.ts';
 import { silentLog, type Log } from '../ports/log.ts';
+import { errorFields } from '../domain/text.ts';
 
 export interface TickResult {
   /** Deadline ids fired by this tick, in due order. */
@@ -87,8 +88,7 @@ export class Deadlines {
         entry.onFire(id);
       } catch (error) {
         // One bad callback never stops the other deadlines or the tick.
-        const message = error instanceof Error ? error.message : String(error);
-        this.#log.error({ event: 'deadline_callback_failed', deadline_id: id, error: message }, 'deadline_callback_failed');
+        this.#log.error({ event: 'deadline_callback_failed', deadline_id: id, ...errorFields(error) }, 'deadline_callback_failed');
       }
     }
     return result;

@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { currentRows, inReviewOrder, type EvidenceRow } from '../../../core/domain/evidence.ts';
 import type { Task } from '../../../core/domain/task.ts';
 import type { OutboxDraft } from '../../../core/domain/telegram.ts';
+import { oneLine } from '../../../core/domain/text.ts';
 import { CAPTION_LIMIT, escapeHtml, fit, type CardEnv } from './card.ts';
 
 /** The outbox kind of an Evidence message: silent, part of a Review sequence (AD-10). */
@@ -16,9 +17,9 @@ export const PHOTO_KINDS: ReadonlySet<string> = new Set(['screenshot', 'composit
  */
 export function evidenceCaption(taskNo: number, row: EvidenceRow): string {
   const label = `<b>#${taskNo} · ${escapeHtml(row.criterion_id)}</b>`;
-  const caption = row.caption.trim().replace(/\s+/g, ' ');
+  const caption = oneLine(row.caption);
   if (row.degraded === null) return fit((field) => `${label} ✅ ${field}`, caption, CAPTION_LIMIT);
-  return fit((field) => `${label} ⚠️ ${field}`, `${caption} · degraded: ${row.degraded.trim().replace(/\s+/g, ' ')}`, CAPTION_LIMIT);
+  return fit((field) => `${label} ⚠️ ${field}`, `${caption} · degraded: ${oneLine(row.degraded)}`, CAPTION_LIMIT);
 }
 
 /** One Evidence row as one media message, uploaded from the data dir; never an album (DESIGN). */

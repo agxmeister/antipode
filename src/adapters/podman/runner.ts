@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { StepResult, StepRunner, StepSpec } from '../../core/ports/step-runner.ts';
+import { errorFields } from '../../core/domain/text.ts';
 
 /** The label every step container carries, valued with the instance (`ANTIPOD_HOME`), so recovery finds its own (AD-18). */
 export const INSTANCE_LABEL = 'antipod.instance';
@@ -99,7 +100,7 @@ export class PodmanRunner implements StepRunner {
         stopped = why;
         this.#log.info({ event: 'step_stopping', task_id: spec.taskId, step_run_id: spec.stepRunId, why }, 'step_stopping');
         void this.#call(['stop', '-t', String(this.#graceS), name]).catch((error: unknown) => {
-          this.#log.warn({ event: 'podman_stop_failed', step_run_id: spec.stepRunId, error: String(error) }, 'podman_stop_failed');
+          this.#log.warn({ event: 'podman_stop_failed', step_run_id: spec.stepRunId, ...errorFields(error) }, 'podman_stop_failed');
         });
         // If podman never stops the container (it was not created yet, or podman hangs), end the client and remove it.
         killTimer = setTimeout(() => {

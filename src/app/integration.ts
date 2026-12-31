@@ -8,6 +8,7 @@ import { RECIPE_FILE, RELEASE_STEP, type Recipe } from '../core/domain/recipe.ts
 import { isLiveStage, oneLineDetail } from '../core/domain/stage.ts';
 import type { StepRun } from '../core/domain/step.ts';
 import type { Project, Task } from '../core/domain/task.ts';
+import { cut, errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { ORIGIN_MAIN, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
@@ -44,10 +45,6 @@ interface Live {
   done: Promise<void>;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function stageFailed(stageId: string, reason: string, detail?: string): Event {
   const line = oneLineDetail(detail);
   return { type: 'stage_failed', stage_id: stageId, reason, ...(line === undefined ? {} : { detail: line }) };
@@ -60,9 +57,8 @@ export function releaseLabel(text: string | undefined): string | undefined {
     .map((line) => line.trim())
     .find((line) => line !== '');
   if (first === undefined) return undefined;
-  const cut = first.slice(0, RELEASE_LABEL_MAX);
-  // Counted in UTF-16 units, as the event schema counts; a split surrogate pair is dropped.
-  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+  // Counted in UTF-16 units, as the event schema counts.
+  return cut(first, RELEASE_LABEL_MAX);
 }
 
 /**
@@ -118,10 +114,10 @@ export class Integration {
         await this.#options.coordinator.applyEvent(effect.task_id, event);
       })
       .catch(async (error: unknown) => {
-        this.#log.error({ event: 'integration_failed', ...fields, error: errorText(error) }, 'integration_failed');
+        this.#log.error({ event: 'integration_failed', ...fields, ...errorFields(error) }, 'integration_failed');
         if (controller.signal.aborted) return;
         await this.#options.coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch(async (inner: unknown) => {
-          this.#log.error({ event: 'integration_fail_failed', ...fields, error: errorText(inner) }, 'integration_fail_failed');
+          this.#log.error({ event: 'integration_fail_failed', ...fields, ...errorFields(inner) }, 'integration_fail_failed');
           await reportStalled(this.#options.coordinator, this.#log, effect.task_id, effect.stage_id, inner);
         });
       })
@@ -166,7 +162,7 @@ export class Integration {
         return { type: 'stage_failed', stage_id: stage.id, reason: MAIN_MOVED, usage };
       }
     } catch (error) {
-      this.#log.error({ event: 'integration_merge_failed', ...fields, error: errorText(error) }, 'integration_merge_failed');
+      this.#log.error({ event: 'integration_merge_failed', ...fields, ...errorFields(error) }, 'integration_merge_failed');
       const detail = oneLineDetail(errorText(error));
       return { type: 'stage_failed', stage_id: stage.id, reason: MERGE_FAILED, ...(detail === undefined ? {} : { detail }), usage };
     }
@@ -234,11 +230,11 @@ export class Integration {
         await this.#options.coordinator.applyEvent(task.id, event);
       })
       .catch(async (error: unknown) => {
-        this.#log.error({ event: 'release_result_failed', ...fields, error: errorText(error) }, 'release_result_failed');
+        this.#log.error({ event: 'release_result_failed', ...fields, ...errorFields(error) }, 'release_result_failed');
         if (controller.signal.aborted) return;
         // The Owner must see it (AGENTS.md): the Task never rests in `merged` without an outcome.
         await this.#options.coordinator.applyEvent(task.id, { type: 'release_failed', reason: oneLineDetail(errorText(error)) ?? 'failed' }).catch(async (inner: unknown) => {
-          this.#log.error({ event: 'release_fail_failed', ...fields, error: errorText(inner) }, 'release_fail_failed');
+          this.#log.error({ event: 'release_fail_failed', ...fields, ...errorFields(inner) }, 'release_fail_failed');
           await reportStalled(this.#options.coordinator, this.#log, task.id, stallId, inner);
         });
       })
@@ -322,8 +318,8 @@ export class Integration {
   async #integrate(effect: EffectOf<'integrate'>, signal: AbortSignal): Promise<Event | undefined> {
     const { store, repo, steps } = this.#options;
     const stageId = effect.stage_id;
-    const failed = (reason: string, detail?: string): Event => {
-      this.#log.warn({ event: 'integration_stage_failed', task_id: effect.task_id, stage_id: stageId, reason, detail }, 'integration_stage_failed');
+    const failed = (reason: string, detail?: string, error?: unknown): Event => {
+      this.#log.warn({ event: 'integration_stage_failed', task_id: effect.task_id, stage_id: stageId, reason, detail, ...(error === undefined ? {} : errorFields(error)) }, 'integration_stage_failed');
       return stageFailed(stageId, reason, detail);
     };
     const task = store.getTask(effect.task_id);
@@ -335,7 +331,7 @@ export class Integration {
     try {
       await repo.fetch(project.name);
     } catch (error) {
-      return failed(LAUNCH, `fetch: ${errorText(error)}`);
+      return failed(LAUNCH, `fetch: ${errorText(error)}`, error);
     }
     if (signal.aborted) return undefined;
     // Every Branch carries its own contract commit, so a head already on `main` was merged: by a push a pause,
@@ -357,7 +353,7 @@ export class Integration {
       try {
         await repo.pushBranch(project.name, branch);
       } catch (error) {
-        return failed(LAUNCH, `push: ${errorText(error)}`);
+        return failed(LAUNCH, `push: ${errorText(error)}`, error);
       }
       this.#log.info({ event: 'integration_rebased', ...fields }, 'integration_rebased');
     }

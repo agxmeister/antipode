@@ -2,16 +2,13 @@ import { effectFailed, FAILURE, recipeUnreadable, RESULT_NOT_RECORDED } from '..
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import type { EffectRow } from '../core/domain/effects.ts';
 import { oneLineDetail } from '../core/domain/stage.ts';
+import { errorFields, errorText } from '../core/domain/text.ts';
 import type { Log } from '../core/ports/log.ts';
 
 export type FailureCoordinator = Pick<Coordinator, 'notifyOnce' | 'notifyProjectOnce'>;
 
 /** Where a failure notice goes: under a Task, or in the Project's chat. */
 export type FailureTarget = { task_id: string } | { project_id: string };
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * Queues the silent `failure` notice of one cause, at most once per `key` (retro A7). Never rejects: the
@@ -23,7 +20,7 @@ export async function reportFailure(coordinator: FailureCoordinator, log: Log, t
     if ('task_id' in target) await coordinator.notifyOnce(target.task_id, FAILURE, key, payload);
     else await coordinator.notifyProjectOnce(target.project_id, FAILURE, key, payload);
   } catch (inner) {
-    log.error({ event: 'failure_notice_failed', ...target, key, error: errorText(inner) }, 'failure_notice_failed');
+    log.error({ event: 'failure_notice_failed', ...target, key, ...errorFields(inner) }, 'failure_notice_failed');
   }
 }
 

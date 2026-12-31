@@ -2,12 +2,14 @@ import { GrammyError, type Api } from 'grammy';
 import type { CallbackQuery, Message, Update } from 'grammy/types';
 import { CALLBACK_PREFIX, LAST_UPDATE_ID_SETTING, type CallbackRow, type OutboxRow, type TelegramMessageRow } from '../../core/domain/telegram.ts';
 import type { Project, Task, TaskState } from '../../core/domain/task.ts';
+import { clip } from '../../core/domain/text.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { Store } from '../../core/ports/store.ts';
 import type { ChannelHealth } from './channel.ts';
+import { telegramErrorFields, telegramErrorText } from './errors.ts';
 import { backoffMs } from './sender.ts';
-import { clip, escapeHtml, NO_KEYBOARD, STATE_WORDS, textMessage } from './cards/card.ts';
+import { escapeHtml, NO_KEYBOARD, STATE_WORDS, textMessage } from './cards/card.ts';
 
 /** `getUpdates` long-poll timeout in seconds. */
 export const POLL_TIMEOUT_S = 30;
@@ -125,11 +127,6 @@ export interface PollerOptions {
   callbackAnswerMs?: number;
   /** The channel health the poll's errors and successes report to (AD-10). */
   channel?: ChannelHealth;
-}
-
-function errorText(error: unknown): string {
-  if (error instanceof GrammyError) return `${error.error_code}: ${error.description}`;
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** A `getUpdates` error, sorted (AD-10, Channel health). */
@@ -259,9 +256,9 @@ export class Poller {
       } catch (error) {
         if (signal.aborted) return;
         const kind = sortPollError(error);
-        const text = errorText(error);
+        const text = telegramErrorText(error);
         if (kind === 'token_rejected') {
-          this.#log.error({ event: 'telegram_poll_stopped', error: text }, 'telegram_poll_stopped');
+          this.#log.error({ event: 'telegram_poll_stopped', ...telegramErrorFields(error) }, 'telegram_poll_stopped');
           this.#channel?.rejected(text);
           return;
         }
@@ -276,7 +273,7 @@ export class Poller {
         }
         failures += 1;
         const delay = backoffMs(failures);
-        this.#log.warn({ event: 'telegram_poll_failed', error: text, delay_ms: delay }, 'telegram_poll_failed');
+        this.#log.warn({ event: 'telegram_poll_failed', ...telegramErrorFields(error), delay_ms: delay }, 'telegram_poll_failed');
         await this.#sleep(delay, signal);
         continue;
       }
@@ -292,7 +289,7 @@ export class Poller {
       await this.#api.deleteWebhook({ drop_pending_updates: false });
       this.#log.warn({ event: 'telegram_webhook_deleted', cause }, 'telegram_webhook_deleted');
     } catch (error) {
-      this.#log.warn({ event: 'telegram_webhook_delete_failed', cause, error: errorText(error) }, 'telegram_webhook_delete_failed');
+      this.#log.warn({ event: 'telegram_webhook_delete_failed', cause, ...telegramErrorFields(error) }, 'telegram_webhook_delete_failed');
     }
   }
 
@@ -310,7 +307,7 @@ export class Poller {
       }
     } catch (error) {
       // A poison update must not stall the loop; the offset still advances.
-      this.#log.error({ event: 'telegram_update_failed', update_id: update.update_id, error: errorText(error) }, 'telegram_update_failed');
+      this.#log.error({ event: 'telegram_update_failed', update_id: update.update_id, ...telegramErrorFields(error) }, 'telegram_update_failed');
     }
     this.#store.setSetting(LAST_UPDATE_ID_SETTING, String(update.update_id), this.#clock.now().toISOString());
   }
@@ -354,9 +351,9 @@ export class Poller {
       await this.#text?.(input);
     } catch (error) {
       // One central catch (Owner decision 2026-11-12): a failed handler reaches the Owner, not only the log.
-      const reason = errorText(error);
+      const reason = telegramErrorText(error);
       this.#log.error(
-        { event: 'telegram_handler_failed', command: parsed?.command, project_id: project?.id, chat_id: chatId, error: reason },
+        { event: 'telegram_handler_failed', command: parsed?.command, project_id: project?.id, chat_id: chatId, ...telegramErrorFields(error) },
         'telegram_handler_failed',
       );
       await this.#failAck?.(chatId, message.message_id, `${HANDLER_FAILED}${clip(reason, REASON_LIMIT)}`);
@@ -368,7 +365,7 @@ export class Poller {
     try {
       await this.#api.setMessageReaction(chatId, messageId, [{ type: 'emoji', emoji: ACK_REACTION }]);
     } catch (error) {
-      this.#log.warn({ event: 'telegram_ack_failed', chat_id: chatId, message_id: messageId, error: errorText(error) }, 'telegram_ack_failed');
+      this.#log.warn({ event: 'telegram_ack_failed', chat_id: chatId, message_id: messageId, ...telegramErrorFields(error) }, 'telegram_ack_failed');
     }
   }
 
@@ -398,7 +395,7 @@ export class Poller {
       (result) => ({ result: result ?? {} }),
       (error: unknown) => {
         // The tap is still answered (without text) so the Owner's spinner stops.
-        this.#log.error({ event: 'telegram_callback_failed', command: callback.command, error: errorText(error) }, 'telegram_callback_failed');
+        this.#log.error({ event: 'telegram_callback_failed', command: callback.command, ...telegramErrorFields(error) }, 'telegram_callback_failed');
         return { result: {} as { toast?: string } };
       },
     );
@@ -474,7 +471,7 @@ export class Poller {
       try {
         redrawn = newest ? await stale.redraw(task) : (stale.redrawMessage?.(task, chatId, messageId) ?? false);
       } catch (error) {
-        this.#log.warn({ event: 'telegram_stale_redraw_failed', task_id: task.id, error: errorText(error) }, 'telegram_stale_redraw_failed');
+        this.#log.warn({ event: 'telegram_stale_redraw_failed', task_id: task.id, ...telegramErrorFields(error) }, 'telegram_stale_redraw_failed');
       }
       if (!redrawn) {
         // An older card shows the last text meant for it (its close edit may have failed), never buttons again.
@@ -551,7 +548,7 @@ export class Poller {
         this.#reply(chatId, query.message?.message_id, toast);
         return;
       }
-      this.#log.warn({ event: 'telegram_answer_failed', error: errorText(error) }, 'telegram_answer_failed');
+      this.#log.warn({ event: 'telegram_answer_failed', ...telegramErrorFields(error) }, 'telegram_answer_failed');
     }
   }
 

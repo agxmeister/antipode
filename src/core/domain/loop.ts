@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { StageEventRow } from './events.ts';
 import type { Stage } from './stage.ts';
 import { implementerOutputSchema, triageOutputSchema, validatorOutputSchema, type ImplementerOutput, type TriageOutput, type ValidatorOutput } from './stage-output/index.ts';
+import { oneLine } from './text.ts';
 
 /**
  * What the Coordinator-run `testing` Stage stores as its output (AD-13): the step run, how it ended and
@@ -47,7 +48,7 @@ export function normalizeCriterionId(label: string, liveAcNos: readonly number[]
 
 /** Text as a repeat park compares it (deferred 1-9 #13): trimmed, whitespace collapsed, case-folded. */
 function folded(text: string): string {
-  return text.trim().replace(/\s+/g, ' ').toLowerCase();
+  return oneLine(text).toLowerCase();
 }
 
 /** The key two findings of one Task are the same finding by: their folded `criterion_id` and note. */

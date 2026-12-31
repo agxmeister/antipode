@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CapabilityLease } from '../../core/domain/step.ts';
+import { errorFields } from '../../core/domain/text.ts';
 import type { Clock } from '../../core/ports/clock.ts';
 import { silentLog, type Log } from '../../core/ports/log.ts';
 import type { StepResult, StepRunner, StepSpec } from '../../core/ports/step-runner.ts';
@@ -53,7 +54,7 @@ function killGroup(pid: number, signal: NodeJS.Signals, log: Log = silentLog): b
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ESRCH') {
-      log.warn({ event: 'step_kill_failed', pid, signal, error: code ?? String(error) }, 'step_kill_failed');
+      log.warn({ event: 'step_kill_failed', pid, signal, ...errorFields(error) }, 'step_kill_failed');
     }
     return false;
   }
@@ -273,7 +274,7 @@ export function writePidFile(file: string, pid: number, log: Log = silentLog, ta
   try {
     start = table(pid).find((entry) => entry.pid === pid)?.start;
   } catch (error) {
-    log.warn({ event: 'step_start_time_unknown', pid, error: String(error) }, 'step_start_time_unknown');
+    log.warn({ event: 'step_start_time_unknown', pid, ...errorFields(error) }, 'step_start_time_unknown');
   }
   writeFileSync(file, start === undefined ? `${pid}\n` : `${pid} ${start}\n`, { mode: 0o600 });
 }

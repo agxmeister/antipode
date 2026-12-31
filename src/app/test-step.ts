@@ -6,6 +6,7 @@ import type { Event } from '../core/domain/events.ts';
 import type { TestOutput } from '../core/domain/loop.ts';
 import { RECIPE_FILE } from '../core/domain/recipe.ts';
 import { oneLineDetail } from '../core/domain/stage.ts';
+import { errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
@@ -28,10 +29,6 @@ export interface TestStepOptions {
   repo: Pick<Repo, 'pushBranch' | 'readFile'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
   log?: Log;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The last `LOG_TAIL_LINES` lines of the file at `path`; empty when it cannot be read. */
@@ -112,11 +109,11 @@ export class TestStep {
         await coordinator.applyEvent(effect.task_id, result.event, result.output === undefined ? undefined : () => store.setStageOutput(effect.stage_id, result.output));
       })
       .catch(async (error: unknown) => {
-        this.#log.error({ event: 'test_step_result_failed', ...fields, error: errorText(error) }, 'test_step_result_failed');
+        this.#log.error({ event: 'test_step_result_failed', ...fields, ...errorFields(error) }, 'test_step_result_failed');
         if (controller.signal.aborted) return;
         // Never leave the Stage running: the failure is retried, then ends at the Stuck card (AD-4).
         await coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch(async (inner: unknown) => {
-          this.#log.error({ event: 'test_step_fail_failed', ...fields, error: errorText(inner) }, 'test_step_fail_failed');
+          this.#log.error({ event: 'test_step_fail_failed', ...fields, ...errorFields(inner) }, 'test_step_fail_failed');
           await reportStalled(coordinator, this.#log, effect.task_id, effect.stage_id, inner);
         });
       })
@@ -141,8 +138,8 @@ export class TestStep {
     const { store, repo, steps } = this.#options;
     const stageId = effect.stage_id;
     // `reason` stays in the fixed vocabulary; what went wrong is the one-line `detail` (AD-4), logged in full.
-    const failed = (reason: string, detail?: string): { event: Event } => {
-      this.#log.warn({ event: 'test_stage_failed', task_id: effect.task_id, stage_id: stageId, reason, detail }, 'test_stage_failed');
+    const failed = (reason: string, detail?: string, error?: unknown): { event: Event } => {
+      this.#log.warn({ event: 'test_stage_failed', task_id: effect.task_id, stage_id: stageId, reason, detail, ...(error === undefined ? {} : errorFields(error)) }, 'test_stage_failed');
       return { event: stageFailed(stageId, reason, detail) };
     };
     const task = store.getTask(effect.task_id);
@@ -154,7 +151,7 @@ export class TestStep {
     try {
       await repo.pushBranch(project.name, branch);
     } catch (error) {
-      return failed(LAUNCH, `push: ${errorText(error)}`);
+      return failed(LAUNCH, `push: ${errorText(error)}`, error);
     }
     this.#log.info({ event: 'branch_pushed', task_id: task.id, stage_id: stageId, branch }, 'branch_pushed');
 

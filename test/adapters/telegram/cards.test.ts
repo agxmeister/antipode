@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { backOnlineCard } from '../../../src/adapters/telegram/cards/back-online.ts';
 import {
   CAPTION_LIMIT,
-  clip,
   escapeHtml,
   fit,
   keyboard,
@@ -12,6 +11,7 @@ import {
   visibleLength,
   type CardEnv,
 } from '../../../src/adapters/telegram/cards/card.ts';
+import { clip } from '../../../src/core/domain/text.ts';
 import { candidatesMessage, PICK_CANCEL } from '../../../src/adapters/telegram/cards/controls.ts';
 import { deliveryFailedCard } from '../../../src/adapters/telegram/cards/delivery-failed.ts';
 import { effectFailed, FAILURE, importFailed, recipeUnreadable, renderFailure } from '../../../src/adapters/telegram/cards/failure.ts';
