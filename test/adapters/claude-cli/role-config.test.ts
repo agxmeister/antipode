@@ -152,6 +152,26 @@ describe('shipped Roles (CAP-20)', () => {
     }
   });
 
+  it('the Implementer may git rm and git mv, except in a command that names .antipod (retro A8)', async () => {
+    const resolver = new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: join(mkdtempSync(join(tmpdir(), 'antipod-roles-')), 'none') });
+    const files = await resolver.materialize(await resolver.resolve('implementer'), join(mkdtempSync(join(tmpdir(), 'antipod-roles-')), 'role'), VARS);
+    const { permissions } = JSON.parse(readFileSync(files.settingsPath, 'utf8')) as { permissions: { allow: string[]; deny: string[] } };
+    // Claude Code's rule syntax: `*` is any text, spaces included, and a trailing `:*` is the same as ` *`.
+    const matches = (rule: string, command: string): boolean => {
+      const pattern = /^Bash\((.*)\)$/.exec(rule)?.[1]?.replace(/:\*$/, ' *');
+      if (pattern === undefined) return false;
+      const text = pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+      return new RegExp(`^${text}$`).test(command);
+    };
+    const verdict = (command: string) => (permissions.deny.some((rule) => matches(rule, command)) ? 'denied' : permissions.allow.some((rule) => matches(rule, command)) ? 'allowed' : 'unlisted');
+    for (const command of ['git rm .antipod/tasks/3.yaml', 'git rm -rf --cached .antipod', 'git rm app/A.kt ./.antipod/tasks/3.yaml', 'git mv .antipod/tasks/3.yaml x.yaml', 'git mv x.yaml .antipod/roles/x.yaml']) {
+      expect(verdict(command), command).toBe('denied');
+    }
+    for (const command of ['git rm app/Timer.kt', 'git rm -r docs/old', 'git mv app/A.kt app/B.kt', 'git rm antipod.yaml']) {
+      expect(verdict(command), command).toBe('allowed');
+    }
+  });
+
   it('only the Implementer rebases, and only onto origin/main: no interactive or --onto rebase (spec 1-12)', async () => {
     const resolver = new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: '/nonexistent' });
     const rebases = ['Bash(git rebase origin/main)', 'Bash(git rebase --continue)', 'Bash(git rebase --abort)', 'Bash(git rebase --skip)'];

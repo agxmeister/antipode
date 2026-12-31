@@ -66,6 +66,8 @@
       "Bash(podman:*)",
       "Bash(docker:*)",
       "Bash(git push:*)",
+      "Bash(git rm *.antipod*)",
+      "Bash(git mv *.antipod*)",
       "Bash(git rebase -i:*)",
       "Bash(git rebase --interactive:*)",
       "Bash(git rebase --onto:*)",
