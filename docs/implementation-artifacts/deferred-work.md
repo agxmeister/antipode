@@ -241,3 +241,12 @@
 - source_spec: `docs/implementation-artifacts/spec-retro-a6-taps-and-worktrees.md`
   summary: Kill or wait for a `git rebase`/`git push` of Integration that outlived a crashed daemon before recovery works in the same worktree.
   evidence: boot kills recorded Stage and step groups only; `GitRepo` records no pid, and a killed rebase can leave `rebase-merge` or `index.lock` behind. Belongs with the open `index.lock` entry of spec-1-7-stage-process-group-and-orphans. Medium, unverified: settle by SIGKILLing the daemon mid-rebase and booting.
+- source_spec: `docs/implementation-artifacts/spec-retro-a8-structural-pass.md`
+  summary: Start no release once shutdown has begun: check `runs.stopped` again after `Integration.release` has read the Recipe, or refuse in `StageRuns.start`.
+  evidence: medium. `StageRuns.stop()` aborts the runs it finds; a release still awaiting `#recipe` then starts a step that is never aborted or awaited while the database closes. Older than retro A8.
+- source_spec: `docs/implementation-artifacts/spec-retro-a8-structural-pass.md`
+  summary: Log Bot API refusals in `adapters/telegram/messenger.ts` with `telegramErrorFields`, as the poller and sender do.
+  evidence: low. `telegram_ack_failed` has two `error` formats depending on which file logs it. Older than retro A8.
+- source_spec: `docs/implementation-artifacts/spec-retro-a8-structural-pass.md`
+  summary: Test that a `role.yaml` with a multi-line YAML error gives a `RoleConfigInvalidError` with only its first line.
+  evidence: low. Removing the first-line cut in `role-config.ts` fails no test; the effect is cosmetic because `oneLineDetail` clips the text. Older than retro A8.
