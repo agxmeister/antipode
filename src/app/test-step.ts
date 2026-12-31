@@ -4,16 +4,13 @@ import { branchName, slugOf } from '../core/domain/contract.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import type { TestOutput } from '../core/domain/loop.ts';
-import { oneLineDetail } from '../core/domain/stage.ts';
 import { errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
-import { reportStalled } from './failures.ts';
 import { readRecipe } from './recipe-file.ts';
-import { LAUNCH } from './stages.ts';
+import { LAUNCH, stageFailed, type StageRuns } from './stage-runs.ts';
 import type { StepRequest, StepRunResult } from './steps.ts';
-import type { StoppingRun } from './worktree-gate.ts';
 
 /** The reserved Recipe step the `testing` Stage runs (AD-7, AD-13). */
 export const TEST_STEP = 'test';
@@ -24,7 +21,9 @@ const LOG_TAIL_BYTES = 16 * 1024;
 
 export interface TestStepOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent' | 'notifyOnce' | 'notifyProjectOnce'>;
+  coordinator: Pick<Coordinator, 'applyEvent'>;
+  /** Where the push and the step run in the background (shared with the other handlers). */
+  runs: StageRuns;
   repo: Pick<Repo, 'pushBranch' | 'readFile'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
   log?: Log;
@@ -59,17 +58,9 @@ export async function logTail(path: string, lines = LOG_TAIL_LINES): Promise<str
  * runs; the push and the step go on in the background, like an agent Stage. Changes Task state only
  * through the Coordinator.
  */
-/** A `stage_failed` event with its fixed `reason` and, when there is one, the one-line `detail` (AD-4). */
-function stageFailed(stageId: string, reason: string, detail?: string): Event {
-  const line = oneLineDetail(detail);
-  return { type: 'stage_failed', stage_id: stageId, reason, ...(line === undefined ? {} : { detail: line }) };
-}
-
 export class TestStep {
   readonly #options: TestStepOptions;
   readonly #log: Log;
-  readonly #live = new Map<string, { controller: AbortController; done: Promise<void> }>();
-  #stopped = false;
 
   constructor(options: TestStepOptions) {
     this.#options = options;
@@ -78,59 +69,39 @@ export class TestStep {
 
   /** Ids of the `testing` Stages running in this process. */
   running(): string[] {
-    return [...this.#live.keys()];
-  }
-
-  /** Runs told to stop whose work has not finished; the worktree is theirs until `done` (retro R9, R10). */
-  stopping(): StoppingRun[] {
-    return [...this.#live].flatMap(([stage_id, live]) => (live.controller.signal.aborted ? [{ stage_id, done: live.done }] : []));
+    return this.#options.runs.running('test_step');
   }
 
   async run(effect: EffectOf<'run_test_step'>): Promise<void> {
-    const { store, coordinator } = this.#options;
+    const { store, coordinator, runs } = this.#options;
     const fields = { task_id: effect.task_id, stage_id: effect.stage_id, attempt: effect.attempt };
     const stage = store.getStage(effect.stage_id);
-    if (this.#stopped || stage?.status !== 'starting') {
+    if (runs.stopped || stage?.status !== 'starting') {
       // Shutting down leaves the row `starting` for boot recovery (AD-18); an ended Stage runs nothing.
-      this.#log.info({ event: 'test_step_skipped', ...fields, status: this.#stopped ? 'shutdown' : (stage?.status ?? null) }, 'test_step_skipped');
+      this.#log.info({ event: 'test_step_skipped', ...fields, status: runs.stopped ? 'shutdown' : (stage?.status ?? null) }, 'test_step_skipped');
       return;
     }
     const started = await coordinator.applyEvent(effect.task_id, { type: 'stage_started', stage_id: effect.stage_id });
     // Shutdown may have begun while `stage_started` was applied: boot recovery fails the row `restart` (AD-18).
-    if (!started.applied || this.#stopped) return;
-    const controller = new AbortController();
-    const done = this.#test(effect, controller.signal)
-      .then(async (result) => {
-        if (controller.signal.aborted) {
-          this.#log.info({ event: 'test_step_stopped', ...fields }, 'test_step_stopped');
-          return;
-        }
-        await coordinator.applyEvent(effect.task_id, result.event, result.output === undefined ? undefined : () => store.setStageOutput(effect.stage_id, result.output));
-      })
-      .catch(async (error: unknown) => {
-        this.#log.error({ event: 'test_step_result_failed', ...fields, ...errorFields(error) }, 'test_step_result_failed');
-        if (controller.signal.aborted) return;
-        // Never leave the Stage running: the failure is retried, then ends at the Stuck card (AD-4).
-        await coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch(async (inner: unknown) => {
-          this.#log.error({ event: 'test_step_fail_failed', ...fields, ...errorFields(inner) }, 'test_step_fail_failed');
-          await reportStalled(coordinator, this.#log, effect.task_id, effect.stage_id, inner);
-        });
-      })
-      .finally(() => this.#live.delete(effect.stage_id));
-    this.#live.set(effect.stage_id, { controller, done });
+    if (!started.applied || runs.stopped) return;
+    void runs.start({
+      owner: 'test_step',
+      task_id: effect.task_id,
+      stage_id: effect.stage_id,
+      fields,
+      work: (signal) => this.#test(effect, signal),
+      apply: ({ event, output }) => coordinator.applyEvent(effect.task_id, event, output === undefined ? undefined : () => store.setStageOutput(effect.stage_id, output)),
+    });
   }
 
-  /** The `cancel_stage` handler's part for a `testing` Stage: the row is already `cancelled`; stop the step. */
+  /** `StageRuns.cancel`. */
   cancel(effect: EffectOf<'cancel_stage'>): void {
-    this.#live.get(effect.stage_id)?.controller.abort(effect.reason);
+    this.#options.runs.cancel(effect);
   }
 
-  /** Stops every running test step without applying any event; boot recovery fails them `restart` (AD-18). */
-  async stop(): Promise<void> {
-    this.#stopped = true;
-    const live = [...this.#live.values()];
-    for (const entry of live) entry.controller.abort('shutdown');
-    await Promise.allSettled(live.map((entry) => entry.done));
+  /** `StageRuns.stop`. */
+  stop(): Promise<void> {
+    return this.#options.runs.stop();
   }
 
   async #test(effect: EffectOf<'run_test_step'>, signal: AbortSignal): Promise<{ event: Event; output?: TestOutput }> {

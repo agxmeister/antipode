@@ -12,12 +12,11 @@ import { cut, errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { ORIGIN_MAIN, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
-import { reportStalled } from './failures.ts';
 import { readRecipe } from './recipe-file.ts';
-import { LAUNCH, type OutputHook } from './stages.ts';
+import { LAUNCH, stageFailed, type StageRuns } from './stage-runs.ts';
+import type { OutputHook } from './stages.ts';
 import { ABORTED, RESTART, type StepRequest, type StepRunResult } from './steps.ts';
 import { logTail, TEST_STEP } from './test-step.ts';
-import type { StoppingRun } from './worktree-gate.ts';
 
 /** `stage_failed` reason when `main` moved between the rebase and the fast-forward (AD-13): retried, no budget unit. */
 export const MAIN_MOVED = 'main_moved';
@@ -32,22 +31,14 @@ export const VALIDATOR_ROLE = 'validator';
 
 export interface IntegrationOptions {
   store: Store;
-  coordinator: Pick<Coordinator, 'applyEvent' | 'launchCurrentStage' | 'notifyOnce' | 'notifyProjectOnce'>;
+  coordinator: Pick<Coordinator, 'applyEvent' | 'launchCurrentStage'>;
+  /** Where the integration and the release run in the background (shared with the other handlers). */
+  runs: StageRuns;
   repo: Pick<Repo, 'fetch' | 'readFile' | 'isAncestor' | 'rebaseWorktree' | 'pushBranch' | 'fastForwardMain' | 'removeTaskWorktree' | 'deleteTaskBranch'>;
   steps: { run(request: StepRequest): Promise<StepRunResult> };
   /** `$ANTIPOD_HOME/data`: a step run's `out/` is `data/steps/<id>/out/`. */
   dataDir: string;
   log?: Log;
-}
-
-interface Live {
-  controller: AbortController;
-  done: Promise<void>;
-}
-
-function stageFailed(stageId: string, reason: string, detail?: string): Event {
-  const line = oneLineDetail(detail);
-  return { type: 'stage_failed', stage_id: stageId, reason, ...(line === undefined ? {} : { detail: line }) };
 }
 
 /** The first non-empty line of `text`, trimmed and clipped to the label limit; undefined when there is none. */
@@ -75,10 +66,6 @@ export function releaseLabel(text: string | undefined): string | undefined {
 export class Integration {
   readonly #options: IntegrationOptions;
   readonly #log: Log;
-  readonly #live = new Map<string, Live>();
-  /** Releases running in this process, by Task. */
-  readonly #releases = new Map<string, Live>();
-  #stopped = false;
 
   constructor(options: IntegrationOptions) {
     this.#options = options;
@@ -87,55 +74,26 @@ export class Integration {
 
   /** Ids of the `integrating` Stages whose rebase or test runs in this process. */
   running(): string[] {
-    return [...this.#live.keys()];
-  }
-
-  /** Runs told to stop whose work has not finished; the worktree is theirs until `done` (retro R9, R10). */
-  stopping(): StoppingRun[] {
-    return [...this.#live].flatMap(([stage_id, live]) => (live.controller.signal.aborted ? [{ stage_id, done: live.done }] : []));
+    return this.#options.runs.running('integration');
   }
 
   /** The `integrate` handler: resolves at once; the rebase, the test and the Validator launch go on in the background. */
   async integrate(effect: EffectOf<'integrate'>): Promise<void> {
     const fields = { task_id: effect.task_id, stage_id: effect.stage_id, attempt: effect.attempt };
-    const stage = this.#options.store.getStage(effect.stage_id);
-    if (this.#stopped || stage?.status !== 'starting' || this.#live.has(effect.stage_id)) {
-      this.#log.info({ event: 'integration_skipped', ...fields, status: this.#stopped ? 'shutdown' : (stage?.status ?? null) }, 'integration_skipped');
+    const { store, coordinator, runs } = this.#options;
+    const stage = store.getStage(effect.stage_id);
+    if (runs.stopped || stage?.status !== 'starting' || this.running().includes(effect.stage_id)) {
+      this.#log.info({ event: 'integration_skipped', ...fields, status: runs.stopped ? 'shutdown' : (stage?.status ?? null) }, 'integration_skipped');
       return;
     }
-    const controller = new AbortController();
-    const done = this.#integrate(effect, controller.signal)
-      .then(async (event) => {
-        if (event === undefined) return;
-        if (controller.signal.aborted) {
-          this.#log.info({ event: 'integration_stopped', ...fields }, 'integration_stopped');
-          return;
-        }
-        await this.#options.coordinator.applyEvent(effect.task_id, event);
-      })
-      .catch(async (error: unknown) => {
-        this.#log.error({ event: 'integration_failed', ...fields, ...errorFields(error) }, 'integration_failed');
-        if (controller.signal.aborted) return;
-        await this.#options.coordinator.applyEvent(effect.task_id, stageFailed(effect.stage_id, LAUNCH, errorText(error))).catch(async (inner: unknown) => {
-          this.#log.error({ event: 'integration_fail_failed', ...fields, ...errorFields(inner) }, 'integration_fail_failed');
-          await reportStalled(this.#options.coordinator, this.#log, effect.task_id, effect.stage_id, inner);
-        });
-      })
-      .finally(() => this.#live.delete(effect.stage_id));
-    this.#live.set(effect.stage_id, { controller, done });
-  }
-
-  /** The `cancel_stage` handler's part for an `integrating` Stage still rebasing or testing. */
-  cancel(effect: EffectOf<'cancel_stage'>): void {
-    this.#live.get(effect.stage_id)?.controller.abort(effect.reason);
-  }
-
-  /** Stops every integration and release in flight without applying any event; boot recovery picks them up (AD-18). */
-  async stop(): Promise<void> {
-    this.#stopped = true;
-    const live = [...this.#live.values(), ...this.#releases.values()];
-    for (const entry of live) entry.controller.abort('shutdown');
-    await Promise.allSettled(live.map((entry) => entry.done));
+    void runs.start({
+      owner: 'integration',
+      task_id: effect.task_id,
+      stage_id: effect.stage_id,
+      fields,
+      work: (signal) => this.#integrate(effect, signal),
+      apply: async (event) => event !== undefined && coordinator.applyEvent(effect.task_id, event),
+    });
   }
 
   /**
@@ -200,46 +158,34 @@ export class Integration {
    * runs twice: a `release` step run since the Task last entered `merged` is replayed by its outcome.
    */
   async release(effect: EffectOf<'run_release'>): Promise<void> {
-    const { store } = this.#options;
+    const { store, coordinator, runs } = this.#options;
     const task = store.getTask(effect.task_id);
-    if (this.#stopped || task?.state !== 'merged' || this.#releases.has(task.id)) return;
+    if (runs.stopped || task?.state !== 'merged' || runs.releasing(task.id)) return;
     const previous = this.#releaseSinceMerged(task);
     if (previous !== undefined) {
       if (previous.status === 'running') return;
       this.#log.info({ event: 'release_replayed', task_id: task.id, step_run_id: previous.id, status: previous.status }, 'release_replayed');
-      await this.#options.coordinator.applyEvent(task.id, await this.#outcome(previous));
+      await coordinator.applyEvent(task.id, await this.#outcome(previous));
       return;
     }
     const project = store.getProject(task.project_id);
     const recipe = project === undefined ? undefined : await this.#recipe(project, task);
     if (recipe !== undefined && !Object.hasOwn(recipe.steps, RELEASE_STEP)) {
-      await this.#options.coordinator.applyEvent(task.id, { type: 'no_release_step' });
+      await coordinator.applyEvent(task.id, { type: 'no_release_step' });
       return;
     }
-    const controller = new AbortController();
-    const fields = { task_id: task.id };
-    // `merged` has no current Stage: the event that brought the Task here keys a stalled release, so one after `Retry release` is told again.
-    const stallId = store.stageEventsOfTask(task.id).at(-1)?.id ?? task.id;
-    const done = this.#runRelease(task, controller.signal)
-      .then(async (event) => {
-        if (controller.signal.aborted) {
-          // Shutdown: boot finds the step run `failed(aborted)` and reports the release interrupted.
-          this.#log.info({ event: 'release_stopped', ...fields }, 'release_stopped');
-          return;
-        }
-        await this.#options.coordinator.applyEvent(task.id, event);
-      })
-      .catch(async (error: unknown) => {
-        this.#log.error({ event: 'release_result_failed', ...fields, ...errorFields(error) }, 'release_result_failed');
-        if (controller.signal.aborted) return;
-        // The Owner must see it (AGENTS.md): the Task never rests in `merged` without an outcome.
-        await this.#options.coordinator.applyEvent(task.id, { type: 'release_failed', reason: oneLineDetail(errorText(error)) ?? 'failed' }).catch(async (inner: unknown) => {
-          this.#log.error({ event: 'release_fail_failed', ...fields, ...errorFields(inner) }, 'release_fail_failed');
-          await reportStalled(this.#options.coordinator, this.#log, task.id, stallId, inner);
-        });
-      })
-      .finally(() => this.#releases.delete(task.id));
-    this.#releases.set(task.id, { controller, done });
+    void runs.start({
+      owner: 'release',
+      task_id: task.id,
+      stage_id: null,
+      // `merged` has no current Stage: the event that brought the Task here keys a stalled release, so one after `Retry release` is told again.
+      stall_id: store.stageEventsOfTask(task.id).at(-1)?.id ?? task.id,
+      failure: (error) => ({ type: 'release_failed', reason: oneLineDetail(errorText(error)) ?? 'failed' }),
+      fields: { task_id: task.id },
+      // Stopped at shutdown, boot finds the step run `failed(aborted)` and reports the release interrupted.
+      work: (signal) => this.#runRelease(task, signal),
+      apply: (event) => coordinator.applyEvent(task.id, event),
+    });
   }
 
   /**
@@ -260,7 +206,7 @@ export class Integration {
 
   /** Waits for every release in flight; for tests. */
   async releasesSettled(): Promise<void> {
-    await Promise.allSettled([...this.#releases.values()].map((entry) => entry.done));
+    await this.#options.runs.settled('release');
   }
 
   #branch(task: Task): string {

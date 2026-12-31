@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RESULT_NOT_RECORDED } from '../../src/adapters/telegram/cards/failure.ts';
+import { StageRuns, type StageRunsOptions } from '../../src/app/stage-runs.ts';
 import { logTail, TestStep, LOG_TAIL_LINES } from '../../src/app/test-step.ts';
 import type { StepRequest, StepRunResult } from '../../src/app/steps.ts';
 import type { EventRows } from '../../src/core/coordinator/coordinator.ts';
@@ -45,21 +46,23 @@ function harness(options: { recipe?: string; push?: () => Promise<void>; run?: (
   const pushes: Harness['pushes'] = [];
   const requests: StepRequest[] = [];
   const notices: Harness['notices'] = [];
+  const coordinator: StageRunsOptions['coordinator'] = {
+    applyEvent: async (_taskId, event, rows) => {
+      options.apply?.(event);
+      applied.push({ event, ...(rows === undefined ? {} : { rows }) });
+      if (event.type === 'stage_started') {
+        ts.store.updateStage('s1', { status: 'running' });
+        options.onStarted?.();
+      }
+      return { applied: true, state: 'testing', effects: 0 };
+    },
+    notifyOnce: async (...args) => notices.push(args) > 0,
+    notifyProjectOnce: async (...args) => notices.push(args) > 0,
+  };
   const testStep = new TestStep({
     store: ts.store,
-    coordinator: {
-      applyEvent: async (_taskId, event, rows) => {
-        options.apply?.(event);
-        applied.push({ event, ...(rows === undefined ? {} : { rows }) });
-        if (event.type === 'stage_started') {
-          ts.store.updateStage('s1', { status: 'running' });
-          options.onStarted?.();
-        }
-        return { applied: true, state: 'testing', effects: 0 };
-      },
-      notifyOnce: async (...args) => notices.push(args) > 0,
-      notifyProjectOnce: async (...args) => notices.push(args) > 0,
-    },
+    coordinator,
+    runs: new StageRuns({ coordinator }),
     repo: {
       pushBranch: async (name, branch) => {
         pushes.push([name, branch]);

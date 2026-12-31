@@ -8,7 +8,8 @@ import { GitRepo } from '../../src/adapters/git/repo.ts';
 import { systemClock } from '../../src/app/clock.ts';
 import { bootDaemon, type BootOptions, type Daemon } from '../../src/app/daemon.ts';
 import { ensureHome, PACKAGE_ROLES } from '../../src/app/home.ts';
-import { eventForOutput, fenceFor, LAUNCH, NO_VERDICT_NOTE, rejectedEvidence, renderLoopBrief, Stages, UNHANDLED_OUTPUT, type LoopBrief } from '../../src/app/stages.ts';
+import { LAUNCH, StageRuns } from '../../src/app/stage-runs.ts';
+import { eventForOutput, fenceFor, NO_VERDICT_NOTE, rejectedEvidence, renderLoopBrief, Stages, UNHANDLED_OUTPUT, type LoopBrief } from '../../src/app/stages.ts';
 import { Coordinator } from '../../src/core/coordinator/coordinator.ts';
 import { taskSchema } from '../../src/core/domain/task.ts';
 import { createTempRemote } from '../helpers/git.ts';
@@ -572,6 +573,7 @@ describe('Stages launch gating', () => {
     const stages = new Stages({
       store: ts.store,
       coordinator,
+      runs: new StageRuns({ coordinator }),
       runner: new ClaudeCliRunner({ clock: systemClock }),
       resolver: {
         resolve: async (role, repo) => {
@@ -631,6 +633,7 @@ describe('Stages workspace gate (spec 1-8 follow-up)', () => {
     const stages = new Stages({
       store: ts.store,
       coordinator,
+      runs: new StageRuns({ coordinator }),
       runner: new ClaudeCliRunner({ clock: systemClock }),
       resolver: new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: paths.roles }),
       repo: { readFile: async () => undefined },

@@ -37,6 +37,7 @@ import { Evidence, EVIDENCE_PRODUCER_ROLE } from './evidence.ts';
 import { reportFailedEffect } from './failures.ts';
 import { Intake } from './intake.ts';
 import { Interpretations } from './interpretation.ts';
+import { StageRuns } from './stage-runs.ts';
 import { INTAKE_ROLE, Stages } from './stages.ts';
 import { recoverSteps, Steps } from './steps.ts';
 import { reviewCallbacks } from './review.ts';
@@ -77,7 +78,7 @@ export interface Daemon {
   readonly registration: Registration;
   /** Runs Recipe steps (AD-7); `antipod step` reaches it through the socket. */
   readonly steps: Steps;
-  /** Launches and cancels Stages (AD-4); the `start_stage` and `cancel_stage` handlers. */
+  /** Launches Stages (AD-4); the `start_stage` handler. */
   readonly stages: Stages;
   /** The Coordinator-run `testing` Stage: push, then the Recipe `test` step (AD-13); the `run_test_step` handler. */
   readonly testStep: TestStep;
@@ -150,6 +151,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
   let messenger: TelegramMessenger | undefined;
   let registration: Registration;
   let steps: Steps;
+  let runs: StageRuns;
   let stages: Stages;
   let testStep: TestStep;
   let integration: Integration;
@@ -328,9 +330,13 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     steps = new Steps({ store, repo: gitRepo, dataDir: paths.data, secretsDir: paths.secrets, runners: { container: options.containerRunner ?? podman, host }, clock, log: logger });
     // Stages (AD-4, AD-6, AD-15): `antipod` on every Stage's PATH, Role Config layered package ← home ← repo.
     writeAntipodShim(paths);
+    // One owner of every Stage's and release's background work: the worktree gate, `cancel_stage` and shutdown ask it.
+    const stageRuns = new StageRuns({ coordinator, log: logger });
+    runs = stageRuns;
     stages = new Stages({
       store,
       coordinator,
+      runs: stageRuns,
       runner: agentRunner,
       resolver: new RoleConfigResolver({ packageDir: PACKAGE_ROLES, homeDir: paths.roles }),
       repo: gitRepo,
@@ -348,14 +354,14 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     stages.setOutputHook(INTAKE_ROLE, draftIntake.outputHook);
     const evidence = new Evidence({ store, evidence: evidenceStore, dataDir: paths.data, clock, log: logger });
     stages.setOutputHook(EVIDENCE_PRODUCER_ROLE, evidence.outputHook);
-    testStep = new TestStep({ store, coordinator, repo: gitRepo, steps, log: logger });
+    testStep = new TestStep({ store, coordinator, runs, repo: gitRepo, steps, log: logger });
     const tests = testStep;
-    integration = new Integration({ store, coordinator, repo: gitRepo, steps, dataDir: paths.data, log: logger });
+    integration = new Integration({ store, coordinator, runs, repo: gitRepo, steps, dataDir: paths.data, log: logger });
     const integrations = integration;
     stages.setOutputHook(VALIDATOR_ROLE, integrations.validatorHook);
     // One Stage at a time per worktree (retro R9, R10), asked before the usage-window launch gate (AD-11).
     worktrees = new WorktreeGate({
-      runsOf: (taskId) => [...stages.stopping(), ...tests.stopping(), ...integrations.stopping()].filter((run) => store.getStage(run.stage_id)?.task_id === taskId),
+      runsOf: (taskId) => stageRuns.stopping(taskId),
       executor,
       log: logger,
     });
@@ -368,11 +374,7 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
     executor.register('run_release', (effect) => integrations.release(effect));
     executor.register('remove_worktree', (effect) => integrations.removeWorktree(effect));
     executor.register('delete_branch', (effect) => integrations.deleteBranch(effect));
-    executor.register('cancel_stage', (effect) => {
-      stages.cancelStage(effect);
-      tests.cancel(effect);
-      integrations.cancel(effect);
-    });
+    executor.register('cancel_stage', (effect) => stageRuns.cancel(effect));
     // Steps first (AD-18): leased processes and step containers are gone before anything relaunches.
     const stepRecovery = await recoverSteps({
       store,
@@ -501,10 +503,8 @@ export async function bootDaemon(options: BootOptions = {}): Promise<Daemon> {
         await messenger?.stop();
         await scheduler.idle();
         worktrees.stop();
-        // Running Stages are stopped and apply nothing; boot recovery fails them `restart` (AD-18).
-        await stages.stop();
-        await testStep.stop();
-        await integration.stop();
+        // Running Stages and releases are stopped and apply nothing; boot recovery fails them `restart` (AD-18).
+        await runs.stop();
         // Let queued transactions and the drain in flight finish before the database closes; nothing new
         // starts, and pending effects replay at next boot (AD-18).
         await coordinator.idle();

@@ -24,13 +24,11 @@ import { errorFields, errorText, oneLine } from '../core/domain/text.ts';
 import { systemClock } from './clock.ts';
 import { buildPrior, EVIDENCE_PRODUCER_ROLE, priorDir, priorRows } from './evidence.ts';
 import { messageSource } from './intake.ts';
-import { reportRecipe, reportStalled } from './failures.ts';
-import type { StoppingRun } from './worktree-gate.ts';
+import { reportRecipe } from './failures.ts';
 import { readRecipe } from './recipe-file.ts';
 import { readInstanceSecrets } from './secrets.ts';
+import { LAUNCH, stageFailed, type StageRuns } from './stage-runs.ts';
 
-/** `stage_failed` reason of an attempt that could not be launched (AD-4; deferred 1-2 item). */
-export const LAUNCH = 'launch';
 /** `stage_failed` reason of valid output no event and no output hook maps (Owner decision 2026-11-15). */
 export const UNHANDLED_OUTPUT = 'unhandled_output';
 /** The Role whose Stages run in the Project's read-only `_main` checkout (AD-4). */
@@ -64,6 +62,8 @@ export interface StagesOptions {
   store: Store;
   coordinator: Pick<Coordinator, 'applyEvent' | 'setStageRetries' | 'notifyOnce' | 'notifyProjectOnce'>;
   runner: AgentRunner;
+  /** Where every Stage's background work runs (shared with the other handlers). */
+  runs: StageRuns;
   resolver: Pick<RoleConfigResolver, 'resolve' | 'materialize'>;
   /** Reads the repo layer at `tasks.config_sha` from the bare clone (AD-22). */
   repo: Pick<Repo, 'readFile'>;
@@ -98,11 +98,6 @@ export interface StagesOptions {
 interface Launch {
   spec: AgentRunSpec;
   schema: OutputSchemaName;
-}
-
-interface Live {
-  controller: AbortController;
-  done: Promise<void>;
 }
 
 /**
@@ -160,7 +155,7 @@ export function findingsDetail(output: ValidatorOutput): string {
 }
 
 /**
- * The `start_stage` and `cancel_stage` handlers (AD-3, AD-4, AD-6): resolve the Role Config, render
+ * The `start_stage` handler (AD-3, AD-4, AD-6): resolve the Role Config, render
  * the brief, launch one `claude -p` through the `AgentRunner`, report `stage_started`, and map the
  * typed output to exactly one event. A launch that fails applies `stage_failed(launch)` itself.
  * Changes Task state only through the Coordinator.
@@ -168,9 +163,7 @@ export function findingsDetail(output: ValidatorOutput): string {
 export class Stages {
   readonly #options: StagesOptions;
   readonly #log: Log;
-  readonly #live = new Map<string, Live>();
   readonly #hooks = new Map<string, OutputHook>();
-  #stopped = false;
 
   constructor(options: StagesOptions) {
     this.#options = options;
@@ -182,14 +175,9 @@ export class Stages {
     this.#hooks.set(role, hook);
   }
 
-  /** Ids of the Stages running in this process. */
+  /** Ids of the agent Stages running in this process. */
   running(): string[] {
-    return [...this.#live.keys()];
-  }
-
-  /** Runs told to stop whose work has not finished; the worktree is theirs until `done` (retro R9, R10). */
-  stopping(): StoppingRun[] {
-    return [...this.#live].flatMap(([stage_id, live]) => (live.controller.signal.aborted ? [{ stage_id, done: live.done }] : []));
+    return this.#options.runs.running('stage');
   }
 
   /** `data/stages/<stage_id>.jsonl`. */
@@ -199,10 +187,10 @@ export class Stages {
 
   /** The `start_stage` handler: resolves once the attempt is running (or has failed to launch). */
   async startStage(effect: EffectOf<'start_stage'>): Promise<void> {
-    const { store } = this.#options;
+    const { store, coordinator, runs } = this.#options;
     const stage = store.getStage(effect.stage_id);
     const fields = { task_id: effect.task_id, stage_id: effect.stage_id, role: effect.role, attempt: effect.attempt };
-    if (this.#stopped) {
+    if (runs.stopped) {
       // Shutting down: the row stays `starting` and boot recovery relaunches it (AD-18).
       this.#log.info({ event: 'stage_launch_skipped', ...fields, status: 'shutdown' }, 'stage_launch_skipped');
       return;
@@ -219,88 +207,63 @@ export class Stages {
     try {
       launch = await this.#prepare(task, stage);
     } catch (error) {
-      await this.#fail(task.id, stage.id, LAUNCH, error);
+      await this.#launchFailed(task.id, stage.id, error);
       return;
     }
     // The Coordinator may have ended the Stage while the launch was prepared (pause, cancel).
-    if (this.#stopped || store.getStage(stage.id)?.status !== 'starting') {
-      const status = this.#stopped ? 'shutdown' : (store.getStage(stage.id)?.status ?? null);
+    if (runs.stopped || store.getStage(stage.id)?.status !== 'starting') {
+      const status = runs.stopped ? 'shutdown' : (store.getStage(stage.id)?.status ?? null);
       this.#log.info({ event: 'stage_launch_skipped', ...fields, status }, 'stage_launch_skipped');
       return;
     }
 
-    const controller = new AbortController();
     let markLaunched!: () => void;
     const launched = new Promise<void>((resolveLaunched) => {
       markLaunched = resolveLaunched;
     });
     let started: Promise<unknown> = Promise.resolve();
-    const run = this.#options.runner.run(
-      {
-        ...launch.spec,
-        onStarted: () => {
-          // Enqueued synchronously, so it is applied before any result of this attempt.
-          started = this.#options.coordinator.applyEvent(task.id, { type: 'stage_started', stage_id: stage.id }).catch((error: unknown) => {
-            this.#log.error({ event: 'stage_started_failed', ...fields, ...errorFields(error) }, 'stage_started_failed');
-          });
-          markLaunched();
-        },
+    const done = runs.start({
+      owner: 'stage',
+      task_id: task.id,
+      stage_id: stage.id,
+      fields,
+      work: async (signal) => {
+        const result = await this.#options.runner.run(
+          {
+            ...launch.spec,
+            onStarted: () => {
+              // Enqueued synchronously, so it is applied before any result of this attempt.
+              started = coordinator.applyEvent(task.id, { type: 'stage_started', stage_id: stage.id }).catch((error: unknown) => {
+                this.#log.error({ event: 'stage_started_failed', ...fields, ...errorFields(error) }, 'stage_started_failed');
+              });
+              markLaunched();
+            },
+          },
+          signal,
+        );
+        await started;
+        return result;
       },
-      controller.signal,
-    );
-    const done = run
-      .then(
-        async (result) => {
-          await started;
-          if (controller.signal.aborted) {
-            this.#log.info({ event: 'stage_stopped', ...fields, outcome: result.outcome }, 'stage_stopped');
-            return;
-          }
-          if (result.outcome === 'failed') {
-            this.#log.warn({ event: 'stage_attempt_failed', ...fields, reason: result.reason, detail: result.detail }, 'stage_attempt_failed');
-            // AD-4's detail is the exit/signal line or the failing output path; a timeout or max turns has none.
-            const detail = result.reason === 'timeout' || result.reason === 'max_turns' ? undefined : oneLineDetail(result.detail);
-            await this.#options.coordinator.applyEvent(task.id, {
-              type: 'stage_failed',
-              stage_id: stage.id,
-              reason: result.reason,
-              ...(detail === undefined ? {} : { detail }),
-              usage: result.usage,
-            });
-            return;
-          }
-          await this.#deliver(stage, launch.schema, result.output, result.usage, fields);
-        },
-        (error: unknown) => this.#fail(task.id, stage.id, LAUNCH, error),
-      )
-      .catch(async (error: unknown) => {
-        this.#log.error({ event: 'stage_result_failed', ...fields, ...errorFields(error) }, 'stage_result_failed');
-        // A Stage the Coordinator ended meanwhile is not stalled.
-        if (controller.signal.aborted) return;
-        await reportStalled(this.#options.coordinator, this.#log, task.id, stage.id, error);
-      })
-      .finally(() => {
-        this.#live.delete(stage.id);
-        markLaunched();
-      });
-    this.#live.set(stage.id, { controller, done });
-    await launched;
+      apply: async (result) => {
+        if (result.outcome === 'failed') {
+          this.#log.warn({ event: 'stage_attempt_failed', ...fields, reason: result.reason, detail: result.detail }, 'stage_attempt_failed');
+          // AD-4's detail is the exit/signal line or the failing output path; a timeout or max turns has none.
+          const detail = result.reason === 'timeout' || result.reason === 'max_turns' ? undefined : oneLineDetail(result.detail);
+          await coordinator.applyEvent(task.id, {
+            type: 'stage_failed',
+            stage_id: stage.id,
+            reason: result.reason,
+            ...(detail === undefined ? {} : { detail }),
+            usage: result.usage,
+          });
+          return;
+        }
+        await this.#deliver(stage, launch.schema, result.output, result.usage, fields);
+      },
+      unwritten: 'stall',
+    });
+    await Promise.race([launched, done]);
     await started;
-  }
-
-  /** The `cancel_stage` handler: the row is already `cancelled`; signal the process, apply nothing. */
-  cancelStage(effect: EffectOf<'cancel_stage'>): void {
-    const live = this.#live.get(effect.stage_id);
-    this.#log.info({ event: 'stage_cancel', task_id: effect.task_id, stage_id: effect.stage_id, reason: effect.reason, running: live !== undefined }, 'stage_cancel');
-    live?.controller.abort(effect.reason);
-  }
-
-  /** Stops every running Stage without applying any event; boot recovery fails them `restart` (AD-18). */
-  async stop(): Promise<void> {
-    this.#stopped = true;
-    const live = [...this.#live.values()];
-    for (const entry of live) entry.controller.abort('shutdown');
-    await Promise.allSettled(live.map((entry) => entry.done));
   }
 
   async #deliver(stage: Stage, schema: OutputSchemaName, result: unknown, usage: StageUsage | null, fields: Record<string, unknown>): Promise<void> {
@@ -364,10 +327,9 @@ export class Stages {
     return evidence === undefined ? [] : currentRows(evidence.evidenceOf(task.id, task.review_round + 1));
   }
 
-  async #fail(taskId: string, stageId: string, reason: string, error: unknown): Promise<void> {
-    this.#log.error({ event: 'stage_launch_failed', task_id: taskId, stage_id: stageId, reason, ...errorFields(error) }, 'stage_launch_failed');
-    const detail = oneLineDetail(errorText(error));
-    await this.#options.coordinator.applyEvent(taskId, { type: 'stage_failed', stage_id: stageId, reason, ...(detail === undefined ? {} : { detail }) });
+  async #launchFailed(taskId: string, stageId: string, error: unknown): Promise<void> {
+    this.#log.error({ event: 'stage_launch_failed', task_id: taskId, stage_id: stageId, reason: LAUNCH, ...errorFields(error) }, 'stage_launch_failed');
+    await this.#options.coordinator.applyEvent(taskId, stageFailed(stageId, LAUNCH, errorText(error)));
   }
 
   /** Resolves the Role Config, stores its `retries`, materializes its files and builds the launch. */
