@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRecipeDocument, readRecipe, validateRecipeText } from '../../src/app/recipe-file.ts';
+import { loadRecipe, parseRecipeDocument, readRecipe, validateRecipeText } from '../../src/app/recipe-file.ts';
 import { validRecipe } from '../helpers/git.ts';
 
 describe('readRecipe', () => {
@@ -9,6 +9,18 @@ describe('readRecipe', () => {
     expect(await read(async () => validRecipe())).toMatchObject({ ok: true, recipe: { name: 'training' } });
     expect(await read(async () => Promise.reject(new Error('bad object c0ffee')))).toEqual({ ok: false, reason: 'bad object c0ffee' });
     expect(await read(async () => undefined)).toEqual({ ok: false, reason: 'antipod.yaml is missing' });
+  });
+});
+
+describe('loadRecipe', () => {
+  const load = (readFile: () => Promise<string | undefined>) => loadRecipe({ readFile }, 'training', 'c0ffee');
+
+  it('says whether the Recipe is missing, unreadable or invalid', async () => {
+    const error = new Error('bad object c0ffee');
+    expect(await load(async () => validRecipe())).toMatchObject({ ok: true, recipe: { name: 'training' } });
+    expect(await load(async () => undefined)).toEqual({ ok: false, problem: 'missing', reason: 'antipod.yaml is missing' });
+    expect(await load(async () => Promise.reject(error))).toEqual({ ok: false, problem: 'unreadable', reason: 'bad object c0ffee', error });
+    expect(await load(async () => '')).toEqual({ ok: false, problem: 'invalid', reason: 'Recipe invalid: Recipe must be a mapping (line 1)' });
   });
 });
 

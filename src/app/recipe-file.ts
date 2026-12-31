@@ -78,12 +78,26 @@ export function validateRecipeText(text: string): RecipeValidation {
   return { ok: true, recipe: parsed.data };
 }
 
-/** The Project's Recipe at commit `sha` (AD-22), or why it cannot be read or is invalid. Never rejects. */
-export async function readRecipe(repo: Pick<Repo, 'readFile'>, projectName: string, sha: string): Promise<RecipeValidation> {
+/** Why there is no Recipe at a commit; `error` is what the read threw. */
+export type RecipeProblem = { problem: 'missing' | 'invalid' } | { problem: 'unreadable'; error: unknown };
+
+/**
+ * The Project's Recipe at commit `sha` (AD-22), or whether it is missing, unreadable or invalid. The one place
+ * that reads `RECIPE_FILE`. Never rejects.
+ */
+export async function loadRecipe(repo: Pick<Repo, 'readFile'>, projectName: string, sha: string): Promise<{ ok: true; recipe: Recipe } | ({ ok: false; reason: string } & RecipeProblem)> {
   try {
     const text = await repo.readFile(projectName, sha, RECIPE_FILE);
-    return text === undefined ? { ok: false, reason: `${RECIPE_FILE} is missing` } : validateRecipeText(text);
+    if (text === undefined) return { ok: false, problem: 'missing', reason: `${RECIPE_FILE} is missing` };
+    const validation = validateRecipeText(text);
+    return validation.ok ? validation : { ...validation, problem: 'invalid' };
   } catch (error) {
-    return { ok: false, reason: errorText(error) };
+    return { ok: false, problem: 'unreadable', reason: errorText(error), error };
   }
+}
+
+/** `loadRecipe` for a caller that treats every problem alike. */
+export async function readRecipe(repo: Pick<Repo, 'readFile'>, projectName: string, sha: string): Promise<RecipeValidation> {
+  const loaded = await loadRecipe(repo, projectName, sha);
+  return loaded.ok ? loaded : { ok: false, reason: loaded.reason };
 }

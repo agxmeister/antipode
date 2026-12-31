@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ulid } from '../core/domain/ids.ts';
-import { parseDuration, RECIPE_FILE, RELEASE_STEP } from '../core/domain/recipe.ts';
+import { parseDuration, RELEASE_STEP } from '../core/domain/recipe.ts';
 import { isLiveStage } from '../core/domain/stage.ts';
 import type { StepOutcome, StepRunEnd } from '../core/domain/step.ts';
 import { errorFields, errorText } from '../core/domain/text.ts';
@@ -11,7 +11,7 @@ import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { StepRunner, StepSpec } from '../core/ports/step-runner.ts';
 import type { Store } from '../core/ports/store.ts';
-import { validateRecipeText } from './recipe-file.ts';
+import { loadRecipe } from './recipe-file.ts';
 import { readProjectSecrets } from './secrets.ts';
 
 /** `ANTIPOD_DATA`, inside the worktree, so it goes with it (AD-7). */
@@ -111,15 +111,12 @@ export class Steps {
     if (project === undefined || task.task_no === null || task.config_sha === null) {
       return { ok: false, refused: 'the Task has no pinned Recipe' };
     }
-    const text = await this.#repo.readFile(project.name, task.config_sha, RECIPE_FILE);
-    if (text === undefined) {
-      return { ok: false, refused: 'no Recipe at the pinned commit' };
+    const loaded = await loadRecipe(this.#repo, project.name, task.config_sha);
+    if (!loaded.ok) {
+      if (loaded.problem === 'unreadable') throw loaded.error;
+      return { ok: false, refused: loaded.problem === 'missing' ? 'no Recipe at the pinned commit' : loaded.reason };
     }
-    const validation = validateRecipeText(text);
-    if (!validation.ok) {
-      return { ok: false, refused: validation.reason };
-    }
-    const recipe = validation.recipe;
+    const { recipe } = loaded;
     const definition = Object.hasOwn(recipe.steps, request.step) ? recipe.steps[request.step] : undefined;
     if (definition === undefined) {
       return { ok: false, refused: `no step ${request.step} in the Recipe` };

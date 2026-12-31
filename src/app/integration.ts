@@ -4,7 +4,7 @@ import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { branchName, slugOf } from '../core/domain/contract.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import { RELEASE_LABEL_MAX, type Event } from '../core/domain/events.ts';
-import { RECIPE_FILE, RELEASE_STEP, type Recipe } from '../core/domain/recipe.ts';
+import { RELEASE_STEP, type Recipe } from '../core/domain/recipe.ts';
 import { isLiveStage, oneLineDetail } from '../core/domain/stage.ts';
 import type { StepRun } from '../core/domain/step.ts';
 import type { Project, Task } from '../core/domain/task.ts';
@@ -13,7 +13,7 @@ import { silentLog, type Log } from '../core/ports/log.ts';
 import { ORIGIN_MAIN, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
 import { reportStalled } from './failures.ts';
-import { validateRecipeText } from './recipe-file.ts';
+import { readRecipe } from './recipe-file.ts';
 import { LAUNCH, type OutputHook } from './stages.ts';
 import { ABORTED, RESTART, type StepRequest, type StepRunResult } from './steps.ts';
 import { logTail, TEST_STEP } from './test-step.ts';
@@ -270,9 +270,8 @@ export class Integration {
   /** The Recipe at `config_sha` (AD-22), or undefined when it cannot be read or is invalid. */
   async #recipe(project: Project, task: Task): Promise<Recipe | undefined> {
     if (task.config_sha === null) return undefined;
-    const text = await this.#options.repo.readFile(project.name, task.config_sha, RECIPE_FILE).catch(() => undefined);
-    const recipe = text === undefined ? undefined : validateRecipeText(text);
-    return recipe?.ok === true ? recipe.recipe : undefined;
+    const recipe = await readRecipe(this.#options.repo, project.name, task.config_sha);
+    return recipe.ok ? recipe.recipe : undefined;
   }
 
   /** The newest `release` step run started after the Task last entered `merged` (ULIDs sort in minting order). */

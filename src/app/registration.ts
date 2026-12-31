@@ -1,13 +1,13 @@
 import type { Coordinator } from '../core/coordinator/coordinator.ts';
 import { RepoUnreachableError } from '../core/domain/errors.ts';
 import { ulid } from '../core/domain/ids.ts';
-import { exclusiveCapabilities, RECIPE_FILE, type EvidenceKind } from '../core/domain/recipe.ts';
+import { exclusiveCapabilities, type EvidenceKind } from '../core/domain/recipe.ts';
 import { projectDisplayName, TASK_STATES, type Project } from '../core/domain/task.ts';
 import { errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import { STAGING_PREFIX, type Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
-import { validateRecipeText } from './recipe-file.ts';
+import { loadRecipe } from './recipe-file.ts';
 
 export const REGISTER_USAGE = 'usage /register <repo>';
 export const NO_MAIN = 'no main branch';
@@ -214,16 +214,17 @@ export class Registration {
   ): Promise<{ ok: true; sha: string; name: string; exclusiveCapabilities: string[]; evidenceKinds: EvidenceKind[] } | { ok: false; reason: string }> {
     const sha = await this.#repo.mainSha(name);
     if (sha === undefined) return { ok: false, reason: NO_MAIN };
-    const text = await this.#repo.readFile(name, sha, RECIPE_FILE);
-    if (text === undefined) return { ok: false, reason: NO_RECIPE };
-    const validation = validateRecipeText(text);
-    if (!validation.ok) return validation;
+    const loaded = await loadRecipe(this.#repo, name, sha);
+    if (!loaded.ok) {
+      if (loaded.problem === 'unreadable') throw loaded.error;
+      return { ok: false, reason: loaded.problem === 'missing' ? NO_RECIPE : loaded.reason };
+    }
     return {
       ok: true,
       sha,
-      name: validation.recipe.name,
-      exclusiveCapabilities: exclusiveCapabilities(validation.recipe),
-      evidenceKinds: [...validation.recipe.evidence_kinds],
+      name: loaded.recipe.name,
+      exclusiveCapabilities: exclusiveCapabilities(loaded.recipe),
+      evidenceKinds: [...loaded.recipe.evidence_kinds],
     };
   }
 }

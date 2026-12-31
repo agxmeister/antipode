@@ -4,14 +4,13 @@ import { branchName, slugOf } from '../core/domain/contract.ts';
 import type { EffectOf } from '../core/domain/effects.ts';
 import type { Event } from '../core/domain/events.ts';
 import type { TestOutput } from '../core/domain/loop.ts';
-import { RECIPE_FILE } from '../core/domain/recipe.ts';
 import { oneLineDetail } from '../core/domain/stage.ts';
 import { errorFields, errorText } from '../core/domain/text.ts';
 import { silentLog, type Log } from '../core/ports/log.ts';
 import type { Repo } from '../core/ports/repo.ts';
 import type { Store } from '../core/ports/store.ts';
 import { reportStalled } from './failures.ts';
-import { validateRecipeText } from './recipe-file.ts';
+import { readRecipe } from './recipe-file.ts';
 import { LAUNCH } from './stages.ts';
 import type { StepRequest, StepRunResult } from './steps.ts';
 import type { StoppingRun } from './worktree-gate.ts';
@@ -156,10 +155,9 @@ export class TestStep {
     this.#log.info({ event: 'branch_pushed', task_id: task.id, stage_id: stageId, branch }, 'branch_pushed');
 
     if (task.config_sha !== null) {
-      const text = await repo.readFile(project.name, task.config_sha, RECIPE_FILE).catch(() => undefined);
-      const recipe = text === undefined ? undefined : validateRecipeText(text);
+      const recipe = await readRecipe(repo, project.name, task.config_sha);
       // A Recipe without a `test` step passes it at once (AD-3).
-      if (recipe?.ok === true && !Object.hasOwn(recipe.recipe.steps, TEST_STEP)) {
+      if (recipe.ok && !Object.hasOwn(recipe.recipe.steps, TEST_STEP)) {
         return { event: { type: 'test_passed', stage_id: stageId }, output: { step_run_id: null, outcome: null, exit_code: null, log_tail: null } };
       }
     }
