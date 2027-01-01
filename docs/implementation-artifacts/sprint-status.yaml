@@ -128,8 +128,8 @@ action_items:
       inbound Messenger port, depcruise no-circular and adapter-to-coordinator rules,
       deny git rm/mv on .antipod"
     owner: "Dev"
-    status: open
-    note: "spec-retro-a8-structural-pass.md, approved 2026-12-31, ready-for-dev; not started"
+    status: done
+    note: "spec-retro-a8-structural-pass.md; a release starting after shutdown fixed as a follow-up 2027-01-01; remaining findings are deferred (deferred-work.md)"
     ref: "docs/implementation-artifacts/epic-1-retro-2026-12-26.md"
   - id: "epic-1-retro-item-9-a9-decide-hard-coded-timeouts-config-or"
     epic: 1
