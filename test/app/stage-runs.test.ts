@@ -88,6 +88,17 @@ describe('StageRuns (retro A8)', () => {
     expect(h.notices).toEqual([]);
   });
 
+  it('after stop, start runs nothing', async () => {
+    const h = setup();
+    await h.runs.stop();
+    let worked = false;
+    await h.runs.start({ owner: 'stage', task_id: 't1', stage_id: 's1', fields: {}, work: async () => void (worked = true), apply: async () => h.events.push({ type: 'test_passed', stage_id: 's1' }) });
+    expect(worked).toBe(false);
+    expect(h.runs.running()).toEqual([]);
+    expect(h.events).toEqual([]);
+    expect(h.lines).toContainEqual(expect.objectContaining({ event: 'run_skipped', owner: 'stage', status: 'shutdown' }));
+  });
+
   it('a run told to stop reports no error, of its work or of its outcome', async () => {
     const h = setup();
     const cancel = (stageId: string) => h.runs.cancel({ kind: 'cancel_stage', stage_id: stageId, task_id: 't1', reason: 'pause' });

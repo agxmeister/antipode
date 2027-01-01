@@ -79,8 +79,16 @@ export class StageRuns {
     return this.#stopped;
   }
 
-  /** Starts `run` and returns at once; the promise settles when nothing of it is left, and never rejects. */
+  /**
+   * Starts `run` and returns at once; the promise settles when nothing of it is left, and never rejects.
+   * After `stop` it starts nothing, since nobody would abort or await the run: a handler may have been
+   * waiting for something else when shutdown began. Boot recovery picks the row up (AD-18).
+   */
   start<T>(run: StageRun<T>): Promise<void> {
+    if (this.#stopped) {
+      this.#log.info({ event: 'run_skipped', owner: run.owner, ...run.fields, status: 'shutdown' }, 'run_skipped');
+      return Promise.resolve();
+    }
     const controller = new AbortController();
     const live: Live = { owner: run.owner, task_id: run.task_id, stage_id: run.stage_id, controller, done: Promise.resolve() };
     this.#live.add(live);

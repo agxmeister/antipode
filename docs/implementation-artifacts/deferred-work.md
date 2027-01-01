@@ -244,6 +244,7 @@
 - source_spec: `docs/implementation-artifacts/spec-retro-a8-structural-pass.md`
   summary: Start no release once shutdown has begun: check `runs.stopped` again after `Integration.release` has read the Recipe, or refuse in `StageRuns.start`.
   evidence: medium. `StageRuns.stop()` aborts the runs it finds; a release still awaiting `#recipe` then starts a step that is never aborted or awaited while the database closes. Older than retro A8.
+  resolved: 2027-01-01: `StageRuns.start` starts nothing once `stop` was called; boot runs the release through `resumeReleases` (`test/app/integration.test.ts` "a release at shutdown").
 - source_spec: `docs/implementation-artifacts/spec-retro-a8-structural-pass.md`
   summary: Log Bot API refusals in `adapters/telegram/messenger.ts` with `telegramErrorFields`, as the poller and sender do.
   evidence: low. `telegram_ack_failed` has two `error` formats depending on which file logs it. Older than retro A8.

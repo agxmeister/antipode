@@ -108,6 +108,26 @@ describe('an outcome that cannot be written (retro A7)', () => {
   });
 });
 
+describe('a release at shutdown (AD-18)', () => {
+  it('never starts when shutdown began while its Recipe was read; the Task stays merged for boot', async () => {
+    const task = { id: 't1', project_id: 'p1', task_no: 4, state: 'merged', current_stage_id: null, slug: 'timer', config_sha: 'c0ffee' };
+    const store = { getTask: () => task, getProject: () => ({ id: 'p1', name: 'p' }), stageEventsOfTask: () => [] };
+    const calls: string[] = [];
+    const coordinator = { applyEvent: async (_id: string, event: { type: string }) => calls.push(event.type) };
+    const steps = { run: async () => (calls.push('step'), { ok: false, refused: 'x' }) };
+    let answer!: (text: undefined) => void;
+    const repo = { readFile: () => new Promise((resolve) => (answer = resolve)) };
+    const runs = runsOf(coordinator);
+    const integration = new Integration({ store, repo, coordinator, runs, steps, dataDir: '/nowhere' } as unknown as IntegrationOptions);
+    const release = integration.release({ kind: 'run_release', task_id: 't1' });
+    await runs.stop();
+    answer(undefined);
+    await release;
+    await integration.releasesSettled();
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('the Validator launch (retro R8)', () => {
   it('goes through the Coordinator, so the usage-window gate sees it, only after the test step', async () => {
     const order: string[] = [];
